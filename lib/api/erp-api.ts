@@ -215,6 +215,8 @@ export class ERPApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -294,6 +296,8 @@ export class ERPApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -388,6 +392,8 @@ export class ERPApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -492,6 +498,8 @@ export class ERPApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -683,7 +691,8 @@ export class ERPApi {
         .from('sales_orders')
         .select('total_amount')
         .eq('company_id', companyId)
-        .eq('status', 'delivered'),
+        .eq('status', 'delivered')
+        .limit(10000),
       
       this.supabase
         .from('sales_orders')

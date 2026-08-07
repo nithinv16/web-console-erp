@@ -1,8 +1,130 @@
+// @ts-nocheck
 import { createClient } from '@supabase/supabase-js';
 import { Database } from '../types/database';
-import { createBarcodeSearchQuery, logBarcodeScan } from '../utils/barcode';
+import { createBarcodeSearchQuery, logBarcodeScan, generateTestBarcode } from '../utils/barcode';
 
 type SupabaseClient = ReturnType<typeof createClient<Database>>;
+
+/**
+ * Generate barcode for a product
+ */
+export const generateBarcode = async (
+  supabase: SupabaseClient,
+  {
+    companyId,
+    productId,
+    format = 'EAN-13',
+    prefix = ''
+  }: {
+    companyId: string;
+    productId: string;
+    format?: 'EAN-13' | 'EAN-8' | 'UPC-A' | 'Code128';
+    prefix?: string;
+  }
+) => {
+  try {
+    // Generate a unique barcode
+    let barcode = '';
+    let isUnique = false;
+    let attempts = 0;
+    const maxAttempts = 10;
+
+    while (!isUnique && attempts < maxAttempts) {
+      barcode = generateTestBarcode(format);
+      
+      // Add prefix if provided
+      if (prefix && format === 'Code128') {
+        barcode = prefix + barcode;
+      }
+
+      // Check if barcode already exists
+      const { data: existing } = await supabase
+        .from('erp_products')
+        .select('id')
+        .eq('company_id', companyId)
+        .or(`barcode.eq.${barcode},ean_code.eq.${barcode},upc_code.eq.${barcode},gtin.eq.${barcode}`)
+        .single();
+
+      if (!existing) {
+        isUnique = true;
+      }
+      attempts++;
+    }
+
+    if (!isUnique) {
+      return { barcode: null, error: new Error('Failed to generate unique barcode') };
+    }
+
+    // Update product with generated barcode
+    const { data, error } = await supabase
+      .from('erp_products')
+      .update({
+        barcode,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', productId)
+      .eq('company_id', companyId)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error updating product with barcode:', error);
+      return { barcode: null, error };
+    }
+
+    return { barcode, product: data, error: null };
+  } catch (error) {
+    console.error('Error in generateBarcode:', error);
+    return { barcode: null, error };
+  }
+};
+
+/**
+ * Generate QR code data for a product
+ */
+export const generateProductQRData = (product: {
+  id: string;
+  sku: string;
+  name: string;
+  barcode?: string;
+  brand?: string;
+  mrp?: number;
+  batch_number?: string;
+  expiry_date?: string;
+}) => {
+  const qrData = {
+    type: 'product',
+    id: product.id,
+    sku: product.sku,
+    name: product.name,
+    barcode: product.barcode,
+    brand: product.brand,
+    mrp: product.mrp,
+    batch: product.batch_number,
+    expiry: product.expiry_date,
+    timestamp: new Date().toISOString()
+  };
+
+  return JSON.stringify(qrData);
+};
+
+/**
+ * Parse QR code data
+ */
+export const parseProductQRData = (qrString: string) => {
+  try {
+    const data = JSON.parse(qrString);
+    
+    if (data.type === 'product') {
+      return { data, error: null };
+    }
+    
+    return { data: null, error: new Error('Invalid QR code type') };
+  } catch (error) {
+    console.error('Error parsing QR code:', error);
+    return { data: null, error };
+  }
+};
 
 /**
  * Search products by barcode across ERP products

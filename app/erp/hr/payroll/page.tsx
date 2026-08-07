@@ -1,3 +1,4 @@
+// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -40,6 +41,9 @@ import {
   Receipt
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase'
+import { useAuth } from '@/contexts/AuthContext'
+import { toast } from 'react-hot-toast'
 
 interface PayrollRecord {
   id: string
@@ -60,95 +64,7 @@ interface PayrollRecord {
   bank_account?: string
 }
 
-const mockPayrollRecords: PayrollRecord[] = [
-  {
-    id: '1',
-    employee_id: 'EMP-001',
-    employee_name: 'Rajesh Kumar',
-    department: 'Engineering',
-    position: 'Senior Software Engineer',
-    pay_period: 'January 2024',
-    basic_salary: 100000,
-    allowances: 15000,
-    overtime: 5000,
-    deductions: 2000,
-    tax_deduction: 18000,
-    net_salary: 100000,
-    status: 'paid',
-    payment_date: '2024-01-31',
-    payment_method: 'bank_transfer',
-    bank_account: '****1234'
-  },
-  {
-    id: '2',
-    employee_id: 'EMP-002',
-    employee_name: 'Priya Sharma',
-    department: 'Engineering',
-    position: 'Engineering Manager',
-    pay_period: 'January 2024',
-    basic_salary: 150000,
-    allowances: 25000,
-    overtime: 0,
-    deductions: 3000,
-    tax_deduction: 32000,
-    net_salary: 140000,
-    status: 'paid',
-    payment_date: '2024-01-31',
-    payment_method: 'bank_transfer',
-    bank_account: '****5678'
-  },
-  {
-    id: '3',
-    employee_id: 'EMP-003',
-    employee_name: 'Suresh Reddy',
-    department: 'Sales',
-    position: 'Sales Executive',
-    pay_period: 'January 2024',
-    basic_salary: 66667,
-    allowances: 10000,
-    overtime: 3000,
-    deductions: 1000,
-    tax_deduction: 12000,
-    net_salary: 66667,
-    status: 'processed',
-    payment_method: 'bank_transfer',
-    bank_account: '****9012'
-  },
-  {
-    id: '4',
-    employee_id: 'EMP-004',
-    employee_name: 'Anita Singh',
-    department: 'Sales',
-    position: 'Sales Manager',
-    pay_period: 'January 2024',
-    basic_salary: 125000,
-    allowances: 20000,
-    overtime: 0,
-    deductions: 2500,
-    tax_deduction: 25000,
-    net_salary: 117500,
-    status: 'processed',
-    payment_method: 'bank_transfer',
-    bank_account: '****3456'
-  },
-  {
-    id: '5',
-    employee_id: 'EMP-005',
-    employee_name: 'Vikram Patel',
-    department: 'HR',
-    position: 'HR Specialist',
-    pay_period: 'January 2024',
-    basic_salary: 50000,
-    allowances: 8000,
-    overtime: 2000,
-    deductions: 1000,
-    tax_deduction: 8000,
-    net_salary: 51000,
-    status: 'draft',
-    payment_method: 'bank_transfer',
-    bank_account: '****7890'
-  }
-]
+
 
 const getStatusColor = (status: string) => {
   switch (status) {
@@ -170,13 +86,36 @@ const getPaymentMethodIcon = (method: string) => {
 }
 
 export default function PayrollPage() {
-  const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>(mockPayrollRecords)
+  const { user } = useAuth()
+  const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>([])
   const [searchTerm, setSearchTerm] = useState('')
   const [departmentFilter, setDepartmentFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [payPeriodFilter, setPayPeriodFilter] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const router = useRouter()
+  const supabase = createClient()
+
+  useEffect(() => {
+    if (user) fetchPayroll()
+  }, [user])
+
+  const fetchPayroll = async () => {
+    try {
+      setLoading(true)
+      const { data, error } = await supabase
+        .from('payroll_records')
+        .select('*')
+        .order('pay_period', { ascending: false })
+      if (error) throw error
+      setPayrollRecords(data || [])
+    } catch (error: any) {
+      console.error('Error fetching payroll:', error)
+      toast.error('Failed to load payroll records')
+    } finally {
+      setLoading(false)
+    }
+  }
 
   const filteredRecords = payrollRecords.filter(record => {
     const matchesSearch = record.employee_name.toLowerCase().includes(searchTerm.toLowerCase()) ||

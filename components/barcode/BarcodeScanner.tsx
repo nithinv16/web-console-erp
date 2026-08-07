@@ -1,242 +1,180 @@
-'use client'
+'use client';
 
-import React, { useState, useRef, useCallback, useEffect } from 'react'
+import React, { useState, useRef, useEffect } from 'react';
 import {
+  Box,
+  Button,
   Dialog,
   DialogTitle,
   DialogContent,
   DialogActions,
-  Button,
-  Box,
   Typography,
   Alert,
-  IconButton,
   CircularProgress,
-  Paper
-} from '@mui/material'
+  IconButton,
+  TextField,
+  Stack
+} from '@mui/material';
 import {
-  Close,
   CameraAlt,
-  FlashOn,
-  FlashOff,
-  FlipCameraAndroid
-} from '@mui/icons-material'
-import Webcam from 'react-webcam'
-import { BrowserMultiFormatReader, NotFoundException } from '@zxing/library'
+  Close,
+  FlipCameraAndroid,
+  FlashlightOn,
+  FlashlightOff
+} from '@mui/icons-material';
+import Webcam from 'react-webcam';
+import { BrowserMultiFormatReader, NotFoundException } from '@zxing/library';
 
 interface BarcodeScannerProps {
-  open: boolean
-  onClose: () => void
-  onScan: (barcode: string) => void
-  title?: string
-  supportedFormats?: string[]
+  open: boolean;
+  onClose: () => void;
+  onScan: (barcode: string) => void;
+  title?: string;
+  allowManualEntry?: boolean;
 }
 
-const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
+export default function BarcodeScanner({
   open,
   onClose,
   onScan,
   title = 'Scan Barcode',
-  supportedFormats = ['UPC-A', 'UPC-E', 'EAN-13', 'EAN-8', 'Code-128', 'QR Code']
-}) => {
-  const [isScanning, setIsScanning] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [hasPermission, setHasPermission] = useState<boolean | null>(null)
-  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment')
-  const [torchEnabled, setTorchEnabled] = useState(false)
-  const [lastScanTime, setLastScanTime] = useState(0)
+  allowManualEntry = true
+}: BarcodeScannerProps) {
+  const [scanning, setScanning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [scannedCode, setScannedCode] = useState<string>('');
+  const [manualEntry, setManualEntry] = useState(false);
+  const [manualCode, setManualCode] = useState('');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
+  const [torchEnabled, setTorchEnabled] = useState(false);
   
-  const webcamRef = useRef<Webcam>(null)
-  const codeReader = useRef<BrowserMultiFormatReader | null>(null)
-  const scanIntervalRef = useRef<NodeJS.Timeout | null>(null)
+  const webcamRef = useRef<Webcam>(null);
+  const codeReaderRef = useRef<BrowserMultiFormatReader | null>(null);
+  const scanIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Initialize code reader
   useEffect(() => {
     if (open) {
-      codeReader.current = new BrowserMultiFormatReader()
-      checkCameraPermission()
+      codeReaderRef.current = new BrowserMultiFormatReader();
+      startScanning();
+    } else {
+      stopScanning();
     }
-    
+
     return () => {
-      if (codeReader.current) {
-        codeReader.current.reset()
-      }
-      if (scanIntervalRef.current) {
-        clearInterval(scanIntervalRef.current)
-      }
-    }
-  }, [open])
+      stopScanning();
+    };
+  }, [open, facingMode]);
 
-  const checkCameraPermission = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true })
-      setHasPermission(true)
-      stream.getTracks().forEach(track => track.stop())
-    } catch (err) {
-      setHasPermission(false)
-      setError('Camera permission denied. Please allow camera access to scan barcodes.')
-    }
-  }
+  const startScanning = () => {
+    setScanning(true);
+    setError(null);
+    setScannedCode('');
 
-  // Image processing helpers for better barcode detection
-  const enhanceContrast = (ctx: CanvasRenderingContext2D, imageData: ImageData): ImageData => {
-    const data = new Uint8ClampedArray(imageData.data)
-    const factor = 1.5 // Contrast factor
-    
-    for (let i = 0; i < data.length; i += 4) {
-      data[i] = Math.min(255, Math.max(0, factor * (data[i] - 128) + 128))     // Red
-      data[i + 1] = Math.min(255, Math.max(0, factor * (data[i + 1] - 128) + 128)) // Green
-      data[i + 2] = Math.min(255, Math.max(0, factor * (data[i + 2] - 128) + 128)) // Blue
-    }
-    
-    return new ImageData(data, imageData.width, imageData.height)
-  }
-
-  const convertToGrayscale = (ctx: CanvasRenderingContext2D, imageData: ImageData): ImageData => {
-    const data = new Uint8ClampedArray(imageData.data)
-    
-    for (let i = 0; i < data.length; i += 4) {
-      const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])
-      data[i] = gray     // Red
-      data[i + 1] = gray // Green
-      data[i + 2] = gray // Blue
-    }
-    
-    return new ImageData(data, imageData.width, imageData.height)
-  }
-
-  const startScanning = useCallback(() => {
-    if (!codeReader.current || !webcamRef.current) return
-    
-    setIsScanning(true)
-    setError(null)
-    
+    // Start continuous scanning
     scanIntervalRef.current = setInterval(() => {
-      captureAndScan()
-    }, 300) // Scan every 300ms for better responsiveness
-  }, [])
+      captureAndDecode();
+    }, 500); // Scan every 500ms
+  };
 
-  const stopScanning = useCallback(() => {
-    setIsScanning(false)
-    if (scanIntervalRef.current) {
-      clearInterval(scanIntervalRef.current)
-      scanIntervalRef.current = null
-    }
-  }, [])
-
-  const captureAndScan = useCallback(async () => {
-    if (!webcamRef.current || !codeReader.current) return
+  const stopScanning = () => {
+    setScanning(false);
     
-    try {
-      // Get higher quality screenshot
-      const imageSrc = webcamRef.current.getScreenshot({
-        width: 1920,
-        height: 1080
-      })
-      if (!imageSrc) return
-      
-      // Convert base64 to image element
-      const img = new Image()
-      img.onload = async () => {
-        try {
-          const canvas = document.createElement('canvas')
-          const ctx = canvas.getContext('2d')
-          if (!ctx) return
-          
-          canvas.width = img.width
-          canvas.height = img.height
-          ctx.drawImage(img, 0, 0)
-          
-          // Apply image processing for better detection
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-          
-          // Try multiple detection attempts with different processing
-          const attempts = [
-            // Original image
-            imageData,
-            // Enhanced contrast
-            enhanceContrast(ctx, imageData),
-            // Grayscale
-            convertToGrayscale(ctx, imageData)
-          ]
-          
-          for (const processedImageData of attempts) {
-            try {
-              // Convert ImageData back to canvas and get data URL
-              const tempCanvas = document.createElement('canvas')
-              const tempCtx = tempCanvas.getContext('2d')
-              if (!tempCtx) continue
-              
-              tempCanvas.width = processedImageData.width
-              tempCanvas.height = processedImageData.height
-              tempCtx.putImageData(processedImageData, 0, 0)
-              
-              const result = await codeReader.current!.decodeFromImage(tempCanvas.toDataURL())
-              
-              if (result && result.getText()) {
-                const now = Date.now()
-                // Prevent duplicate scans within 1.5 seconds
-                if (now - lastScanTime > 1500) {
-                  setLastScanTime(now)
-                  stopScanning()
-                  console.log('Barcode detected:', result.getText())
-                  onScan(result.getText())
-                  onClose()
-                  return
-                }
-              }
-            } catch (err) {
-              // Continue to next attempt
-              if (!(err instanceof NotFoundException)) {
-                console.warn('Scan attempt error:', err)
-              }
-            }
-          }
-        } catch (err) {
-          console.error('Image processing error:', err)
-        }
-      }
-      img.src = imageSrc
-    } catch (err) {
-      console.error('Capture error:', err)
+    if (scanIntervalRef.current) {
+      clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
     }
-  }, [lastScanTime, onScan, onClose, stopScanning])
+
+    if (codeReaderRef.current) {
+      codeReaderRef.current.reset();
+    }
+  };
+
+  const captureAndDecode = async () => {
+    if (!webcamRef.current || !codeReaderRef.current) return;
+
+    try {
+      const imageSrc = webcamRef.current.getScreenshot();
+      if (!imageSrc) return;
+
+      // Convert base64 to image element
+      const img = new Image();
+      img.src = imageSrc;
+
+      await new Promise((resolve) => {
+        img.onload = resolve;
+      });
+
+      // Decode barcode from image
+      const result = await codeReaderRef.current.decodeFromImageElement(img);
+      
+      if (result) {
+        const code = result.getText();
+        setScannedCode(code);
+        stopScanning();
+        
+        // Vibrate if supported
+        if (navigator.vibrate) {
+          navigator.vibrate(200);
+        }
+        
+        // Call onScan callback
+        onScan(code);
+        handleClose();
+      }
+    } catch (err) {
+      // Ignore NotFoundException - it just means no barcode was found in this frame
+      if (!(err instanceof NotFoundException)) {
+        console.error('Error decoding barcode:', err);
+      }
+    }
+  };
+
+  const handleClose = () => {
+    stopScanning();
+    setManualEntry(false);
+    setManualCode('');
+    setError(null);
+    onClose();
+  };
+
+  const handleManualSubmit = () => {
+    if (manualCode.trim()) {
+      onScan(manualCode.trim());
+      handleClose();
+    }
+  };
 
   const toggleCamera = () => {
-    setFacingMode(prev => prev === 'user' ? 'environment' : 'user')
-  }
+    setFacingMode(prev => prev === 'user' ? 'environment' : 'user');
+  };
 
   const toggleTorch = async () => {
     try {
-      const stream = webcamRef.current?.stream
+      const stream = webcamRef.current?.stream;
       if (stream) {
-        const track = stream.getVideoTracks()[0]
-        if (track && 'torch' in track.getCapabilities()) {
+        const track = stream.getVideoTracks()[0];
+        const capabilities = track.getCapabilities() as any;
+        
+        if (capabilities.torch) {
           await track.applyConstraints({
             advanced: [{ torch: !torchEnabled } as any]
-          })
-          setTorchEnabled(!torchEnabled)
+          });
+          setTorchEnabled(!torchEnabled);
+        } else {
+          setError('Flashlight not supported on this device');
         }
       }
     } catch (err) {
-      console.error('Torch error:', err)
+      console.error('Error toggling torch:', err);
+      setError('Failed to toggle flashlight');
     }
-  }
-
-  const handleClose = () => {
-    stopScanning()
-    onClose()
-  }
+  };
 
   const videoConstraints = {
-    width: { ideal: 1920, min: 640 },
-    height: { ideal: 1080, min: 480 },
-    facingMode: facingMode,
-    aspectRatio: 16/9,
-    frameRate: { ideal: 30, min: 15 },
-    focusMode: 'continuous',
-    exposureMode: 'continuous'
-  }
+    facingMode,
+    width: { ideal: 1280 },
+    height: { ideal: 720 }
+  };
 
   return (
     <Dialog
@@ -251,51 +189,33 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
         }
       }}
     >
-      <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography variant="h6">{title}</Typography>
-        <IconButton onClick={handleClose} size="small">
-          <Close />
-        </IconButton>
+      <DialogTitle>
+        <Box display="flex" alignItems="center" justifyContent="space-between">
+          <Typography variant="h6">{title}</Typography>
+          <IconButton onClick={handleClose} size="small">
+            <Close />
+          </IconButton>
+        </Box>
       </DialogTitle>
-      
-      <DialogContent sx={{ p: 0 }}>
+
+      <DialogContent>
         {error && (
-          <Alert severity="error" sx={{ m: 2 }}>
+          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError(null)}>
             {error}
           </Alert>
         )}
-        
-        {hasPermission === null && (
-          <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}>
-            <CircularProgress />
-          </Box>
-        )}
-        
-        {hasPermission === false && (
-          <Box sx={{ p: 3, textAlign: 'center' }}>
-            <CameraAlt sx={{ fontSize: 64, color: 'text.secondary', mb: 2 }} />
-            <Typography variant="body1" color="text.secondary">
-              Camera access is required to scan barcodes.
-            </Typography>
-            <Button
-              variant="outlined"
-              onClick={checkCameraPermission}
-              sx={{ mt: 2 }}
-            >
-              Grant Permission
-            </Button>
-          </Box>
-        )}
-        
-        {hasPermission && (
-          <Box sx={{ position: 'relative' }}>
-            <Paper
-              elevation={0}
+
+        {!manualEntry ? (
+          <Box>
+            <Box
               sx={{
                 position: 'relative',
-                overflow: 'hidden',
+                width: '100%',
+                aspectRatio: '4/3',
                 bgcolor: 'black',
-                aspectRatio: '16/9'
+                borderRadius: 1,
+                overflow: 'hidden',
+                mb: 2
               }}
             >
               <Webcam
@@ -308,112 +228,135 @@ const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
                   height: '100%',
                   objectFit: 'cover'
                 }}
-                onUserMedia={() => {
-                  if (!isScanning) {
-                    startScanning()
-                  }
-                }}
                 onUserMediaError={(err) => {
-                  setError('Failed to access camera. Please check permissions.')
-                  console.error('Camera error:', err)
+                  console.error('Camera error:', err);
+                  setError('Failed to access camera. Please check permissions.');
+                  setScanning(false);
                 }}
               />
-              
+
               {/* Scanning overlay */}
-              <Box
-                sx={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  pointerEvents: 'none'
-                }}
-              >
+              {scanning && (
                 <Box
                   sx={{
+                    position: 'absolute',
+                    top: '50%',
+                    left: '50%',
+                    transform: 'translate(-50%, -50%)',
                     width: '80%',
                     height: '60%',
-                    border: '2px solid #fff',
-                    borderRadius: 2,
-                    position: 'relative',
+                    border: '2px solid',
+                    borderColor: 'primary.main',
+                    borderRadius: 1,
                     '&::before': {
                       content: '""',
                       position: 'absolute',
-                      top: '50%',
+                      top: 0,
                       left: 0,
                       right: 0,
                       height: '2px',
-                      bgcolor: isScanning ? 'primary.main' : 'transparent',
-                      animation: isScanning ? 'scan 2s linear infinite' : 'none',
-                      '@keyframes scan': {
-                        '0%': { transform: 'translateY(-100px)' },
-                        '100%': { transform: 'translateY(100px)' }
-                      }
+                      bgcolor: 'primary.main',
+                      animation: 'scan 2s ease-in-out infinite'
+                    },
+                    '@keyframes scan': {
+                      '0%, 100%': { top: 0 },
+                      '50%': { top: '100%' }
                     }
                   }}
                 />
-              </Box>
-              
+              )}
+
               {/* Camera controls */}
               <Box
                 sx={{
                   position: 'absolute',
                   bottom: 16,
-                  left: 16,
-                  right: 16,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
                   display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center'
+                  gap: 2
                 }}
               >
                 <IconButton
-                  onClick={toggleTorch}
-                  sx={{ bgcolor: 'rgba(0,0,0,0.5)', color: 'white' }}
-                >
-                  {torchEnabled ? <FlashOff /> : <FlashOn />}
-                </IconButton>
-                
-                <Box sx={{ textAlign: 'center' }}>
-                  {isScanning && (
-                    <Typography variant="body2" sx={{ color: 'white', mb: 1 }}>
-                      Scanning...
-                    </Typography>
-                  )}
-                  <Typography variant="caption" sx={{ color: 'white' }}>
-                    Hold steady • Ensure good lighting • Position barcode clearly
-                  </Typography>
-                </Box>
-                
-                <IconButton
                   onClick={toggleCamera}
-                  sx={{ bgcolor: 'rgba(0,0,0,0.5)', color: 'white' }}
+                  sx={{
+                    bgcolor: 'rgba(0, 0, 0, 0.5)',
+                    color: 'white',
+                    '&:hover': { bgcolor: 'rgba(0, 0, 0, 0.7)' }
+                  }}
                 >
                   <FlipCameraAndroid />
                 </IconButton>
+                <IconButton
+                  onClick={toggleTorch}
+                  sx={{
+                    bgcolor: 'rgba(0, 0, 0, 0.5)',
+                    color: torchEnabled ? 'primary.main' : 'white',
+                    '&:hover': { bgcolor: 'rgba(0, 0, 0, 0.7)' }
+                  }}
+                >
+                  {torchEnabled ? <FlashlightOn /> : <FlashlightOff />}
+                </IconButton>
               </Box>
-            </Paper>
+            </Box>
+
+            <Typography variant="body2" color="text.secondary" align="center" sx={{ mb: 2 }}>
+              {scanning ? 'Position barcode within the frame' : 'Camera ready'}
+            </Typography>
+
+            {allowManualEntry && (
+              <Button
+                fullWidth
+                variant="outlined"
+                onClick={() => setManualEntry(true)}
+              >
+                Enter Barcode Manually
+              </Button>
+            )}
           </Box>
+        ) : (
+          <Stack spacing={2}>
+            <TextField
+              fullWidth
+              label="Barcode"
+              value={manualCode}
+              onChange={(e) => setManualCode(e.target.value)}
+              onKeyPress={(e) => {
+                if (e.key === 'Enter') {
+                  handleManualSubmit();
+                }
+              }}
+              autoFocus
+              placeholder="Enter barcode number"
+            />
+            <Button
+              fullWidth
+              variant="outlined"
+              onClick={() => {
+                setManualEntry(false);
+                setManualCode('');
+                startScanning();
+              }}
+              startIcon={<CameraAlt />}
+            >
+              Use Camera Instead
+            </Button>
+          </Stack>
         )}
-        
-        {/* Supported formats */}
-        <Box sx={{ p: 2 }}>
-          <Typography variant="caption" color="text.secondary">
-            Supported formats: {supportedFormats.join(', ')}
-          </Typography>
-        </Box>
       </DialogContent>
-      
+
       <DialogActions>
-        <Button onClick={handleClose}>
-          Cancel
-        </Button>
+        <Button onClick={handleClose}>Cancel</Button>
+        {manualEntry && (
+          <Button
+            onClick={handleManualSubmit}
+            variant="contained"
+            disabled={!manualCode.trim()}
+          >
+            Submit
+          </Button>
+        )}
       </DialogActions>
     </Dialog>
-  )
+  );
 }
-
-export default BarcodeScanner

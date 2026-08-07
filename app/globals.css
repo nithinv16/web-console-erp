@@ -1,27 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============ Global Reset ============ */
 * {
   box-sizing: border-box;
   padding: 0;
   margin: 0;
 }
 
+/* ============ Postmorphism design tokens ============ */
+:root {
+  color-scheme: light;
+  --bg: #F4F7F9;
+  --surface: #FFFFFF;
+  --surface-glass: rgba(255, 255, 255, 0.72);
+  --text-primary: #0A0B10;
+  --text-secondary: #5C6A7B;
+  --border: #E2E8F0;
+  --accent: #00E5FF;
+  --brutal: #0A0B10;
+  --brutal-contrast: #FFFFFF;
+  --neu-light: #FFFFFF;
+  --neu-dark: #D1D9E6;
+  --shadow-neu: 6px 6px 14px var(--neu-dark), -6px -6px 14px var(--neu-light);
+  --shadow-neu-hover: 9px 9px 22px var(--neu-dark), -9px -9px 22px var(--neu-light);
+  --shadow-neu-inset: inset 3px 3px 8px var(--neu-dark), inset -3px -3px 8px var(--neu-light);
+  --shadow-brutal: 4px 4px 0 var(--brutal);
+  --shadow-glass: 0 8px 32px rgba(10, 11, 16, 0.12);
+  --card-border: rgba(226, 232, 240, 0.9);
+  --ring-track: #E6EBF1;
+}
+
+html.dark {
+  color-scheme: dark;
+  --bg: #0A0B10;
+  --surface: #12141C;
+  --surface-glass: rgba(10, 11, 16, 0.65);
+  --text-primary: #FFFFFF;
+  --text-secondary: #A1A1AA;
+  --border: #27272A;
+  --brutal: #FFFFFF;
+  --brutal-contrast: #0A0B10;
+  --neu-light: #1C1F2B;
+  --neu-dark: #030305;
+  --shadow-glass: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --card-border: rgba(255, 255, 255, 0.06);
+  --ring-track: #1E212C;
+}
+
 html,
 body {
   max-width: 100vw;
   overflow-x: hidden;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+  font-family: var(--font-body), 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-body {
-  color: rgb(var(--foreground-rgb));
-  background: linear-gradient(
-      to bottom,
-      transparent,
-      rgb(var(--background-end-rgb))
-    )
-    rgb(var(--background-start-rgb));
+  background-color: var(--bg);
+  color: var(--text-primary);
 }
 
 a {
@@ -29,28 +65,58 @@ a {
   text-decoration: none;
 }
 
-@media (prefers-color-scheme: dark) {
-  html {
-    color-scheme: dark;
-  }
+::selection {
+  background: rgba(0, 229, 255, 0.3);
+  color: var(--text-primary);
 }
 
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #f1f1f1;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #c1c1c1;
-  border-radius: 4px;
+  background: #CBD5E1;
+  border-radius: 99px;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #33363F;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a8a8a8;
+  background: #94A3B8;
+}
+
+/* ============ Style utility classes ============ */
+.glass {
+  background: var(--surface-glass);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid var(--border);
+}
+
+.neu-card {
+  background: var(--surface);
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
+  box-shadow: var(--shadow-neu);
+}
+
+.brutal-card {
+  border-radius: 0;
+  border: 2px solid var(--brutal);
+  box-shadow: var(--shadow-brutal);
+}
+
+/* Tabular numbers for data displays */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Loading animation */
@@ -63,7 +129,7 @@ a {
   animation: spin 1s linear infinite;
 }
 
-/* Custom classes */
+/* Entrance animations */
 .fade-in {
   animation: fadeIn 0.3s ease-in;
 }
@@ -74,12 +140,12 @@ a {
 }
 
 .slide-up {
-  animation: slideUp 0.3s ease-out;
+  animation: slideUp 0.35s ease-out both;
 }
 
 @keyframes slideUp {
   from {
-    transform: translateY(20px);
+    transform: translateY(14px);
     opacity: 0;
   }
   to {
@@ -88,9 +154,804 @@ a {
   }
 }
 
-/* Print styles */
+/* Staggered list entrance — apply .stagger-item to repeated cards/rows */
+.stagger-item {
+  animation: slideUp 0.4s ease-out both;
+}
+.stagger-item:nth-child(1) { animation-delay: 0.02s; }
+.stagger-item:nth-child(2) { animation-delay: 0.06s; }
+.stagger-item:nth-child(3) { animation-delay: 0.1s; }
+.stagger-item:nth-child(4) { animation-delay: 0.14s; }
+.stagger-item:nth-child(5) { animation-delay: 0.18s; }
+.stagger-item:nth-child(6) { animation-delay: 0.22s; }
+.stagger-item:nth-child(7) { animation-delay: 0.26s; }
+.stagger-item:nth-child(8) { animation-delay: 0.3s; }
+
+/* Print styles (Postmorphism) */
 @media print {
   .no-print {
     display: none !important;
   }
+}
+
+/* High Contrast Mode Styles - WCAG AA Compliance (4.5:1 ratio) */
+.high-contrast {
+  --bg-primary: #000000;
+  --text-primary: #FFFFFF;
+  --bg-secondary: #1A1A1A;
+  --text-secondary: #E0E0E0;
+  --border-color: #FFFFFF;
+  --link-color: #00BFFF;
+  --button-bg: #0066CC;
+  --button-text: #FFFFFF;
+  --success-color: #00FF00;
+  --error-color: #FF0000;
+  --warning-color: #FFFF00;
+  --focus-outline-color: #FFFF00;
+}
+
+.high-contrast * {
+  background-color: var(--bg-primary) !important;
+  color: var(--text-primary) !important;
+  border-color: var(--border-color) !important;
+}
+
+.high-contrast button,
+.high-contrast .btn {
+  background-color: var(--button-bg) !important;
+  color: var(--button-text) !important;
+  border: 2px solid var(--border-color) !important;
+}
+
+.high-contrast a {
+  color: var(--link-color) !important;
+  text-decoration: underline !important;
+}
+
+.high-contrast input,
+.high-contrast select,
+.high-contrast textarea {
+  background-color: var(--bg-secondary) !important;
+  color: var(--text-primary) !important;
+  border: 2px solid var(--border-color) !important;
+}
+
+/* One-Handed Mode Styles */
+.one-handed-mode {
+  --nav-position: bottom;
+  --action-buttons-position: bottom;
+  --thumb-reach-zone: 60%;
+}
+
+.one-handed-mode nav,
+.one-handed-mode .navigation {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  top: auto;
+}
+
+.one-handed-mode .action-buttons,
+.one-handed-mode .fab {
+  bottom: 80px;
+  top: auto;
+}
+
+/* Focus Indicator Styles */
+:root {
+  --focus-outline-width: 2px;
+  --focus-outline-color: #0066CC;
+  --focus-outline-offset: 1px;
+}
+
+.keyboard-navigation *:focus {
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+
+.keyboard-navigation *:focus-visible {
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+  background-color: var(--focus-background, transparent);
+}
+
+/* Screen Reader Only */
+.sr-only {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+/* Print Styles - Color Adjustment */
+@media print {
+  * {
+    /* Standard property for color adjustment in print */
+    print-color-adjust: exact;
+    /* Fallback for older browsers */
+    color-adjust: exact;
+    /* Vendor prefix for WebKit browsers */
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Text Scaling Support */
+html {
+  font-size: 100%;
+  /* Vendor prefix for older WebKit browsers */
+  -webkit-text-size-adjust: 100%;
+  /* Vendor prefix for older Mozilla browsers */
+  -moz-text-size-adjust: 100%;
+  /* Vendor prefix for older Microsoft browsers */
+  -ms-text-size-adjust: 100%;
+  /* Standard text-size-adjust property for all browsers */
+  text-size-adjust: 100%;
+}
+
+/* Ensure layout doesn't break with text scaling */
+* {
+  max-width: 100%;
+  word-wrap: break-word;
+}
+
+/* Skip to main content link */
+.skip-to-main {
+  position: absolute;
+  top: -40px;
+  left: 0;
+  background: #000;
+  color: #fff;
+  padding: 8px;
+  text-decoration: none;
+  z-index: 100;
+}
+
+.skip-to-main:focus {
+  top: 0;
+}
+
+/* Browser Compatibility Fixes */
+
+/* Firefox: Replace min-height: auto with explicit values */
+/* Note: min-height: auto is not supported in Firefox for flex items */
+.flex-item {
+  min-height: 0;
+  /* Explicit value for Firefox compatibility */
+}
+
+/* User Select - Cross-browser support */
+.no-select {
+  -webkit-user-select: none;
+  /* Safari, Chrome */
+  -moz-user-select: none;
+  /* Firefox */
+  -ms-user-select: none;
+  /* IE 10+ */
+  user-select: none;
+  /* Standard */
+}
+
+/* Appearance - Cross-browser support */
+.no-appearance {
+  -webkit-appearance: none;
+  /* Safari, Chrome */
+  -moz-appearance: none;
+  /* Firefox */
+  appearance: none;
+  /* Standard */
+}
+
+/* Smooth Scrolling - Cross-browser support */
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* Backdrop Filter - Cross-browser support with fallback */
+.backdrop-blur {
+  background-color: rgba(255, 255, 255, 0.8);
+  /* Fallback for browsers without backdrop-filter */
+  -webkit-backdrop-filter: blur(10px);
+  /* Safari */
+  backdrop-filter: blur(10px);
+  /* Standard */
+}
+
+/* Grid Layout - Ensure compatibility */
+.grid-container {
+  display: -ms-grid;
+  /* IE 10-11 */
+  display: grid;
+  /* Standard */
+}
+
+/* Flexbox - Ensure compatibility */
+.flex-container {
+  display: -webkit-box;
+  /* Old Safari */
+  display: -webkit-flex;
+  /* Safari 6.1+ */
+  display: -ms-flexbox;
+  /* IE 10 */
+  display: flex;
+  /* Standard */
+}
+
+/* Next.js Portal Styles - Remove default positioning */
+nextjs-portal {
+  left: unset !important;
+  top: unset !important;
+}
+
+/* ============================================================================
+   MOBILE RESPONSIVE UTILITIES
+   ============================================================================ */
+
+/* Touch-friendly targets - minimum 44x44px as per WCAG guidelines */
+@media (max-width: 768px) {
+
+  /* Buttons and interactive elements */
+  button,
+  .MuiButton-root,
+  .MuiIconButton-root,
+  .MuiTab-root,
+  .MuiListItemButton-root,
+  [role="button"] {
+    min-height: 44px !important;
+    min-width: 44px !important;
+  }
+
+  /* Form inputs should be larger on touch devices */
+  input,
+  select,
+  textarea,
+  .MuiInputBase-root,
+  .MuiSelect-root,
+  .MuiTextField-root .MuiInputBase-input {
+    min-height: 48px !important;
+    font-size: 16px !important;
+    /* Prevents iOS zoom on focus */
+  }
+
+  /* Responsive padding */
+  .mobile-p-2 {
+    padding: 8px !important;
+  }
+
+  .mobile-p-3 {
+    padding: 12px !important;
+  }
+
+  .mobile-px-2 {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+
+  .mobile-py-2 {
+    padding-top: 8px !important;
+    padding-bottom: 8px !important;
+  }
+
+  /* Responsive margins */
+  .mobile-m-0 {
+    margin: 0 !important;
+  }
+
+  .mobile-m-2 {
+    margin: 8px !important;
+  }
+
+  .mobile-mb-2 {
+    margin-bottom: 8px !important;
+  }
+
+  .mobile-mt-2 {
+    margin-top: 8px !important;
+  }
+
+  /* Stack flex items vertically on mobile */
+  .mobile-stack {
+    flex-direction: column !important;
+  }
+
+  /* Full width on mobile */
+  .mobile-full-width {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  /* Hide on mobile */
+  .mobile-hide,
+  .hide-on-mobile {
+    display: none !important;
+  }
+
+  /* Reduce font sizes */
+  h1,
+  .MuiTypography-h1 {
+    font-size: 1.75rem !important;
+  }
+
+  h2,
+  .MuiTypography-h2 {
+    font-size: 1.5rem !important;
+  }
+
+  h3,
+  .MuiTypography-h3 {
+    font-size: 1.25rem !important;
+  }
+
+  h4,
+  .MuiTypography-h4 {
+    font-size: 1.1rem !important;
+  }
+
+  /* Cards with less padding */
+  .MuiCard-root,
+  .MuiPaper-root {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+
+  /* Table responsive wrapper */
+  .mobile-table-wrapper {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    margin: 0 -12px;
+    padding: 0 12px;
+  }
+
+  /* Table cells - prevent text wrapping issues */
+  .mobile-table-wrapper table {
+    min-width: 600px;
+  }
+
+  /* Grid to single column */
+  .mobile-grid-1 {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Dialog full screen on mobile */
+  .MuiDialog-paper {
+    margin: 8px !important;
+    max-height: calc(100% - 16px) !important;
+    width: calc(100% - 16px) !important;
+  }
+
+  /* Bottom sheet style dialogs */
+  .mobile-bottom-sheet .MuiDialog-paper {
+    margin: 0 !important;
+    margin-top: auto !important;
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+    max-height: 80vh !important;
+    width: 100% !important;
+  }
+
+  /* Floating action button positioning */
+  .mobile-fab {
+    position: fixed !important;
+    bottom: 16px !important;
+    right: 16px !important;
+    z-index: 1000;
+  }
+
+  /* Safe area insets for notched phones */
+  .safe-area-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 16px);
+  }
+
+  .safe-area-top {
+    padding-top: env(safe-area-inset-top, 0);
+  }
+}
+
+/* Extra small screens (phones in portrait) */
+@media (max-width: 480px) {
+
+  /* Even smaller padding */
+  .MuiToolbar-root {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+
+  /* Hide on extra small */
+  .xs-hide,
+  .hide-on-xs {
+    display: none !important;
+  }
+
+  /* Smaller typography */
+  h1,
+  .MuiTypography-h1 {
+    font-size: 1.5rem !important;
+  }
+
+  h2,
+  .MuiTypography-h2 {
+    font-size: 1.25rem !important;
+  }
+
+  h3,
+  .MuiTypography-h3 {
+    font-size: 1.1rem !important;
+  }
+
+  /* Single column grid */
+  .MuiGrid-container {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+
+  /* Full width chips/tags */
+  .xs-full-width {
+    width: 100% !important;
+  }
+
+  /* Stack buttons */
+  .xs-stack-buttons {
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+
+  .xs-stack-buttons>* {
+    width: 100% !important;
+  }
+}
+
+/* Tablet (landscape phones, tablets) */
+@media (min-width: 481px) and (max-width: 768px) {
+
+  /* Two column grid */
+  .tablet-grid-2 {
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+
+  /* Hide on tablet */
+  .tablet-hide {
+    display: none !important;
+  }
+}
+
+/* Show only on mobile */
+@media (min-width: 769px) {
+
+  .mobile-only,
+  .show-on-mobile-only {
+    display: none !important;
+  }
+}
+
+/* Responsive container */
+.responsive-container {
+  width: 100%;
+  padding-left: 16px;
+  padding-right: 16px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+@media (min-width: 640px) {
+  .responsive-container {
+    max-width: 640px;
+  }
+}
+
+@media (min-width: 768px) {
+  .responsive-container {
+    max-width: 768px;
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .responsive-container {
+    max-width: 1024px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .responsive-container {
+    max-width: 1280px;
+  }
+}
+
+/* Responsive text alignment */
+@media (max-width: 768px) {
+  .mobile-text-center {
+    text-align: center !important;
+  }
+
+  .mobile-text-left {
+    text-align: left !important;
+  }
+}
+
+/* Responsive flex utilities */
+.flex-wrap-mobile {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+  .flex-wrap-mobile {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+}
+
+/* Bottom navigation for mobile */
+.mobile-bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 1100;
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+
+/* Adjust main content when bottom nav is present */
+.has-bottom-nav {
+  padding-bottom: 56px !important;
+}
+
+@media (max-width: 768px) {
+  .has-bottom-nav {
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0)) !important;
+  }
+}
+
+/* ============================================================================
+   DESIGN SYSTEM: HYPER-FUNCTIONAL OBSIDIAN
+   Philosophy: High density, extreme clarity, tactile depth.
+   ============================================================================ */
+
+:root {
+  /* PRIMITIVES */
+  --obsidian-bg: #030303;
+  --obsidian-surface: #0a0a0a;
+  --obsidian-surface-hover: #121212;
+  --obsidian-border: #262626;
+  --obsidian-border-light: #404040;
+
+  /* ACCENTS - Electric & Muted */
+  --accent-primary: #ededed;
+  /* Near white for high contrast focus */
+  --accent-secondary: #a1a1aa;
+  --accent-brand: #3b82f6;
+  /* Keep blue for familiarity but use sparingly */
+  --accent-brand-dim: rgba(59, 130, 246, 0.1);
+
+  /* FUNCTIONAL COLORS */
+  --status-success-bg: rgba(16, 185, 129, 0.1);
+  --status-success-text: #34d399;
+  --status-warning-bg: rgba(245, 158, 11, 0.1);
+  --status-warning-text: #fbbf24;
+  --status-error-bg: rgba(239, 68, 68, 0.1);
+  --status-error-text: #f87171;
+
+  /* LAYOUT */
+  --header-height: 56px;
+  --sidebar-width: 260px;
+  --rail-width: 64px;
+}
+
+/* BASE STYLES */
+.erp-container {
+  min-height: 100vh;
+  background-color: var(--obsidian-bg);
+  color: var(--accent-primary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: -0.01em;
+  /* NOISE TEXTURE */
+  position: relative;
+}
+
+/* Subtle Noise Overlay for tactile feel */
+.erp-container::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.03;
+  pointer-events: none;
+  z-index: 9999;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+}
+
+/* UTILITIES */
+
+/* The "Card" is now a "Panel" - flatter, bordered, no shadow */
+.erp-panel {
+  background: var(--obsidian-surface);
+  border: 1px solid var(--obsidian-border);
+  border-radius: 8px;
+  /* Tighter radius for technical feel */
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.erp-panel:hover {
+  border-color: var(--obsidian-border-light);
+}
+
+/* Typography Overrides */
+.erp-stat-value {
+  font-family: 'JetBrains Mono', 'Roboto Mono', monospace;
+  /* Technical font for data */
+  font-size: 1.75rem;
+  font-weight: 500;
+  color: var(--accent-primary);
+  letter-spacing: -0.03em;
+}
+
+.erp-header-title {
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--accent-primary);
+  margin-bottom: 1rem;
+  letter-spacing: -0.02em;
+}
+
+.erp-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-secondary);
+  font-weight: 600;
+}
+
+/* SCROLLBAR - Minimal */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #444;
+}
+
+/* ANIMATIONS - Snappy, not floaty */
+@keyframes slideUpFade {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: slideUpFade 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* COMPONENT OVERRIDES */
+
+/* Tables - High Density */
+.erp-container .MuiTableCell-root {
+  border-bottom: 1px solid var(--obsidian-border);
+  padding: 8px 16px;
+  /* Denser padding */
+  color: var(--accent-secondary);
+  font-size: 0.875rem;
+}
+
+.erp-container .MuiTableCell-head {
+  color: var(--accent-secondary);
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  background: var(--obsidian-surface);
+}
+
+.erp-container .MuiTableRow-root:hover {
+  background-color: var(--obsidian-surface-hover) !important;
+}
+
+/* Chips - Outlined and muted */
+.erp-chip {
+  border-radius: 6px;
+  font-weight: 500;
+  font-size: 0.75rem;
+  padding: 0 8px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid transparent;
+}
+
+.erp-chip-success {
+  background: transparent;
+  border-color: rgba(52, 211, 153, 0.2);
+  color: #34d399;
+}
+
+.erp-chip-warning {
+  background: transparent;
+  border-color: rgba(251, 191, 36, 0.2);
+  color: #fbbf24;
+}
+
+.erp-chip-error {
+  background: transparent;
+  border-color: rgba(248, 113, 113, 0.2);
+  color: #f87171;
+}
+
+/* Inputs - Matte */
+.erp-container .MuiOutlinedInput-root {
+  background: var(--obsidian-bg);
+  border-radius: 6px;
+  transition: all 0.2s;
+}
+
+.erp-container .MuiOutlinedInput-notchedOutline {
+  border-color: var(--obsidian-border);
+}
+
+.erp-container .MuiOutlinedInput-root:hover .MuiOutlinedInput-notchedOutline {
+  border-color: var(--obsidian-border-light);
+}
+
+.erp-container .MuiOutlinedInput-root.Mui-focused .MuiOutlinedInput-notchedOutline {
+  border-color: var(--accent-secondary);
+  /* No heavy blue rings */
+  border-width: 1px;
+}
+
+/* Button - Flat or Subtle */
+.erp-btn-primary {
+  background: var(--accent-primary);
+  color: black;
+  font-weight: 600;
+  border-radius: 6px;
+  text-transform: none;
+  box-shadow: none;
+}
+
+.erp-btn-primary:hover {
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.2);
+}
+
+.erp-btn-ghost {
+  color: var(--accent-secondary);
+}
+
+.erp-btn-ghost:hover {
+  background: var(--obsidian-surface-hover);
+  color: var(--accent-primary);
 }

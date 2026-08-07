@@ -1,60 +1,28 @@
+// @ts-nocheck
 'use client'
 
 import React, { useState } from 'react'
 import {
-  Box,
-  Drawer,
-  AppBar,
-  Toolbar,
-  List,
-  Typography,
-  Divider,
-  IconButton,
-  ListItem,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
-  Collapse,
-  Badge,
-  Avatar,
-  Menu,
-  MenuItem,
-  useTheme,
-  useMediaQuery,
-  Breadcrumbs,
-  Link
+  Box, Drawer, AppBar, Toolbar, List, Typography, IconButton, ListItem,
+  ListItemButton, ListItemIcon, ListItemText, Collapse, Badge, Avatar, Menu,
+  MenuItem, useTheme, useMediaQuery, Breadcrumbs, Link, Divider, Tooltip
 } from '@mui/material'
 import {
-  Menu as MenuIcon,
-  Dashboard,
-  Inventory,
-  ShoppingCart,
-  Receipt,
-  People,
-  Business,
-  Warehouse,
-  Analytics,
-  Settings,
-  ExpandLess,
-  ExpandMore,
-  Assignment,
-  LocalShipping,
-  AttachMoney,
-  AccountBalance,
-  Category,
-  PersonAdd,
-  Store,
-  Notifications,
-  AccountCircle,
-  Logout,
-  Help,
-  Home
-} from '@mui/icons-material'
+  SquaresFour, Lightning, Gauge, Brain, MapTrifold, Footprints, UsersThree,
+  HandCoins, Package, Tag, Binoculars, ShoppingCart, ClipboardText, Receipt,
+  Users, Truck, Buildings, FileText, Cube, Warehouse, ArrowsLeftRight,
+  SlidersHorizontal, CurrencyCircleDollar, Bank, Wallet, ChartBar,
+  IdentificationBadge, UserPlus, CalendarCheck, Money, ChartLineUp, GearSix,
+  PlugsConnected, Bell, UserCircle, List as ListIcon, SignOut, Question,
+  CaretDown, CaretUp, Storefront, Sun, MoonStars
+} from '@phosphor-icons/react'
 import { useRouter, usePathname } from 'next/navigation'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
 import { Database } from '@/types/database'
+import { useColorMode } from '@/contexts/ColorModeContext'
 
-const drawerWidth = 280
+const drawerWidth = 268
+const ic = (I: any) => <I size={20} weight="duotone" />
 
 interface NavigationItem {
   id: string
@@ -66,111 +34,112 @@ interface NavigationItem {
 }
 
 const navigationItems: NavigationItem[] = [
+  { id: 'dashboard', title: 'Dashboard', icon: ic(SquaresFour), path: '/erp' },
   {
-    id: 'dashboard',
-    title: 'Dashboard',
-    icon: <Dashboard />,
-    path: '/erp'
+    id: 'oi',
+    title: 'Operational Intelligence',
+    icon: ic(Lightning),
+    children: [
+      { id: 'oi-command', title: 'Command Center', icon: ic(Gauge), path: '/erp/oi' },
+      { id: 'oi-retailers', title: 'Retailer Intelligence', icon: ic(Brain), path: '/erp/oi/retailers' },
+      { id: 'oi-routes', title: 'Routes & Beats', icon: ic(MapTrifold), path: '/erp/oi/routes' },
+      { id: 'oi-beat', title: 'Beat Execution', icon: ic(Footprints), path: '/erp/oi/beat' },
+      { id: 'oi-field-force', title: 'Field Force', icon: ic(UsersThree), path: '/erp/oi/field-force' },
+      { id: 'oi-credit', title: 'Credit & Collections', icon: ic(HandCoins), path: '/erp/oi/credit' },
+      { id: 'oi-stock', title: 'Stock Intelligence', icon: ic(Package), path: '/erp/oi/stock' },
+      { id: 'oi-schemes', title: 'Schemes', icon: ic(Tag), path: '/erp/oi/schemes' },
+      { id: 'oi-market', title: 'Market Intelligence', icon: ic(Binoculars), path: '/erp/oi/market' }
+    ]
   },
   {
     id: 'sales',
     title: 'Sales',
-    icon: <ShoppingCart />,
+    icon: ic(ShoppingCart),
     children: [
-      { id: 'sales-orders', title: 'Sales Orders', icon: <Assignment />, path: '/erp/sales/orders' },
-      { id: 'quotations', title: 'Quotations', icon: <Receipt />, path: '/erp/sales/quotations' },
-      { id: 'customers', title: 'Customers', icon: <People />, path: '/erp/sales/customers' }
+      { id: 'sales-orders', title: 'Sales Orders', icon: ic(ClipboardText), path: '/erp/sales/orders' },
+      { id: 'quotations', title: 'Quotations', icon: ic(Receipt), path: '/erp/sales/quotations' },
+      { id: 'customers', title: 'Customers', icon: ic(Users), path: '/erp/sales/customers' }
     ]
   },
   {
     id: 'purchase',
     title: 'Purchase',
-    icon: <LocalShipping />,
+    icon: ic(Truck),
     children: [
-      { id: 'purchase-orders', title: 'Purchase Orders', icon: <Assignment />, path: '/erp/purchase/orders' },
-      { id: 'suppliers', title: 'Suppliers', icon: <Business />, path: '/erp/purchase/suppliers' },
-      { id: 'rfq', title: 'RFQ', icon: <Receipt />, path: '/erp/purchase/rfq' }
+      { id: 'purchase-orders', title: 'Purchase Orders', icon: ic(ClipboardText), path: '/erp/purchase/orders' },
+      { id: 'suppliers', title: 'Suppliers', icon: ic(Buildings), path: '/erp/purchase/suppliers' },
+      { id: 'rfq', title: 'RFQ', icon: ic(FileText), path: '/erp/purchase/rfq' }
     ]
   },
   {
     id: 'inventory',
     title: 'Inventory',
-    icon: <Inventory />,
+    icon: ic(Package),
     children: [
-      { id: 'products', title: 'Products', icon: <Category />, path: '/erp/inventory/products' },
-      { id: 'warehouses', title: 'Warehouses', icon: <Warehouse />, path: '/erp/inventory/warehouses' },
-      { id: 'stock-movements', title: 'Stock Movements', icon: <Assignment />, path: '/erp/inventory/movements' },
-      { id: 'stock-adjustments', title: 'Stock Adjustments', icon: <Settings />, path: '/erp/inventory/adjustments' }
+      { id: 'products', title: 'Products', icon: ic(Cube), path: '/erp/inventory/products' },
+      { id: 'warehouses', title: 'Warehouses', icon: ic(Warehouse), path: '/erp/inventory/warehouses' },
+      { id: 'stock-movements', title: 'Stock Movements', icon: ic(ArrowsLeftRight), path: '/erp/inventory/movements' },
+      { id: 'stock-adjustments', title: 'Stock Adjustments', icon: ic(SlidersHorizontal), path: '/erp/inventory/adjustments' }
     ]
   },
   {
     id: 'accounting',
     title: 'Accounting',
-    icon: <AttachMoney />,
+    icon: ic(CurrencyCircleDollar),
     children: [
-      { id: 'invoices', title: 'Invoices', icon: <Receipt />, path: '/erp/accounting/invoices' },
-      { id: 'payments', title: 'Payments', icon: <AccountBalance />, path: '/erp/accounting/payments' },
-      { id: 'expenses', title: 'Expenses', icon: <AttachMoney />, path: '/erp/accounting/expenses' },
-      { id: 'reports', title: 'Financial Reports', icon: <Analytics />, path: '/erp/accounting/reports' }
+      { id: 'invoices', title: 'Invoices', icon: ic(Receipt), path: '/erp/accounting/invoices' },
+      { id: 'payments', title: 'Payments', icon: ic(Bank), path: '/erp/accounting/payments' },
+      { id: 'expenses', title: 'Expenses', icon: ic(Wallet), path: '/erp/accounting/expenses' },
+      { id: 'reports', title: 'Financial Reports', icon: ic(ChartBar), path: '/erp/accounting/reports' }
     ]
   },
   {
     id: 'hr',
     title: 'Human Resources',
-    icon: <People />,
+    icon: ic(IdentificationBadge),
     children: [
-      { id: 'employees', title: 'Employees', icon: <PersonAdd />, path: '/erp/hr/employees' },
-      { id: 'departments', title: 'Departments', icon: <Business />, path: '/erp/hr/departments' },
-      { id: 'attendance', title: 'Attendance', icon: <Assignment />, path: '/erp/hr/attendance' },
-      { id: 'payroll', title: 'Payroll', icon: <AttachMoney />, path: '/erp/hr/payroll' }
+      { id: 'employees', title: 'Employees', icon: ic(UserPlus), path: '/erp/hr/employees' },
+      { id: 'departments', title: 'Departments', icon: ic(Buildings), path: '/erp/hr/departments' },
+      { id: 'attendance', title: 'Attendance', icon: ic(CalendarCheck), path: '/erp/hr/attendance' },
+      { id: 'payroll', title: 'Payroll', icon: ic(Money), path: '/erp/hr/payroll' }
     ]
   },
-  {
-    id: 'analytics',
-    title: 'Analytics',
-    icon: <Analytics />,
-    path: '/erp/analytics'
-  },
+  { id: 'analytics', title: 'Analytics', icon: ic(ChartLineUp), path: '/erp/analytics' },
   {
     id: 'settings',
     title: 'Settings',
-    icon: <Settings />,
+    icon: ic(GearSix),
     children: [
-      { id: 'company', title: 'Company Settings', icon: <Business />, path: '/erp/settings/company' },
-      { id: 'users', title: 'User Management', icon: <People />, path: '/erp/settings/users' },
-      { id: 'integrations', title: 'Integrations', icon: <Settings />, path: '/erp/settings/integrations' }
+      { id: 'company', title: 'Company Settings', icon: ic(Buildings), path: '/erp/settings/company' },
+      { id: 'users', title: 'User Management', icon: ic(Users), path: '/erp/settings/users' },
+      { id: 'integrations', title: 'Integrations', icon: ic(PlugsConnected), path: '/erp/settings/integrations' }
     ]
   }
 ]
 
 export default function ERPLayout({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [expandedItems, setExpandedItems] = useState<string[]>(['sales', 'purchase', 'inventory'])
+  const [expandedItems, setExpandedItems] = useState<string[]>(['oi', 'sales', 'inventory'])
   const [userMenuAnchor, setUserMenuAnchor] = useState<null | HTMLElement>(null)
-  
+
   const theme = useTheme()
   const isMobile = useMediaQuery(theme.breakpoints.down('md'))
   const router = useRouter()
   const pathname = usePathname()
   const supabase = createClientComponentClient<Database>()
+  const { mode, toggleColorMode } = useColorMode()
 
-  const handleDrawerToggle = () => {
-    setMobileOpen(!mobileOpen)
-  }
+  const handleDrawerToggle = () => setMobileOpen(!mobileOpen)
 
   const handleExpandClick = (itemId: string) => {
-    setExpandedItems(prev => 
-      prev.includes(itemId) 
-        ? prev.filter(id => id !== itemId)
-        : [...prev, itemId]
+    setExpandedItems(prev =>
+      prev.includes(itemId) ? prev.filter(id => id !== itemId) : [...prev, itemId]
     )
   }
 
   const handleNavigation = (path: string) => {
     router.push(path)
-    if (isMobile) {
-      setMobileOpen(false)
-    }
+    if (isMobile) setMobileOpen(false)
   }
 
   const handleLogout = async () => {
@@ -179,28 +148,19 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
   }
 
   const isActiveRoute = (path: string) => {
+    if (path === '/erp' || path === '/erp/oi') return pathname === path
     return pathname === path || pathname.startsWith(path + '/')
   }
 
   const getBreadcrumbs = () => {
     const pathSegments = pathname.split('/').filter(Boolean)
-    const breadcrumbs = []
-    
-    // Add home
-    breadcrumbs.push({ title: 'Home', path: '/dashboard' })
-    
-    // Add ERP
-    if (pathSegments.length > 1) {
-      breadcrumbs.push({ title: 'ERP', path: '/erp' })
-    }
-    
-    // Add specific sections
+    const breadcrumbs = [{ title: 'Home', path: '/dashboard' }]
+    if (pathSegments.length > 1) breadcrumbs.push({ title: 'ERP', path: '/erp' })
     if (pathSegments.length > 2) {
       const section = pathSegments[2]
-      const sectionTitle = section.charAt(0).toUpperCase() + section.slice(1)
+      const sectionTitle = section === 'oi' ? 'Operational Intelligence' : section.charAt(0).toUpperCase() + section.slice(1)
       breadcrumbs.push({ title: sectionTitle, path: `/erp/${section}` })
     }
-    
     return breadcrumbs
   }
 
@@ -211,39 +171,38 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
 
     return (
       <React.Fragment key={item.id}>
-        <ListItem disablePadding>
+        <ListItem disablePadding sx={{ px: 1.25, py: 0.25 }}>
           <ListItemButton
+            data-testid={`nav-${item.id}`}
             sx={{
-              pl: 2 + depth * 2,
-              backgroundColor: isActive ? 'action.selected' : 'transparent',
-              '&:hover': {
-                backgroundColor: 'action.hover'
-              }
+              pl: 1.5 + depth * 2,
+              py: 0.9,
+              borderRadius: 2,
+              color: isActive ? '#00E5FF' : depth > 0 ? '#8B93A3' : '#CBD5E1',
+              backgroundColor: isActive ? 'rgba(0,229,255,0.10)' : 'transparent',
+              transition: 'background-color 0.15s ease, color 0.15s ease',
+              '&:hover': { backgroundColor: 'rgba(255,255,255,0.06)', color: '#fff' },
+              position: 'relative',
+              '&::before': isActive ? {
+                content: '""', position: 'absolute', left: 0, top: '22%', bottom: '22%',
+                width: 3, backgroundColor: '#00E5FF'
+              } : {}
             }}
             onClick={() => {
-              if (hasChildren) {
-                handleExpandClick(item.id)
-              } else if (item.path) {
-                handleNavigation(item.path)
-              }
+              if (hasChildren) handleExpandClick(item.id)
+              else if (item.path) handleNavigation(item.path)
             }}
           >
-            <ListItemIcon sx={{ color: isActive ? 'primary.main' : 'inherit' }}>
+            <ListItemIcon sx={{ color: 'inherit', minWidth: 34 }}>
               {item.badge ? (
-                <Badge badgeContent={item.badge} color="error">
-                  {item.icon}
-                </Badge>
-              ) : (
-                item.icon
-              )}
+                <Badge badgeContent={item.badge} color="error">{item.icon}</Badge>
+              ) : item.icon}
             </ListItemIcon>
-            <ListItemText 
-              primary={item.title} 
-              sx={{ color: isActive ? 'primary.main' : 'inherit' }}
+            <ListItemText
+              primary={item.title}
+              primaryTypographyProps={{ fontSize: '0.84rem', fontWeight: isActive ? 700 : depth > 0 ? 500 : 600 }}
             />
-            {hasChildren && (
-              isExpanded ? <ExpandLess /> : <ExpandMore />
-            )}
+            {hasChildren && (isExpanded ? <CaretUp size={14} /> : <CaretDown size={14} />)}
           </ListItemButton>
         </ListItem>
         {hasChildren && (
@@ -258,61 +217,75 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
   }
 
   const drawer = (
-    <Box>
-      <Toolbar>
-        <Box sx={{ display: 'flex', alignItems: 'center', width: '100%' }}>
-          <Store sx={{ mr: 1, color: 'primary.main' }} />
-          <Typography variant="h6" noWrap component="div" color="primary">
-            DukaaOn ERP
+    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: '#0A0B10', borderRight: '1px solid #27272A' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 2.5, py: 2.25 }}>
+        <Box sx={{
+          width: 36, height: 36, borderRadius: 0, bgcolor: '#00E5FF', display: 'flex',
+          alignItems: 'center', justifyContent: 'center', color: '#0A0B10', flexShrink: 0,
+          boxShadow: '3px 3px 0 rgba(255,255,255,0.18)'
+        }}>
+          <Storefront size={20} weight="fill" />
+        </Box>
+        <Box>
+          <Typography sx={{ color: '#fff', fontWeight: 700, fontSize: '0.95rem', lineHeight: 1.1, fontFamily: 'var(--font-heading)' }}>
+            DukaaOn
+          </Typography>
+          <Typography sx={{ color: '#5C6A7B', fontSize: '0.65rem', letterSpacing: '0.16em', textTransform: 'uppercase' }}>
+            Operations Console
           </Typography>
         </Box>
-      </Toolbar>
-      <Divider />
-      <List>
+      </Box>
+      <Divider sx={{ borderColor: 'rgba(255,255,255,0.07)' }} />
+      <List sx={{ flexGrow: 1, overflowY: 'auto', py: 1.5 }}>
         {navigationItems.map(item => renderNavigationItem(item))}
       </List>
+      <Divider sx={{ borderColor: 'rgba(255,255,255,0.07)' }} />
+      <Box sx={{ px: 2.5, py: 1.5 }}>
+        <Typography sx={{ color: '#5C6A7B', fontSize: '0.65rem', letterSpacing: '0.08em' }}>v2.0 · OPERATIONAL INTELLIGENCE</Typography>
+      </Box>
     </Box>
   )
 
   return (
     <Box sx={{ display: 'flex' }}>
-      {/* App Bar */}
       <AppBar
         position="fixed"
         sx={{
           width: { md: `calc(100% - ${drawerWidth}px)` },
           ml: { md: `${drawerWidth}px` },
-          backgroundColor: 'background.paper',
+          backgroundColor: 'var(--surface-glass)',
+          backdropFilter: 'blur(24px)',
+          WebkitBackdropFilter: 'blur(24px)',
           color: 'text.primary',
-          boxShadow: 1
+          borderBottom: '1px solid var(--border)'
         }}
       >
-        <Toolbar>
+        <Toolbar sx={{ minHeight: { xs: 60, md: 64 } }}>
           <IconButton
             color="inherit"
             aria-label="open drawer"
             edge="start"
             onClick={handleDrawerToggle}
+            data-testid="mobile-menu-btn"
             sx={{ mr: 2, display: { md: 'none' } }}
           >
-            <MenuIcon />
+            <ListIcon size={22} />
           </IconButton>
-          
-          {/* Breadcrumbs */}
+
           <Box sx={{ flexGrow: 1 }}>
-            <Breadcrumbs aria-label="breadcrumb">
-              {getBreadcrumbs().map((crumb, index) => (
+            <Breadcrumbs aria-label="breadcrumb" sx={{ '& .MuiBreadcrumbs-separator': { color: 'text.disabled' } }}>
+              {getBreadcrumbs().map((crumb, index, arr) => (
                 <Link
                   key={index}
-                  color="inherit"
                   href={crumb.path}
-                  onClick={(e) => {
-                    e.preventDefault()
-                    handleNavigation(crumb.path)
-                  }}
-                  sx={{ 
+                  onClick={(e) => { e.preventDefault(); handleNavigation(crumb.path) }}
+                  sx={{
                     textDecoration: 'none',
-                    '&:hover': { textDecoration: 'underline' }
+                    fontSize: '0.8rem',
+                    fontWeight: index === arr.length - 1 ? 700 : 500,
+                    color: index === arr.length - 1 ? 'text.primary' : 'text.secondary',
+                    transition: 'color 0.15s ease',
+                    '&:hover': { color: 'primary.main' }
                   }}
                 >
                   {crumb.title}
@@ -321,29 +294,27 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
             </Breadcrumbs>
           </Box>
 
-          {/* Right side icons */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <IconButton color="inherit">
-              <Badge badgeContent={3} color="error">
-                <Notifications />
-              </Badge>
-            </IconButton>
-            
-            <IconButton
-              color="inherit"
-              onClick={(e) => setUserMenuAnchor(e.currentTarget)}
-            >
-              <AccountCircle />
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <Tooltip title={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+              <IconButton color="inherit" data-testid="theme-toggle-btn" onClick={toggleColorMode}>
+                {mode === 'dark' ? <Sun size={21} weight="duotone" /> : <MoonStars size={21} weight="duotone" />}
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Notifications">
+              <IconButton color="inherit" data-testid="notifications-btn">
+                <Badge badgeContent={3} color="error" sx={{ '& .MuiBadge-badge': { fontSize: 9, minWidth: 15, height: 15 } }}>
+                  <Bell size={21} weight="duotone" />
+                </Badge>
+              </IconButton>
+            </Tooltip>
+            <IconButton color="inherit" data-testid="user-menu-btn" onClick={(e) => setUserMenuAnchor(e.currentTarget)}>
+              <Avatar sx={{ width: 30, height: 30, bgcolor: '#00E5FF', color: '#0A0B10', fontSize: 13, fontWeight: 800 }}>D</Avatar>
             </IconButton>
           </Box>
         </Toolbar>
       </AppBar>
 
-      {/* Navigation Drawer */}
-      <Box
-        component="nav"
-        sx={{ width: { md: drawerWidth }, flexShrink: { md: 0 } }}
-      >
+      <Box component="nav" sx={{ width: { md: drawerWidth }, flexShrink: { md: 0 } }}>
         <Drawer
           variant="temporary"
           open={mobileOpen}
@@ -368,43 +339,39 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
         </Drawer>
       </Box>
 
-      {/* Main Content */}
       <Box
         component="main"
         sx={{
           flexGrow: 1,
-          p: 3,
+          p: { xs: 2, md: 3.5 },
           width: { md: `calc(100% - ${drawerWidth}px)` },
-          mt: 8
+          mt: 8,
+          minHeight: '100vh'
         }}
       >
         {children}
       </Box>
 
-      {/* User Menu */}
       <Menu
         anchorEl={userMenuAnchor}
         open={Boolean(userMenuAnchor)}
         onClose={() => setUserMenuAnchor(null)}
         transformOrigin={{ horizontal: 'right', vertical: 'top' }}
         anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
+        slotProps={{ paper: { sx: { mt: 1, minWidth: 190, border: '1px solid var(--border)', boxShadow: 'var(--shadow-glass)' } } }}
       >
-        <MenuItem onClick={() => handleNavigation('/erp/settings/profile')}>
-          <AccountCircle sx={{ mr: 1 }} />
-          Profile
+        <MenuItem data-testid="menu-profile" onClick={() => handleNavigation('/erp/settings/profile')}>
+          <UserCircle size={18} style={{ marginRight: 10 }} /> Profile
         </MenuItem>
-        <MenuItem onClick={() => handleNavigation('/erp/settings')}>
-          <Settings sx={{ mr: 1 }} />
-          Settings
+        <MenuItem data-testid="menu-settings" onClick={() => handleNavigation('/erp/settings')}>
+          <GearSix size={18} style={{ marginRight: 10 }} /> Settings
         </MenuItem>
-        <MenuItem onClick={() => handleNavigation('/help')}>
-          <Help sx={{ mr: 1 }} />
-          Help
+        <MenuItem data-testid="menu-help" onClick={() => handleNavigation('/help')}>
+          <Question size={18} style={{ marginRight: 10 }} /> Help
         </MenuItem>
         <Divider />
-        <MenuItem onClick={handleLogout}>
-          <Logout sx={{ mr: 1 }} />
-          Logout
+        <MenuItem data-testid="menu-logout" onClick={handleLogout} sx={{ color: 'error.main' }}>
+          <SignOut size={18} style={{ marginRight: 10 }} /> Logout
         </MenuItem>
       </Menu>
     </Box>

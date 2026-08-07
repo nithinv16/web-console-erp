@@ -1,0 +1,358 @@
+{
+  "totalFiles": 543,
+  "filesWithInlineStyles": 23,
+  "totalOccurrences": 41,
+  "occurrences": [
+    {
+      "file": "app\\dashboard\\page.tsx",
+      "line": 1152,
+      "column": 22,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "app\\erp\\accounting\\invoices\\page.tsx",
+      "line": 454,
+      "column": 15,
+      "code": "<div style=\"position: fixed; top: 10px; right: 10px; background: #2196f3; color: white; padding: 10px 15px; border-radius: 5px; z-index: 9999; font-family: Arial; font-size: 14px; box-shadow: 0 2px 10px rgba(0,0,0,0.2);\">",
+      "styleContent": "position: fixed; top: 10px; right: 10px; background: #2196f3; color: white; padding: 10px 15px; border-radius: 5px; z-index: 9999; font-family: Arial; font-size: 14px; box-shadow: 0 2px 10px rgba(0,0,0,0.2);",
+      "severity": "high"
+    },
+    {
+      "file": "app\\erp\\accounting\\invoices\\page.tsx",
+      "line": 878,
+      "column": 50,
+      "code": "<div><strong>Status:</strong> <span style=\"padding: 4px 12px; border-radius: 20px; background: ${invoice.status === 'paid' ? '#4caf50' : invoice.status === 'sent' ? '#2196f3' : '#ff9800'}; color: white; font-size: 12px;\">${invoice.status.toUpperCase()}</span></div>",
+      "styleContent": "padding: 4px 12px; border-radius: 20px; background: ${invoice.status === 'paid' ? '#4caf50' : invoice.status === 'sent' ? '#2196f3' : '#ff9800'}; color: white; font-size: 12px;",
+      "severity": "high"
+    },
+    {
+      "file": "app\\erp\\accounting\\invoices\\page.tsx",
+      "line": 954,
+      "column": 20,
+      "code": "<span style=\"color: #4caf50;\">${formatCurrency(invoice.paid_amount)}</span>",
+      "styleContent": "color: #4caf50;",
+      "severity": "high"
+    },
+    {
+      "file": "app\\erp\\accounting\\invoices\\page.tsx",
+      "line": 958,
+      "column": 20,
+      "code": "<span style=\"color: ${(invoice.total_amount || 0) - (invoice.paid_amount || 0) > 0 ? '#f44336' : '#4caf50'};\">${formatCurrency((invoice.total_amount || 0) - (invoice.paid_amount || 0))}</span>",
+      "styleContent": "color: ${(invoice.total_amount || 0) - (invoice.paid_amount || 0) > 0 ? '#f44336' : '#4caf50'};",
+      "severity": "high"
+    },
+    {
+      "file": "app\\erp\\accounting\\invoices\\page.tsx",
+      "line": 966,
+      "column": 17,
+      "code": "<div style=\"padding: 15px; background: #f9f9f9; border-radius: 8px; border-left: 4px solid #667eea;\">${invoice.notes}</div>",
+      "styleContent": "padding: 15px; background: #f9f9f9; border-radius: 8px; border-left: 4px solid #667eea;",
+      "severity": "high"
+    },
+    {
+      "file": "app\\erp\\accounting\\invoices\\page.tsx",
+      "line": 973,
+      "column": 24,
+      "code": "${isPDF ? '<p style=\"margin-top: 15px; font-size: 12px; opacity: 0.8;\">📄 This invoice was generated electronically and is valid without signature.</p>' : ''}",
+      "styleContent": "margin-top: 15px; font-size: 12px; opacity: 0.8;",
+      "severity": "high"
+    },
+    {
+      "file": "app\\finance\\reports\\balance-sheet\\page.tsx",
+      "line": 236,
+      "column": 24,
+      "code": "<span style={{ color: 'green' }}> ✓ Balanced</span>",
+      "styleContent": "color: 'green'",
+      "severity": "high"
+    },
+    {
+      "file": "app\\finance\\reports\\balance-sheet\\page.tsx",
+      "line": 238,
+      "column": 24,
+      "code": "<span style={{ color: 'red' }}> ✗ Not Balanced</span>",
+      "styleContent": "color: 'red'",
+      "severity": "high"
+    },
+    {
+      "file": "app\\settings\\company\\page.tsx",
+      "line": 243,
+      "column": 20,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "app\\wholesaler\\notifications\\page.tsx",
+      "line": 598,
+      "column": 19,
+      "code": "<pre style={{ fontSize: '12px', margin: 0 }}>",
+      "styleContent": "fontSize: '12px', margin: 0",
+      "severity": "high"
+    },
+    {
+      "file": "app\\wholesaler\\products\\add\\page.tsx",
+      "line": 323,
+      "column": 20,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "components\\ai\\OnboardingWizard.tsx",
+      "line": 253,
+      "column": 45,
+      "code": "<div className=\"p-6 overflow-y-auto\" style={{ maxHeight: 'calc(90vh - 280px)' }}>",
+      "styleContent": "maxHeight: 'calc(90vh - 280px)'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\ProgressSteps.tsx",
+      "line": 283,
+      "column": 51,
+      "code": "<div className=\"flex items-center\" style={{ marginTop: compact ? '20px' : '28px' }}>",
+      "styleContent": "marginTop: compact ? '20px' : '28px'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\TutorialOverlay.tsx",
+      "line": 107,
+      "column": 8,
+      "code": "style={{ pointerEvents: 'none' }}",
+      "styleContent": "pointerEvents: 'none'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\VoiceButton.tsx",
+      "line": 251,
+      "column": 74,
+      "code": "<div className=\"w-2 h-2 bg-red-500 rounded-full animate-bounce\" style={{ animationDelay: '0ms' }}></div>",
+      "styleContent": "animationDelay: '0ms'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\VoiceButton.tsx",
+      "line": 252,
+      "column": 74,
+      "code": "<div className=\"w-2 h-2 bg-red-500 rounded-full animate-bounce\" style={{ animationDelay: '150ms' }}></div>",
+      "styleContent": "animationDelay: '150ms'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\VoiceButton.tsx",
+      "line": 253,
+      "column": 74,
+      "code": "<div className=\"w-2 h-2 bg-red-500 rounded-full animate-bounce\" style={{ animationDelay: '300ms' }}></div>",
+      "styleContent": "animationDelay: '300ms'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\VoiceInputField.tsx",
+      "line": 229,
+      "column": 80,
+      "code": "<div className=\"w-1.5 h-1.5 bg-red-500 rounded-full animate-bounce\" style={{ animationDelay: '0ms' }}></div>",
+      "styleContent": "animationDelay: '0ms'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\VoiceInputField.tsx",
+      "line": 230,
+      "column": 80,
+      "code": "<div className=\"w-1.5 h-1.5 bg-red-500 rounded-full animate-bounce\" style={{ animationDelay: '150ms' }}></div>",
+      "styleContent": "animationDelay: '150ms'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\ai\\VoiceInputField.tsx",
+      "line": 231,
+      "column": 80,
+      "code": "<div className=\"w-1.5 h-1.5 bg-red-500 rounded-full animate-bounce\" style={{ animationDelay: '300ms' }}></div>",
+      "styleContent": "animationDelay: '300ms'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\barcode\\BarcodePrinter.tsx",
+      "line": 181,
+      "column": 17,
+      "code": ").join('<div style=\"page-break-after: always;\"></div>');",
+      "styleContent": "page-break-after: always;",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\barcode\\BarcodePrinter.tsx",
+      "line": 407,
+      "column": 22,
+      "code": "style={{ maxWidth: '100%', height: 'auto' }}",
+      "styleContent": "maxWidth: '100%', height: 'auto'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\barcode\\BarcodePrinter.tsx",
+      "line": 414,
+      "column": 22,
+      "code": "style={{ maxWidth: '60%', height: 'auto' }}",
+      "styleContent": "maxWidth: '60%', height: 'auto'",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\common\\ConsentManager.tsx",
+      "line": 263,
+      "column": 14,
+      "code": "<ul style={{ marginTop: 0 }}>",
+      "styleContent": "marginTop: 0",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\common\\DataTableWithPagination.tsx",
+      "line": 157,
+      "column": 20,
+      "code": "style={{ minWidth: column.minWidth }}",
+      "styleContent": "minWidth: column.minWidth",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\common\\PushNotificationManager.tsx",
+      "line": 229,
+      "column": 18,
+      "code": "<ol style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>",
+      "styleContent": "marginTop: 8, marginBottom: 0, paddingLeft: 20",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\common\\SyncStatusIndicator.tsx",
+      "line": 265,
+      "column": 77,
+      "code": "<Popper open={popperOpen} anchorEl={anchorEl} placement=\"bottom-end\" style={{ zIndex: 1300 }}>",
+      "styleContent": "zIndex: 1300",
+      "severity": "medium"
+    },
+    {
+      "file": "components\\examples\\I18nExampleComponent.tsx",
+      "line": 274,
+      "column": 15,
+      "code": "<pre style={{ overflow: 'auto', padding: '16px', background: '#fff', borderRadius: '4px' }}>",
+      "styleContent": "overflow: 'auto', padding: '16px', background: '#fff', borderRadius: '4px'",
+      "severity": "high"
+    },
+    {
+      "file": "components\\hr\\EmployeeDocuments.tsx",
+      "line": 272,
+      "column": 16,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "components\\hr\\EmployeeForm.tsx",
+      "line": 245,
+      "column": 18,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "components\\manufacturing\\ProductionOrderForm.tsx",
+      "line": 270,
+      "column": 36,
+      "code": "<span style={{ color: 'red' }}>",
+      "styleContent": "color: 'red'",
+      "severity": "high"
+    },
+    {
+      "file": "components\\products\\ProductForm.tsx",
+      "line": 645,
+      "column": 18,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "components\\products\\ProductImport.tsx",
+      "line": 234,
+      "column": 14,
+      "code": "style={{ display: 'none' }}",
+      "styleContent": "display: 'none'",
+      "severity": "high"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 109,
+      "column": 18,
+      "code": "// Pattern 1: style={{ ... }}",
+      "styleContent": "...",
+      "severity": "medium"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 112,
+      "column": 18,
+      "code": "// Pattern 2: style={...}",
+      "styleContent": "...",
+      "severity": "medium"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 115,
+      "column": 23,
+      "code": "// Pattern 3: HTML style=\"...\"",
+      "styleContent": "...",
+      "severity": "medium"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 116,
+      "column": 30,
+      "code": "const htmlStylePattern = /style=\"([^\"]+)\"/g;",
+      "styleContent": "([^",
+      "severity": "medium"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 124,
+      "column": 20,
+      "code": "// Pattern 1: style={{ ... }}",
+      "styleContent": "...",
+      "severity": "medium"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 139,
+      "column": 20,
+      "code": "// Pattern 2: style={variable}",
+      "styleContent": "variable",
+      "severity": "medium"
+    },
+    {
+      "file": "lib\\utils\\styles\\inline-style-detector.ts",
+      "line": 160,
+      "column": 25,
+      "code": "// Pattern 3: HTML style=\"...\"",
+      "styleContent": "...",
+      "severity": "medium"
+    }
+  ],
+  "summary": {
+    "byDirectory": {
+      "app\\dashboard": 1,
+      "app\\erp\\accounting\\invoices": 6,
+      "app\\finance\\reports\\balance-sheet": 2,
+      "app\\settings\\company": 1,
+      "app\\wholesaler\\notifications": 1,
+      "app\\wholesaler\\products\\add": 1,
+      "components\\ai": 9,
+      "components\\barcode": 3,
+      "components\\common": 4,
+      "components\\examples": 1,
+      "components\\hr": 2,
+      "components\\manufacturing": 1,
+      "components\\products": 2,
+      "lib\\utils\\styles": 7
+    },
+    "bySeverity": {
+      "high": 18,
+      "medium": 23,
+      "low": 0
+    }
+  }
+}

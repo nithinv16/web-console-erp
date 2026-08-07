@@ -220,9 +220,12 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
         sx={{
           width: { md: `calc(100% - ${drawerWidth}px)` },
           ml: { md: `${drawerWidth}px` },
-          bgcolor: 'white',
+          backgroundColor: 'var(--surface-glass)',
+          backdropFilter: 'blur(24px)',
+          WebkitBackdropFilter: 'blur(24px)',
           color: 'text.primary',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+          boxShadow: 'none',
+          borderBottom: '1px solid var(--border)',
         }}
       >
         <Toolbar>

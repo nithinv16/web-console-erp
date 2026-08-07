@@ -1,0 +1,46 @@
+version: '3.8'
+
+services:
+  ml-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: python-ml-service
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgresql://user:password@postgres:5432/erp_db
+      - REDIS_URL=redis://redis:6379/0
+      - MODEL_PATH=/app/models
+      - DATA_PATH=/app/data
+      - LOG_PATH=/app/logs
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./app:/app/app  # Mount app directory for development
+    depends_on:
+      - redis
+    networks:
+      - ml-network
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: ml-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - ml-network
+    restart: unless-stopped
+
+networks:
+  ml-network:
+    driver: bridge
+
+volumes:
+  redis-data:

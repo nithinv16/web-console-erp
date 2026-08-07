@@ -197,6 +197,8 @@ export class InventoryApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -279,6 +281,8 @@ export class InventoryApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -543,7 +547,7 @@ export class InventoryApi {
     // Get category names
     const categoryIds = Array.from(categoryMap.keys()).filter(id => id)
     const { data: categories } = await this.supabase
-      .from('product_categories')
+      .from('categories')
       .select('id, name')
       .in('id', categoryIds)
     

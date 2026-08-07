@@ -1,0 +1,579 @@
+/**
+ * Optimized Animation Module
+ * 
+ * GPU-accelerated animations using only transform and opacity properties
+ * All animations are optimized for 60fps performance
+ */
+
+/* ============================================
+   FADE ANIMATIONS
+   ============================================ */
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.fadeIn {
+  animation: fadeIn 0.3s ease-in-out;
+  will-change: opacity;
+}
+
+.fadeOut {
+  animation: fadeOut 0.3s ease-in-out;
+  will-change: opacity;
+}
+
+.fadeInSlow {
+  animation: fadeIn 0.6s ease-in-out;
+  will-change: opacity;
+}
+
+.fadeOutSlow {
+  animation: fadeOut 0.6s ease-in-out;
+  will-change: opacity;
+}
+
+.fadeInFast {
+  animation: fadeIn 0.15s ease-in-out;
+  will-change: opacity;
+}
+
+/* ============================================
+   SLIDE ANIMATIONS
+   ============================================ */
+
+@keyframes slideInLeft {
+  from {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes slideInUp {
+  from {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes slideInDown {
+  from {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes slideOutLeft {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+}
+
+@keyframes slideOutRight {
+  from {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.slideInLeft {
+  animation: slideInLeft 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.slideInRight {
+  animation: slideInRight 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.slideInUp {
+  animation: slideInUp 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.slideInDown {
+  animation: slideInDown 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.slideOutLeft {
+  animation: slideOutLeft 0.3s ease-in;
+  will-change: transform, opacity;
+}
+
+.slideOutRight {
+  animation: slideOutRight 0.3s ease-in;
+  will-change: transform, opacity;
+}
+
+/* ============================================
+   SCALE ANIMATIONS
+   ============================================ */
+
+@keyframes scaleIn {
+  from {
+    transform: scale(0);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes scaleOut {
+  from {
+    transform: scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: scale(0);
+    opacity: 0;
+  }
+}
+
+@keyframes scaleUp {
+  from {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes scaleDown {
+  from {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.scaleIn {
+  animation: scaleIn 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.scaleOut {
+  animation: scaleOut 0.3s ease-in;
+  will-change: transform, opacity;
+}
+
+.scaleUp {
+  animation: scaleUp 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.scaleDown {
+  animation: scaleDown 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+/* ============================================
+   ROTATE ANIMATIONS
+   ============================================ */
+
+@keyframes rotateIn {
+  from {
+    transform: rotate(-180deg) scale(0);
+    opacity: 0;
+  }
+  to {
+    transform: rotate(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes rotateOut {
+  from {
+    transform: rotate(0) scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: rotate(180deg) scale(0);
+    opacity: 0;
+  }
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.rotateIn {
+  animation: rotateIn 0.4s ease-out;
+  will-change: transform, opacity;
+}
+
+.rotateOut {
+  animation: rotateOut 0.4s ease-in;
+  will-change: transform, opacity;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+  will-change: transform;
+}
+
+.spinSlow {
+  animation: spin 2s linear infinite;
+  will-change: transform;
+}
+
+.spinFast {
+  animation: spin 0.5s linear infinite;
+  will-change: transform;
+}
+
+/* ============================================
+   BOUNCE ANIMATIONS
+   ============================================ */
+
+@keyframes bounce {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-20px);
+  }
+}
+
+@keyframes bounceIn {
+  0% {
+    transform: scale(0);
+    opacity: 0;
+  }
+  50% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.bounce {
+  animation: bounce 0.6s ease-in-out;
+  will-change: transform;
+}
+
+.bounceIn {
+  animation: bounceIn 0.5s ease-out;
+  will-change: transform, opacity;
+}
+
+/* ============================================
+   PULSE ANIMATIONS
+   ============================================ */
+
+@keyframes pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 0.8;
+  }
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.6;
+  }
+}
+
+.pulse {
+  animation: pulse 1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.pulseGlow {
+  animation: pulseGlow 1.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* ============================================
+   SHAKE ANIMATIONS
+   ============================================ */
+
+@keyframes shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  10%, 30%, 50%, 70%, 90% {
+    transform: translateX(-10px);
+  }
+  20%, 40%, 60%, 80% {
+    transform: translateX(10px);
+  }
+}
+
+@keyframes shakeVertical {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  10%, 30%, 50%, 70%, 90% {
+    transform: translateY(-10px);
+  }
+  20%, 40%, 60%, 80% {
+    transform: translateY(10px);
+  }
+}
+
+.shake {
+  animation: shake 0.5s ease-in-out;
+  will-change: transform;
+}
+
+.shakeVertical {
+  animation: shakeVertical 0.5s ease-in-out;
+  will-change: transform;
+}
+
+/* ============================================
+   FLIP ANIMATIONS
+   ============================================ */
+
+@keyframes flipIn {
+  from {
+    transform: perspective(400px) rotateY(-90deg);
+    opacity: 0;
+  }
+  to {
+    transform: perspective(400px) rotateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes flipOut {
+  from {
+    transform: perspective(400px) rotateY(0);
+    opacity: 1;
+  }
+  to {
+    transform: perspective(400px) rotateY(90deg);
+    opacity: 0;
+  }
+}
+
+.flipIn {
+  animation: flipIn 0.5s ease-out;
+  will-change: transform, opacity;
+}
+
+.flipOut {
+  animation: flipOut 0.5s ease-in;
+  will-change: transform, opacity;
+}
+
+/* ============================================
+   ZOOM ANIMATIONS
+   ============================================ */
+
+@keyframes zoomIn {
+  from {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes zoomOut {
+  from {
+    transform: scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+}
+
+.zoomIn {
+  animation: zoomIn 0.3s ease-out;
+  will-change: transform, opacity;
+}
+
+.zoomOut {
+  animation: zoomOut 0.3s ease-in;
+  will-change: transform, opacity;
+}
+
+/* ============================================
+   UTILITY CLASSES
+   ============================================ */
+
+/* Animation duration modifiers */
+.animationFast {
+  animation-duration: 0.15s !important;
+}
+
+.animationNormal {
+  animation-duration: 0.3s !important;
+}
+
+.animationSlow {
+  animation-duration: 0.6s !important;
+}
+
+.animationSlower {
+  animation-duration: 1s !important;
+}
+
+/* Animation delay modifiers */
+.animationDelay100 {
+  animation-delay: 0.1s;
+}
+
+.animationDelay200 {
+  animation-delay: 0.2s;
+}
+
+.animationDelay300 {
+  animation-delay: 0.3s;
+}
+
+.animationDelay500 {
+  animation-delay: 0.5s;
+}
+
+/* Animation iteration modifiers */
+.animationInfinite {
+  animation-iteration-count: infinite;
+}
+
+.animationOnce {
+  animation-iteration-count: 1;
+}
+
+.animationTwice {
+  animation-iteration-count: 2;
+}
+
+/* Animation fill mode */
+.animationFillForwards {
+  animation-fill-mode: forwards;
+}
+
+.animationFillBackwards {
+  animation-fill-mode: backwards;
+}
+
+.animationFillBoth {
+  animation-fill-mode: both;
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  .fadeIn,
+  .fadeOut,
+  .slideInLeft,
+  .slideInRight,
+  .slideInUp,
+  .slideInDown,
+  .slideOutLeft,
+  .slideOutRight,
+  .scaleIn,
+  .scaleOut,
+  .scaleUp,
+  .scaleDown,
+  .rotateIn,
+  .rotateOut,
+  .spin,
+  .bounce,
+  .bounceIn,
+  .pulse,
+  .pulseGlow,
+  .shake,
+  .shakeVertical,
+  .flipIn,
+  .flipOut,
+  .zoomIn,
+  .zoomOut {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* Performance optimization: Remove will-change after animation */
+.fadeIn:not(:hover):not(:focus),
+.fadeOut:not(:hover):not(:focus),
+.slideInLeft:not(:hover):not(:focus),
+.slideInRight:not(:hover):not(:focus),
+.slideInUp:not(:hover):not(:focus),
+.slideInDown:not(:hover):not(:focus),
+.scaleIn:not(:hover):not(:focus),
+.scaleOut:not(:hover):not(:focus),
+.rotateIn:not(:hover):not(:focus),
+.rotateOut:not(:hover):not(:focus),
+.bounceIn:not(:hover):not(:focus),
+.flipIn:not(:hover):not(:focus),
+.flipOut:not(:hover):not(:focus),
+.zoomIn:not(:hover):not(:focus),
+.zoomOut:not(:hover):not(:focus) {
+  will-change: auto;
+}

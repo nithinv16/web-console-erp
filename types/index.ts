@@ -1,9 +1,17 @@
+// Re-export all types from specialized modules
+export * from './erp';
+export * from './rbac';
+export * from './api';
+export type { Database } from './database';
+
+// Legacy types for backward compatibility
 export interface User {
   id: string
   phone_number: string
   email?: string
   role: 'retailer' | 'seller' | 'wholesaler' | 'manufacturer'
   status: 'pending' | 'active' | 'suspended'
+  company_id?: string
   business_details: {
     shopName?: string
     ownerName?: string

@@ -133,3 +133,7 @@ Scraped Products/
 *.jpg
 *.jpeg
 *.gif
+
+# Lighthouse CI
+.lighthouseci/
+.lighthouse-results/

@@ -121,6 +121,8 @@ export class SalesApi {
     
     if (filters?.limit) {
       query = query.limit(filters.limit)
+    } else {
+      query = query.limit(200)
     }
     
     if (filters?.offset) {
@@ -466,6 +468,8 @@ export class SalesApi {
     if (dateTo) {
       salesQuery = salesQuery.lte('order_date', dateTo)
     }
+
+    salesQuery = salesQuery.limit(2000)
 
     const { data: salesOrders, error } = await salesQuery
     if (error) throw error

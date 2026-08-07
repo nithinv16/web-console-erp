@@ -1,0 +1,150 @@
+{
+  "project_context": {
+    "app_type": "B2B FMCG Distributor ERP + Operational Intelligence Platform",
+    "theme_mode": "Light and Dark (toggle required)",
+    "tech_stack": "Next.js 14 App Router, MUI 5, Tailwind CSS",
+    "iconography": "@phosphor-icons/react duotone"
+  },
+  "design_philosophy": {
+    "concept": "Postmorphism / Function-First Hybrid",
+    "description": "A strategic blending of Neumorphism, Skeuomorphism, Flat Design, Liquid Glass, and Neubrutalism. The goal is architecture with attitude, where each design style serves a specific cognitive function. Neumorphism grounds tactile data, Glassmorphism handles depth and layering, Neubrutalism commands attention for alerts, Flat Design optimizes dense data tables, and Skeuomorphism builds trust through physical-world metaphors in gauges and rings."
+  },
+  "typography": {
+    "fonts": {
+      "heading": "Outfit, sans-serif (Geometric, wide, tech-forward)",
+      "body": "IBM Plex Sans, sans-serif (Structured, highly legible, data-optimized)"
+    },
+    "hierarchy": {
+      "H1_Hero": "text-4xl sm:text-5xl font-black tracking-tighter leading-none (Outfit)",
+      "H2_Section": "text-2xl sm:text-3xl font-bold tracking-tight (Outfit)",
+      "H3_Widget": "text-xl font-semibold tracking-tight (Outfit)",
+      "Body_Large": "text-base font-medium leading-relaxed (IBM Plex Sans)",
+      "Body_Default": "text-sm font-normal leading-relaxed (IBM Plex Sans)",
+      "Overline_Label": "text-xs font-bold uppercase tracking-[0.2em] (IBM Plex Sans)"
+    }
+  },
+  "colors": {
+    "strategy": "High-Contrast Tactical / Swiss Brutalist",
+    "light_theme": {
+      "background": "#F4F7F9",
+      "surface": "#FFFFFF",
+      "surface_glass": "rgba(255, 255, 255, 0.7)",
+      "text_primary": "#0A0B10",
+      "text_secondary": "#5C6A7B",
+      "border": "#E2E8F0",
+      "primary": "#0A0A0A",
+      "accent_cyan": "#00E5FF",
+      "alert_brutal": "#FF3B30",
+      "warning": "#FFCC00",
+      "success": "#34C759",
+      "neumorphic_shadow_light": "#FFFFFF",
+      "neumorphic_shadow_dark": "#D1D9E6"
+    },
+    "dark_theme": {
+      "background": "#0A0B10",
+      "surface": "#12141C",
+      "surface_glass": "rgba(10, 11, 16, 0.65)",
+      "text_primary": "#FFFFFF",
+      "text_secondary": "#A1A1AA",
+      "border": "#27272A",
+      "primary": "#FFFFFF",
+      "accent_cyan": "#00E5FF",
+      "alert_brutal": "#FF453A",
+      "warning": "#FFD60A",
+      "success": "#32D74B",
+      "neumorphic_shadow_light": "#1C1F2B",
+      "neumorphic_shadow_dark": "#030305"
+    }
+  },
+  "style_mappings": {
+    "ERP_Shell_Appbar": {
+      "style": "Liquid Glass / Glassmorphism",
+      "css_classes": "backdrop-blur-2xl bg-white/70 dark:bg-[#0A0B10]/65 border-b border-white/20 dark:border-white/10 shadow-sm",
+      "purpose": "Keeps context visible underneath while maintaining legibility."
+    },
+    "ERP_Shell_Sidebar": {
+      "style": "Modern Flat Design",
+      "css_classes": "bg-[#0A0B10] text-white border-r border-[#27272A]",
+      "purpose": "Dark mode by default to act as the heavy-duty control center, avoiding visual fatigue."
+    },
+    "Dashboard_KPI_Cards": {
+      "style": "Neumorphism",
+      "css_classes": "bg-surface rounded-2xl shadow-[6px_6px_12px_var(--neu-dark),-6px_-6px_12px_var(--neu-light)] border border-transparent dark:border-white/5",
+      "purpose": "Gives tactile weight to critical metrics like Sales Momentum."
+    },
+    "Live_Alerts_and_Schemes_ROI": {
+      "style": "Neubrutalism",
+      "css_classes": "bg-alert_brutal text-white border-2 border-black dark:border-white shadow-[4px_4px_0px_#000000] dark:shadow-[4px_4px_0px_#FFFFFF] rounded-none font-bold",
+      "purpose": "High visual noise for things that require immediate human intervention (Alerts, Morning Briefing)."
+    },
+    "Trust_Score_Rings_and_Gauges": {
+      "style": "Skeuomorphism",
+      "css_classes": "relative rounded-full shadow-[inset_4px_4px_8px_rgba(0,0,0,0.5),inset_-4px_-4px_8px_rgba(255,255,255,0.2)] bg-gradient-to-br from-gray-800 to-black",
+      "purpose": "Physical-world metaphor builds trust in the 'Actual Reliability' and 'Business Memory' metrics."
+    },
+    "Classic_ERP_Data_Tables": {
+      "style": "Flat Design",
+      "css_classes": "bg-surface border-collapse border border-border rounded-lg shadow-none",
+      "purpose": "Zero distraction, maximal data density for Orders, Invoices, Inventory."
+    },
+    "Mobile_Beat_Execution_Header": {
+      "style": "Liquid Glass",
+      "css_classes": "sticky top-0 z-50 backdrop-blur-xl bg-white/80 dark:bg-black/80 border-b border-border/50",
+      "purpose": "Maintains spatial awareness for field reps."
+    }
+  },
+  "component_recipes": {
+    "KpiCard": {
+      "base": "MUI Card",
+      "override": "Disable MUI paper shadow. Apply Tailwind Neumorphic utility classes. Add duotone Phosphor icon at the top right. Align text to the left.",
+      "styles": "p-6 rounded-2xl shadow-neu-light dark:shadow-neu-dark"
+    },
+    "GradeChip": {
+      "base": "MUI Chip",
+      "override": "Apply Neubrutalist styling. Remove standard border-radius.",
+      "styles": "rounded-none border-2 border-black dark:border-white shadow-[2px_2px_0px_#000] font-black uppercase tracking-widest text-xs"
+    },
+    "TrustRing": {
+      "base": "Custom SVG / Radial Gauge",
+      "override": "Use Recharts or raw SVG. Apply inset shadows to the container to mimic a physical dial. Add a metallic gradient to the progress stroke.",
+      "styles": "shadow-inner-heavy rounded-full bg-surface-gradient"
+    }
+  },
+  "visual_enhancers": {
+    "borders": "1px solid strokes in Glassmorphism (border-white/20). Thick 2px black/white borders in Neubrutalism.",
+    "shadows": {
+      "glass": "0 8px 32px rgba(0,0,0,0.12)",
+      "neu_light": "8px 8px 16px #D1D9E6, -8px -8px 16px #FFFFFF",
+      "neu_dark": "8px 8px 16px #030305, -8px -8px 16px #1C1F2B",
+      "brutal": "4px 4px 0px var(--brutal-shadow)"
+    },
+    "radii": "Mixed. Rounded-2xl (16px) for Neumorphism/Glass. Rounded-none (0px) for Neubrutalist alerts."
+  },
+  "grids_and_layouts": {
+    "dashboard_grid": "High Density Protocol: grid-cols-1 md:grid-cols-3 lg:grid-cols-4. Tight gaps (gap-4 or gap-6).",
+    "bento_grid": "For Morning Briefing & Retailer 360. Asymmetric spanning (col-span-2 row-span-2 for primary intelligence, col-span-1 for stats).",
+    "spacing_scale": "Use Tailwind scale (p-4, p-6, p-8). Double standard padding inside Neumorphic containers to prevent text collision."
+  },
+  "motion": {
+    "interactions": "Hover states must lift (-translate-y-1) and intensify shadow. Neubrutalist buttons must translate to 0px shadow on click (push down effect).",
+    "transitions": "Specific transitions only: transition-transform 0.2s ease, transition-colors 0.2s ease. NO 'transition-all'."
+  },
+  "accessibility": {
+    "contrast": "Minimum 4.5:1 for body text. Neubrutalist text must be stark black/white against high-saturation background.",
+    "testing": "All interactive elements MUST include a 'data-testid' attribute (e.g., data-testid='sales-momentum-kpi-card').",
+    "motion_pref": "Respect prefers-reduced-motion media query."
+  },
+  "tech_integration_instructions": {
+    "theme_index_ts": "Update MUI createTheme(). Map mode: 'light' | 'dark'. Override MuiCard, MuiButton, MuiChip styles using styleOverrides to inject Tailwind/CSS variable-based styles.",
+    "globals_css": "Define CSS variables in :root and .dark for neumorphic shadow colors, glass blur values, and brutalist shadow colors. Map these to Tailwind via tailwind.config.ts extensions."
+  },
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": {
+    "1": "DO NOT create generic AI-slop layouts. Embrace the structural tension of mixing these distinct design styles (Neumorphism vs Neubrutalism).",
+    "2": "DO NOT use pure transparent backgrounds for the Appbar or sticky headers. Always use Backdrop Blur with at least 60% opacity.",
+    "3": "Use @phosphor-icons/react with weight='duotone' across all modules.",
+    "4": "MUI 5 is the structural base. Use MUI Box, Grid, Stack, Card, but style them primarily via Tailwind classes for complex multi-style rendering.",
+    "5": "DO NOT center-align the app container or dense body text.",
+    "6": "Add specific interaction micro-animations (e.g., active state pushing down the Neubrutalist shadow).",
+    "7": "Always implement a light/dark mode toggle button in the Appbar (Skeuomorphic sun/moon icon toggle preferred)."
+  }
+}

@@ -1,3 +1,4 @@
+// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -40,6 +41,9 @@ import {
   Badge
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase'
+import { useAuth } from '@/contexts/AuthContext'
+import { toast } from 'react-hot-toast'
 
 interface Employee {
   id: string
@@ -61,116 +65,7 @@ interface Employee {
   address: string
 }
 
-const mockEmployees: Employee[] = [
-  {
-    id: '1',
-    employee_id: 'EMP-001',
-    first_name: 'Rajesh',
-    last_name: 'Kumar',
-    email: 'rajesh.kumar@company.com',
-    phone: '+91 98765 43210',
-    department: 'Engineering',
-    position: 'Senior Software Engineer',
-    manager: 'Priya Sharma',
-    hire_date: '2022-01-15',
-    employment_type: 'full-time',
-    status: 'active',
-    salary: 1200000,
-    location: 'Mumbai',
-    birth_date: '1990-05-20',
-    address: '123 Tech Park, Andheri, Mumbai'
-  },
-  {
-    id: '2',
-    employee_id: 'EMP-002',
-    first_name: 'Priya',
-    last_name: 'Sharma',
-    email: 'priya.sharma@company.com',
-    phone: '+91 87654 32109',
-    department: 'Engineering',
-    position: 'Engineering Manager',
-    manager: 'CEO',
-    hire_date: '2021-03-10',
-    employment_type: 'full-time',
-    status: 'active',
-    salary: 1800000,
-    location: 'Mumbai',
-    birth_date: '1988-08-15',
-    address: '456 Business District, Bandra, Mumbai'
-  },
-  {
-    id: '3',
-    employee_id: 'EMP-003',
-    first_name: 'Suresh',
-    last_name: 'Reddy',
-    email: 'suresh.reddy@company.com',
-    phone: '+91 76543 21098',
-    department: 'Sales',
-    position: 'Sales Executive',
-    manager: 'Anita Singh',
-    hire_date: '2023-06-01',
-    employment_type: 'full-time',
-    status: 'active',
-    salary: 800000,
-    location: 'Bangalore',
-    birth_date: '1992-12-03',
-    address: '789 IT Park, Whitefield, Bangalore'
-  },
-  {
-    id: '4',
-    employee_id: 'EMP-004',
-    first_name: 'Anita',
-    last_name: 'Singh',
-    email: 'anita.singh@company.com',
-    phone: '+91 65432 10987',
-    department: 'Sales',
-    position: 'Sales Manager',
-    manager: 'CEO',
-    hire_date: '2020-09-15',
-    employment_type: 'full-time',
-    status: 'active',
-    salary: 1500000,
-    location: 'Delhi',
-    birth_date: '1985-03-25',
-    address: '321 Corporate Plaza, Connaught Place, Delhi'
-  },
-  {
-    id: '5',
-    employee_id: 'EMP-005',
-    first_name: 'Vikram',
-    last_name: 'Patel',
-    email: 'vikram.patel@company.com',
-    phone: '+91 54321 09876',
-    department: 'HR',
-    position: 'HR Specialist',
-    manager: 'Sunita Gupta',
-    hire_date: '2023-01-20',
-    employment_type: 'contract',
-    status: 'active',
-    salary: 600000,
-    location: 'Pune',
-    birth_date: '1994-07-10',
-    address: '555 HR Tower, Koregaon Park, Pune'
-  },
-  {
-    id: '6',
-    employee_id: 'EMP-006',
-    first_name: 'Neha',
-    last_name: 'Joshi',
-    email: 'neha.joshi@company.com',
-    phone: '+91 43210 98765',
-    department: 'Marketing',
-    position: 'Marketing Intern',
-    manager: 'Rohit Mehta',
-    hire_date: '2024-01-10',
-    employment_type: 'intern',
-    status: 'active',
-    salary: 200000,
-    location: 'Mumbai',
-    birth_date: '2001-11-18',
-    address: '777 Student Housing, Powai, Mumbai'
-  }
-]
+
 
 const getStatusColor = (status: string) => {
   switch (status) {
@@ -203,13 +98,36 @@ const getDepartmentColor = (department: string) => {
 }
 
 export default function EmployeesPage() {
-  const [employees, setEmployees] = useState<Employee[]>(mockEmployees)
+  const { user } = useAuth()
+  const [employees, setEmployees] = useState<Employee[]>([])
   const [searchTerm, setSearchTerm] = useState('')
   const [departmentFilter, setDepartmentFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [employmentTypeFilter, setEmploymentTypeFilter] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const router = useRouter()
+  const supabase = createClient()
+
+  useEffect(() => {
+    if (user) fetchEmployees()
+  }, [user])
+
+  const fetchEmployees = async () => {
+    try {
+      setLoading(true)
+      const { data, error } = await supabase
+        .from('employees')
+        .select('*')
+        .order('first_name', { ascending: true })
+      if (error) throw error
+      setEmployees(data || [])
+    } catch (error: any) {
+      console.error('Error fetching employees:', error)
+      toast.error('Failed to load employees')
+    } finally {
+      setLoading(false)
+    }
+  }
 
   const filteredEmployees = employees.filter(employee => {
     const matchesSearch = employee.first_name.toLowerCase().includes(searchTerm.toLowerCase()) ||

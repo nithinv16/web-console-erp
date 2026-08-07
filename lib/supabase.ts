@@ -1,8 +1,33 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { SupabaseClient } from '@supabase/supabase-js'
 import { Database } from '../types/database'
 
+// Singleton instance to prevent multiple GoTrueClient instances
+// This is critical to avoid the "Multiple GoTrueClient instances detected" warning
+let supabaseInstance: SupabaseClient<Database> | null = null
+
 // Client-side Supabase client
-export const createClient = () => createClientComponentClient<Database>()
+// Uses createClientComponentClient from auth-helpers-nextjs which is the recommended approach for Next.js
+// Wrapped in a singleton pattern to ensure only one instance is created
+export const createClient = () => {
+  // Return existing instance if available
+  if (supabaseInstance) {
+    return supabaseInstance
+  }
+
+  // Use createClientComponentClient which handles Next.js cookies and session management
+  // This is the recommended approach for client components in Next.js
+  supabaseInstance = createClientComponentClient<Database>()
+  return supabaseInstance
+}
+
+// Export singleton instance for backward compatibility
+// This ensures existing code that imports { supabase } continues to work
+// Using a getter to ensure it's only created when accessed, not at module load time
+export const supabase = (() => {
+  // Return the singleton instance, creating it if needed
+  return createClient()
+})()
 
 // Helper function for authenticated requests
 export const authenticatedRequest = async (requestFn: Function) => {

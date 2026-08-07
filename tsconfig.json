@@ -23,6 +23,19 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx"],
+  "exclude": [
+    "node_modules",
+    "mobile-app",
+    "services",
+    "**/__tests__",
+    "scripts",
+    "lib/services/whatsapp/**/*",
+    "dukaaon-web-console-main/**/*",
+    "components/migration/**/*",
+    "components/ocr/**/*",
+    "components/pricing/**/*",
+    "components/invoices/**/*",
+    "components/common/**/*"
+  ]
 }

@@ -1,6 +1,200 @@
 export interface Database {
   public: {
     Tables: {
+      batch_tracking: {
+        Row: {
+          id: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          batch_number: string
+          quantity: number
+          manufacturing_date?: string
+          expiry_date?: string
+          supplier_id?: string
+          purchase_order_id?: string
+          notes?: string
+          status: 'active' | 'expired' | 'recalled' | 'depleted'
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          batch_number: string
+          quantity: number
+          manufacturing_date?: string
+          expiry_date?: string
+          supplier_id?: string
+          purchase_order_id?: string
+          notes?: string
+          status?: 'active' | 'expired' | 'recalled' | 'depleted'
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          product_id?: string
+          warehouse_id?: string
+          batch_number?: string
+          quantity?: number
+          manufacturing_date?: string
+          expiry_date?: string
+          supplier_id?: string
+          purchase_order_id?: string
+          notes?: string
+          status?: 'active' | 'expired' | 'recalled' | 'depleted'
+          created_at?: string
+          updated_at?: string
+        }
+      }
+      serial_tracking: {
+        Row: {
+          id: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          serial_number: string
+          batch_number?: string
+          status: 'available' | 'reserved' | 'sold' | 'defective' | 'returned' | 'scrapped'
+          purchase_order_id?: string
+          sales_order_id?: string
+          customer_id?: string
+          warranty_expiry_date?: string
+          notes?: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          serial_number: string
+          batch_number?: string
+          status?: 'available' | 'reserved' | 'sold' | 'defective' | 'returned' | 'scrapped'
+          purchase_order_id?: string
+          sales_order_id?: string
+          customer_id?: string
+          warranty_expiry_date?: string
+          notes?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          product_id?: string
+          warehouse_id?: string
+          serial_number?: string
+          batch_number?: string
+          status?: 'available' | 'reserved' | 'sold' | 'defective' | 'returned' | 'scrapped'
+          purchase_order_id?: string
+          sales_order_id?: string
+          customer_id?: string
+          warranty_expiry_date?: string
+          notes?: string
+          created_at?: string
+          updated_at?: string
+        }
+      }
+      batch_serial_history: {
+        Row: {
+          id: string
+          company_id: string
+          tracking_type: 'batch' | 'serial'
+          tracking_id: string
+          transaction_type: string
+          quantity?: number
+          from_warehouse_id?: string
+          to_warehouse_id?: string
+          reference_type?: string
+          reference_id?: string
+          notes?: string
+          created_by?: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          tracking_type: 'batch' | 'serial'
+          tracking_id: string
+          transaction_type: string
+          quantity?: number
+          from_warehouse_id?: string
+          to_warehouse_id?: string
+          reference_type?: string
+          reference_id?: string
+          notes?: string
+          created_by?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          tracking_type?: 'batch' | 'serial'
+          tracking_id?: string
+          transaction_type?: string
+          quantity?: number
+          from_warehouse_id?: string
+          to_warehouse_id?: string
+          reference_type?: string
+          reference_id?: string
+          notes?: string
+          created_by?: string
+          created_at?: string
+        }
+      }
+      bill_of_materials: {
+        Row: {
+          id: string
+          company_id: string
+          product_id: string
+          component_product_id: string
+          quantity_required: number
+          unit_cost?: number
+          waste_percentage: number
+          is_optional: boolean
+          notes?: string
+          effective_date: string
+          expiry_date?: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          product_id: string
+          component_product_id: string
+          quantity_required: number
+          unit_cost?: number
+          waste_percentage?: number
+          is_optional?: boolean
+          notes?: string
+          effective_date?: string
+          expiry_date?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          product_id?: string
+          component_product_id?: string
+          quantity_required?: number
+          unit_cost?: number
+          waste_percentage?: number
+          is_optional?: boolean
+          notes?: string
+          effective_date?: string
+          expiry_date?: string
+          created_at?: string
+          updated_at?: string
+        }
+      }
       // Existing tables
       profiles: {
         Row: {
@@ -24,6 +218,12 @@ export interface Database {
           longitude?: number
           location_address?: string
           location_verified?: boolean
+          department_id?: string
+          employee_id?: string
+          permissions?: any
+          is_active?: boolean
+          last_login?: string
+          last_activity?: string
           created_at?: string
           updated_at?: string
         }
@@ -41,6 +241,12 @@ export interface Database {
           longitude?: number
           location_address?: string
           location_verified?: boolean
+          department_id?: string
+          employee_id?: string
+          permissions?: any
+          is_active?: boolean
+          last_login?: string
+          last_activity?: string
           created_at?: string
           updated_at?: string
         }
@@ -58,6 +264,12 @@ export interface Database {
           longitude?: number
           location_address?: string
           location_verified?: boolean
+          department_id?: string
+          employee_id?: string
+          permissions?: any
+          is_active?: boolean
+          last_login?: string
+          last_activity?: string
           created_at?: string
           updated_at?: string
         }
@@ -269,6 +481,68 @@ export interface Database {
         }
       }
       // New ERP Tables
+      chart_of_accounts: {
+        Row: {
+          id: string
+          company_id: string
+          account_code: string
+          account_name: string
+          account_type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'
+          account_subtype?: string
+          parent_id?: string
+          level: number
+          is_active: boolean
+          is_system_account: boolean
+          balance: number
+          debit_balance: number
+          credit_balance: number
+          description?: string
+          tax_applicable?: boolean
+          currency: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          account_code: string
+          account_name: string
+          account_type: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'
+          account_subtype?: string
+          parent_id?: string
+          level?: number
+          is_active?: boolean
+          is_system_account?: boolean
+          balance?: number
+          debit_balance?: number
+          credit_balance?: number
+          description?: string
+          tax_applicable?: boolean
+          currency?: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          account_code?: string
+          account_name?: string
+          account_type?: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense'
+          account_subtype?: string
+          parent_id?: string
+          level?: number
+          is_active?: boolean
+          is_system_account?: boolean
+          balance?: number
+          debit_balance?: number
+          credit_balance?: number
+          description?: string
+          tax_applicable?: boolean
+          currency?: string
+          created_at?: string
+          updated_at?: string
+        }
+      }
       companies: {
         Row: {
           id: string
@@ -276,14 +550,19 @@ export interface Database {
           registration_number?: string
           gst_number?: string
           pan_number?: string
-          address?: any
+          address?: string
+          city?: string
+          state?: string
+          postal_code?: string
+          country?: string
           phone?: string
           email?: string
           website?: string
           logo_url?: string
-          subscription_plan: string
-          subscription_status: string
-          settings: any
+          subscription_plan?: string
+          subscription_status?: string
+          subscription_expires_at?: string
+          settings?: any
           created_at: string
           updated_at: string
         }
@@ -293,13 +572,18 @@ export interface Database {
           registration_number?: string
           gst_number?: string
           pan_number?: string
-          address?: any
+          address?: string
+          city?: string
+          state?: string
+          postal_code?: string
+          country?: string
           phone?: string
           email?: string
           website?: string
           logo_url?: string
           subscription_plan?: string
           subscription_status?: string
+          subscription_expires_at?: string
           settings?: any
           created_at?: string
           updated_at?: string
@@ -310,13 +594,18 @@ export interface Database {
           registration_number?: string
           gst_number?: string
           pan_number?: string
-          address?: any
+          address?: string
+          city?: string
+          state?: string
+          postal_code?: string
+          country?: string
           phone?: string
           email?: string
           website?: string
           logo_url?: string
           subscription_plan?: string
           subscription_status?: string
+          subscription_expires_at?: string
           settings?: any
           created_at?: string
           updated_at?: string
@@ -626,6 +915,10 @@ export interface Database {
           max_stock_level?: number
           reorder_point?: number
           lead_time_days?: number
+          tracking_method?: string
+          batch_enabled?: boolean
+          serial_enabled?: boolean
+          expiry_enabled?: boolean
           status: string
           images: any
           attributes: any
@@ -653,6 +946,10 @@ export interface Database {
           max_stock_level?: number
           reorder_point?: number
           lead_time_days?: number
+          tracking_method?: string
+          batch_enabled?: boolean
+          serial_enabled?: boolean
+          expiry_enabled?: boolean
           status?: string
           images?: any
           attributes?: any
@@ -680,6 +977,10 @@ export interface Database {
           max_stock_level?: number
           reorder_point?: number
           lead_time_days?: number
+          tracking_method?: string
+          batch_enabled?: boolean
+          serial_enabled?: boolean
+          expiry_enabled?: boolean
           status?: string
           images?: any
           attributes?: any
@@ -1088,6 +1389,7 @@ export interface Database {
           status: string
           created_by?: string
           created_at: string
+          updated_at: string
         }
         Insert: {
           id?: string
@@ -1105,6 +1407,7 @@ export interface Database {
           status?: string
           created_by?: string
           created_at?: string
+          updated_at?: string
         }
         Update: {
           id?: string
@@ -1121,6 +1424,209 @@ export interface Database {
           notes?: string
           status?: string
           created_by?: string
+          created_at?: string
+          updated_at?: string
+        }
+      }
+      roles: {
+        Row: {
+          id: string
+          company_id?: string
+          code: string
+          name: string
+          description?: string
+          permissions: any
+          is_system_role: boolean
+          is_active: boolean
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          company_id?: string
+          code: string
+          name: string
+          description?: string
+          permissions?: any
+          is_system_role?: boolean
+          is_active?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          code?: string
+          name?: string
+          description?: string
+          permissions?: any
+          is_system_role?: boolean
+          is_active?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+      }
+      user_roles: {
+        Row: {
+          id: string
+          user_id: string
+          role_id: string
+          company_id: string
+          assigned_by?: string
+          assigned_at: string
+          expires_at?: string
+          is_active: boolean
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          role_id: string
+          company_id: string
+          assigned_by?: string
+          assigned_at?: string
+          expires_at?: string
+          is_active?: boolean
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          role_id?: string
+          company_id?: string
+          assigned_by?: string
+          assigned_at?: string
+          expires_at?: string
+          is_active?: boolean
+        }
+      }
+      expiry_alerts: {
+        Row: {
+          id: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          batch_number?: string
+          expiry_date: string
+          quantity: number
+          days_to_expiry?: number
+          alert_level?: string
+          is_acknowledged: boolean
+          acknowledged_by?: string
+          acknowledged_at?: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          batch_number?: string
+          expiry_date: string
+          quantity: number
+          days_to_expiry?: number
+          alert_level?: string
+          is_acknowledged?: boolean
+          acknowledged_by?: string
+          acknowledged_at?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          product_id?: string
+          warehouse_id?: string
+          batch_number?: string
+          expiry_date?: string
+          quantity?: number
+          days_to_expiry?: number
+          alert_level?: string
+          is_acknowledged?: boolean
+          acknowledged_by?: string
+          acknowledged_at?: string
+          created_at?: string
+        }
+      }
+      reorder_alerts: {
+        Row: {
+          id: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          current_quantity: number
+          reorder_point: number
+          suggested_order_quantity?: number
+          alert_status: string
+          is_acknowledged: boolean
+          acknowledged_by?: string
+          acknowledged_at?: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          product_id: string
+          warehouse_id: string
+          current_quantity: number
+          reorder_point: number
+          suggested_order_quantity?: number
+          alert_status?: string
+          is_acknowledged?: boolean
+          acknowledged_by?: string
+          acknowledged_at?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          product_id?: string
+          warehouse_id?: string
+          current_quantity?: number
+          reorder_point?: number
+          suggested_order_quantity?: number
+          alert_status?: string
+          is_acknowledged?: boolean
+          acknowledged_by?: string
+          acknowledged_at?: string
+          created_at?: string
+        }
+      }
+      erp_audit_logs: {
+        Row: {
+          id: string
+          company_id: string
+          user_id: string
+          action: string
+          module: string
+          record_id?: string
+          old_values?: any
+          new_values?: any
+          ip_address?: string
+          user_agent?: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          company_id: string
+          user_id: string
+          action: string
+          module: string
+          record_id?: string
+          old_values?: any
+          new_values?: any
+          ip_address?: string
+          user_agent?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          company_id?: string
+          user_id?: string
+          action?: string
+          module?: string
+          record_id?: string
+          old_values?: any
+          new_values?: any
+          ip_address?: string
+          user_agent?: string
           created_at?: string
         }
       }

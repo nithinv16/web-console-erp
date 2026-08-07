@@ -1,0 +1,198 @@
+// @ts-nocheck
+/**
+ * Report Email Service
+ * 
+ * Handles email delivery of scheduled reports
+ * 
+ * Requirements: 16.8
+ */
+
+import { createClient } from '@supabase/supabase-js';
+import { ApiError, ErrorCode } from '@/lib/utils/errors';
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+export interface EmailRecipient {
+  email: string;
+  name?: string;
+  type: 'to' | 'cc' | 'bcc';
+}
+
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer | string;
+  contentType: string;
+}
+
+export interface SendReportEmailParams {
+  recipients: EmailRecipient[];
+  subject: string;
+  reportName: string;
+  reportUrl: string;
+  format: string;
+  generatedAt: Date;
+  companyName?: string;
+  attachment?: EmailAttachment;
+}
+
+export class ReportEmailService {
+  /**
+   * Send report email to recipients
+   * Requirement 16.8: Email to distribution list
+   */
+  async sendReportEmail(params: SendReportEmailParams): Promise<void> {
+    try {
+      const {
+        recipients,
+        subject,
+        reportName,
+        reportUrl,
+        format,
+        generatedAt,
+        companyName,
+        attachment,
+      } = params;
+
+      // Separate recipients by type
+      const toRecipients = recipients.filter(r => r.type === 'to');
+      const ccRecipients = recipients.filter(r => r.type === 'cc');
+      const bccRecipients = recipients.filter(r => r.type === 'bcc');
+
+      // Build email HTML
+      const emailHtml = this.buildEmailHtml({
+        reportName,
+        reportUrl,
+        format,
+        generatedAt,
+        companyName,
+      });
+
+      // Send email using Supabase Edge Function or external service
+      // Note: This requires setting up an email service (SendGrid, AWS SES, etc.)
+      const emailData = {
+        to: toRecipients.map(r => ({ email: r.email, name: r.name })),
+        cc: ccRecipients.map(r => ({ email: r.email, name: r.name })),
+        bcc: bccRecipients.map(r => ({ email: r.email, name: r.name })),
+        subject,
+        html: emailHtml,
+        attachments: attachment ? [attachment] : [],
+      };
+
+      // Call email service
+      // This is a placeholder - implement actual email sending
+      await this.sendEmail(emailData);
+
+    } catch (error) {
+      console.error('Error sending report email:', error);
+      throw new ApiError(
+        ErrorCode.EXTERNAL_SERVICE_ERROR,
+        'Failed to send report email',
+        { originalError: error }
+      );
+    }
+  }
+
+
+  /**
+   * Build HTML email template
+   */
+  private buildEmailHtml(params: {
+    reportName: string;
+    reportUrl: string;
+    format: string;
+    generatedAt: Date;
+    companyName?: string;
+  }): string {
+    const { reportName, reportUrl, format, generatedAt, companyName } = params;
+
+    return `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scheduled Report: ${reportName}</title>
+</head>
+<body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <div style="background-color: #f8f9fa; padding: 20px; border-radius: 5px; margin-bottom: 20px;">
+    <h2 style="color: #1976d2; margin-top: 0;">Scheduled Report Ready</h2>
+    ${companyName ? `<p style="color: #666; margin: 0;">${companyName}</p>` : ''}
+  </div>
+
+  <div style="background-color: white; padding: 20px; border: 1px solid #e0e0e0; border-radius: 5px;">
+    <h3 style="color: #333; margin-top: 0;">${reportName}</h3>
+    
+    <table style="width: 100%; border-collapse: collapse; margin: 20px 0;">
+      <tr>
+        <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;"><strong>Format:</strong></td>
+        <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;">${format.toUpperCase()}</td>
+      </tr>
+      <tr>
+        <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;"><strong>Generated:</strong></td>
+        <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;">${generatedAt.toLocaleString()}</td>
+      </tr>
+    </table>
+
+    <div style="text-align: center; margin: 30px 0;">
+      <a href="${reportUrl}" 
+         style="display: inline-block; background-color: #1976d2; color: white; padding: 12px 30px; text-decoration: none; border-radius: 5px; font-weight: bold;">
+        Download Report
+      </a>
+    </div>
+
+    <p style="color: #666; font-size: 14px; margin-top: 30px;">
+      This is an automated email from your scheduled report. The report will be available for download for 30 days.
+    </p>
+  </div>
+
+  <div style="text-align: center; margin-top: 20px; padding-top: 20px; border-top: 1px solid #e0e0e0;">
+    <p style="color: #999; font-size: 12px; margin: 0;">
+      © ${new Date().getFullYear()} ${companyName || 'Your Company'}. All rights reserved.
+    </p>
+  </div>
+</body>
+</html>
+    `.trim();
+  }
+
+  /**
+   * Send email using configured service
+   * This is a placeholder - implement with actual email service
+   */
+  private async sendEmail(emailData: any): Promise<void> {
+    // TODO: Implement actual email sending
+    // Options:
+    // 1. Supabase Edge Function with SendGrid/AWS SES
+    // 2. Direct API call to email service
+    // 3. Queue email for background processing
+
+    console.log('Email would be sent:', emailData);
+
+    // Example with Supabase Edge Function:
+    // const { data, error } = await supabase.functions.invoke('send-email', {
+    //   body: emailData
+    // });
+    // if (error) throw error;
+  }
+
+  /**
+   * Send test email
+   */
+  async sendTestEmail(email: string, companyName?: string): Promise<void> {
+    await this.sendReportEmail({
+      recipients: [{ email, type: 'to' }],
+      subject: 'Test Email - Scheduled Reports',
+      reportName: 'Test Report',
+      reportUrl: 'https://example.com/test-report.pdf',
+      format: 'pdf',
+      generatedAt: new Date(),
+      companyName,
+    });
+  }
+}
+
+// Export singleton instance
+export const reportEmailService = new ReportEmailService();

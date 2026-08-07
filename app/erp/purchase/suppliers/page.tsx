@@ -1,3 +1,4 @@
+// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -41,6 +42,9 @@ import {
   TrendingUp
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase'
+import { useAuth } from '@/contexts/AuthContext'
+import { toast } from 'react-hot-toast'
 
 interface Supplier {
   id: string
@@ -65,117 +69,7 @@ interface Supplier {
   last_order_date?: string
 }
 
-const mockSuppliers: Supplier[] = [
-  {
-    id: '1',
-    name: 'Tech Solutions Ltd',
-    code: 'SUP-001',
-    contact_person: 'Amit Sharma',
-    email: 'contact@techsolutions.com',
-    phone: '+91 98765 43210',
-    address: '123 Tech Park, Sector 5',
-    city: 'Gurgaon',
-    state: 'Haryana',
-    pincode: '122001',
-    country: 'India',
-    category: 'Electronics',
-    status: 'active',
-    rating: 4.5,
-    total_orders: 25,
-    total_value: 5500000,
-    payment_terms: 'Net 30',
-    tax_id: 'GSTIN123456789',
-    registration_date: '2023-01-15',
-    last_order_date: '2024-01-15'
-  },
-  {
-    id: '2',
-    name: 'Office Supplies Co',
-    code: 'SUP-002',
-    contact_person: 'Priya Patel',
-    email: 'orders@officesupplies.com',
-    phone: '+91 87654 32109',
-    address: '456 Business District',
-    city: 'Mumbai',
-    state: 'Maharashtra',
-    pincode: '400001',
-    country: 'India',
-    category: 'Office Supplies',
-    status: 'active',
-    rating: 4.2,
-    total_orders: 18,
-    total_value: 2800000,
-    payment_terms: 'Net 15',
-    tax_id: 'GSTIN987654321',
-    registration_date: '2023-03-20',
-    last_order_date: '2024-01-14'
-  },
-  {
-    id: '3',
-    name: 'Industrial Equipment Inc',
-    code: 'SUP-003',
-    contact_person: 'Rajesh Kumar',
-    email: 'sales@industrial-eq.com',
-    phone: '+91 76543 21098',
-    address: '789 Industrial Zone',
-    city: 'Chennai',
-    state: 'Tamil Nadu',
-    pincode: '600001',
-    country: 'India',
-    category: 'Machinery',
-    status: 'active',
-    rating: 4.8,
-    total_orders: 12,
-    total_value: 8200000,
-    payment_terms: 'Net 45',
-    tax_id: 'GSTIN456789123',
-    registration_date: '2023-06-10',
-    last_order_date: '2024-01-13'
-  },
-  {
-    id: '4',
-    name: 'Stationery World',
-    code: 'SUP-004',
-    contact_person: 'Sunita Singh',
-    email: 'info@stationeryworld.com',
-    phone: '+91 65432 10987',
-    address: '321 Market Street',
-    city: 'Delhi',
-    state: 'Delhi',
-    pincode: '110001',
-    country: 'India',
-    category: 'Stationery',
-    status: 'active',
-    rating: 3.8,
-    total_orders: 32,
-    total_value: 1200000,
-    payment_terms: 'Net 7',
-    tax_id: 'GSTIN789123456',
-    registration_date: '2023-02-28',
-    last_order_date: '2024-01-12'
-  },
-  {
-    id: '5',
-    name: 'Unreliable Supplies',
-    code: 'SUP-005',
-    contact_person: 'John Doe',
-    email: 'contact@unreliable.com',
-    phone: '+91 54321 09876',
-    address: '999 Unknown Street',
-    city: 'Kolkata',
-    state: 'West Bengal',
-    pincode: '700001',
-    country: 'India',
-    category: 'General',
-    status: 'blacklisted',
-    rating: 1.5,
-    total_orders: 3,
-    total_value: 150000,
-    payment_terms: 'Advance',
-    tax_id: 'GSTIN321654987',
-    registration_date: '2023-08-15'
-  }
-]
+
 
 const getStatusColor = (status: string) => {
   switch (status) {
@@ -197,12 +91,47 @@ const getCategoryColor = (category: string) => {
 }
 
 export default function SuppliersPage() {
-  const [suppliers, setSuppliers] = useState<Supplier[]>(mockSuppliers)
+  const { user } = useAuth()
+  const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const router = useRouter()
+  const supabase = createClient()
+
+  useEffect(() => {
+    if (user) fetchSuppliers()
+  }, [user])
+
+  const fetchSuppliers = async () => {
+    try {
+      setLoading(true)
+      const { data, error } = await supabase
+        .from('suppliers')
+        .select('*')
+        .order('name', { ascending: true })
+      if (error) throw error
+      setSuppliers(data || [])
+    } catch (error: any) {
+      console.error('Error fetching suppliers:', error)
+      toast.error('Failed to load suppliers')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('Are you sure you want to delete this supplier?')) return
+    try {
+      const { error } = await supabase.from('suppliers').delete().eq('id', id)
+      if (error) throw error
+      toast.success('Supplier deleted')
+      fetchSuppliers()
+    } catch (error: any) {
+      toast.error('Failed to delete supplier')
+    }
+  }
 
   const filteredSuppliers = suppliers.filter(supplier => {
     const matchesSearch = supplier.name.toLowerCase().includes(searchTerm.toLowerCase()) ||

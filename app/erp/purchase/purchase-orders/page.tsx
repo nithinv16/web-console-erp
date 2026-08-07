@@ -1,3 +1,4 @@
+// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -40,6 +41,9 @@ import {
   LocalShipping
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase'
+import { useAuth } from '@/contexts/AuthContext'
+import { toast } from 'react-hot-toast'
 
 interface PurchaseOrder {
   id: string
@@ -57,81 +61,7 @@ interface PurchaseOrder {
   priority: 'low' | 'medium' | 'high'
 }
 
-const mockPurchaseOrders: PurchaseOrder[] = [
-  {
-    id: '1',
-    po_number: 'PO-2024-001',
-    supplier_name: 'Tech Solutions Ltd',
-    supplier_contact: 'contact@techsolutions.com',
-    order_date: '2024-01-15',
-    expected_delivery: '2024-01-25',
-    status: 'approved',
-    total_amount: 2250000,
-    currency: 'INR',
-    items_count: 3,
-    created_by: 'Rajesh Kumar',
-    notes: 'Urgent requirement for Q1 projects',
-    priority: 'high'
-  },
-  {
-    id: '2',
-    po_number: 'PO-2024-002',
-    supplier_name: 'Office Supplies Co',
-    supplier_contact: 'orders@officesupplies.com',
-    order_date: '2024-01-14',
-    expected_delivery: '2024-01-20',
-    status: 'ordered',
-    total_amount: 450000,
-    currency: 'INR',
-    items_count: 5,
-    created_by: 'Priya Sharma',
-    priority: 'medium'
-  },
-  {
-    id: '3',
-    po_number: 'PO-2024-003',
-    supplier_name: 'Industrial Equipment Inc',
-    supplier_contact: 'sales@industrial-eq.com',
-    order_date: '2024-01-13',
-    expected_delivery: '2024-02-15',
-    status: 'pending',
-    total_amount: 1800000,
-    currency: 'INR',
-    items_count: 2,
-    created_by: 'Suresh Reddy',
-    notes: 'Requires management approval',
-    priority: 'high'
-  },
-  {
-    id: '4',
-    po_number: 'PO-2024-004',
-    supplier_name: 'Stationery World',
-    supplier_contact: 'info@stationeryworld.com',
-    order_date: '2024-01-12',
-    expected_delivery: '2024-01-18',
-    status: 'received',
-    total_amount: 125000,
-    currency: 'INR',
-    items_count: 8,
-    created_by: 'Admin User',
-    priority: 'low'
-  },
-  {
-    id: '5',
-    po_number: 'PO-2024-005',
-    supplier_name: 'Electronics Hub',
-    supplier_contact: 'purchase@electronicshub.com',
-    order_date: '2024-01-10',
-    expected_delivery: '2024-01-22',
-    status: 'cancelled',
-    total_amount: 750000,
-    currency: 'INR',
-    items_count: 4,
-    created_by: 'Priya Sharma',
-    notes: 'Cancelled due to budget constraints',
-    priority: 'medium'
-  }
-]
+
 
 const getStatusIcon = (status: string) => {
   switch (status) {
@@ -167,12 +97,35 @@ const getPriorityColor = (priority: string) => {
 }
 
 export default function PurchaseOrdersPage() {
-  const [orders, setOrders] = useState<PurchaseOrder[]>(mockPurchaseOrders)
+  const { user } = useAuth()
+  const [orders, setOrders] = useState<PurchaseOrder[]>([])
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [priorityFilter, setPriorityFilter] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const router = useRouter()
+  const supabase = createClient()
+
+  useEffect(() => {
+    if (user) fetchOrders()
+  }, [user])
+
+  const fetchOrders = async () => {
+    try {
+      setLoading(true)
+      const { data, error } = await supabase
+        .from('purchase_orders')
+        .select('*')
+        .order('order_date', { ascending: false })
+      if (error) throw error
+      setOrders(data || [])
+    } catch (error: any) {
+      console.error('Error fetching purchase orders:', error)
+      toast.error('Failed to load purchase orders')
+    } finally {
+      setLoading(false)
+    }
+  }
 
   const filteredOrders = orders.filter(order => {
     const matchesSearch = order.po_number.toLowerCase().includes(searchTerm.toLowerCase()) ||

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json.schemastore.org/eslintrc",
+  "description": "ESLint configuration for inline style rules with exceptions",
+  "rules": {
+    "react/forbid-dom-props": [
+      "warn",
+      {
+        "forbid": [
+          {
+            "propName": "style",
+            "message": "Inline styles are discouraged. Use CSS modules or the useDynamicStyles hook instead."
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "**/lib/utils/styles/**/*.tsx",
+        "**/lib/utils/animation/**/*.tsx",
+        "**/*.test.tsx",
+        "**/*.stories.tsx"
+      ],
+      "rules": {
+        "react/forbid-dom-props": "off",
+        "react/forbid-component-props": "off"
+      }
+    },
+    {
+      "files": [
+        "**/components/common/CompatibleImage.tsx",
+        "**/components/common/OptimizedImage.tsx",
+        "**/components/common/LazyImage.tsx"
+      ],
+      "rules": {
+        "react/forbid-dom-props": "off"
+      }
+    }
+  ]
+}
