@@ -9,7 +9,7 @@
  * - Fallback mechanisms
  */
 
-import { getAWSConfig, getAWSCredentials, getAWSRegion } from '@/lib/config/aws-config';
+import { getAWSConfig, getAWSCredentials, getAWSRegion, isNextBuildPhase } from '@/lib/config/aws-config';
 
 export interface AIServiceConfig {
   serviceName: string;
@@ -260,6 +260,9 @@ export abstract class BaseAWSAIService {
    * Validate AWS credentials
    */
   protected validateCredentials(): void {
+    // `next build` constructs module-level AI clients while collecting page data, on a
+    // machine without AWS keys. Skip the check there; it still runs at request time.
+    if (isNextBuildPhase()) return;
     if (!this.credentials.accessKeyId || !this.credentials.secretAccessKey) {
       throw new Error(
         `AWS credentials not configured for ${this.config.serviceName}. ` +

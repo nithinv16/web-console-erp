@@ -321,6 +321,8 @@ export class WeeklyErrorReporter {
     nextMonday.setDate(now.getDate() + ((1 + 7 - now.getDay()) % 7));
     nextMonday.setHours(9, 0, 0, 0);
 
+    // On a Monday after 9 AM "this Monday 9 AM" is already past: use next week's.
+    if (nextMonday.getTime() <= now.getTime()) nextMonday.setDate(nextMonday.getDate() + 7);
     const timeUntilNextMonday = nextMonday.getTime() - now.getTime();
 
     setTimeout(() => {
@@ -369,7 +371,8 @@ export class WeeklyErrorReporter {
 // Export singleton instance
 export const weeklyErrorReporter = WeeklyErrorReporter.getInstance();
 
-// Auto-schedule in production
-if (typeof window === 'undefined' && process.env.NODE_ENV === 'production') {
+// Auto-schedule in production. Not during `next build`: the build imports this module
+// while collecting page data and would start timers and query the live database.
+if (typeof window === 'undefined' && process.env.NODE_ENV === 'production' && process.env.NEXT_PHASE !== 'phase-production-build') {
   weeklyErrorReporter.scheduleWeeklyReports();
 }

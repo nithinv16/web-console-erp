@@ -62,6 +62,11 @@ export interface AWSConfig {
   };
 }
 
+/** True while `next build` runs (Next.js sets NEXT_PHASE for the build and its page-data workers). */
+export function isNextBuildPhase(): boolean {
+  return process.env.NEXT_PHASE === 'phase-production-build';
+}
+
 /**
  * Load AWS configuration from environment variables
  */
@@ -73,32 +78,37 @@ export function loadAWSConfig(): AWSConfig {
     'AWS_REGION',
   ];
 
-  for (const varName of requiredVars) {
-    if (!process.env[varName]) {
-      throw new Error(`Missing required environment variable: ${varName}`);
-    }
+  const missing = requiredVars.filter((varName) => !process.env[varName]);
+  // `next build` imports every route to collect page data, and some AI admin routes
+  // build their AWS clients at module load. Build machines (AWS Amplify reserves the
+  // AWS_ prefix) have no AWS keys, so throwing here failed the whole deploy. During the
+  // build only, return a config with every AWS service disabled; at runtime a missing
+  // key still throws, so a misconfigured AI route fails loudly rather than silently.
+  if (missing.length > 0 && !isNextBuildPhase()) {
+    throw new Error(`Missing required environment variable: ${missing[0]}`);
   }
+  const disabled = missing.length > 0;
 
   return {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
-    region: process.env.AWS_REGION!,
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || '',
+    region: process.env.AWS_REGION || 'ap-south-1',
 
     bedrock: {
       apiKey: process.env.AWS_BEDROCK_API_KEY || '',
       modelId: process.env.AWS_BEDROCK_MODEL_ID || 'anthropic.claude-v2',
       endpoint: process.env.AWS_BEDROCK_ENDPOINT || `https://bedrock-runtime.${process.env.AWS_REGION}.amazonaws.com`,
-      enabled: process.env.ENABLE_AWS_BEDROCK === 'true',
+      enabled: !disabled && process.env.ENABLE_AWS_BEDROCK === 'true',
     },
 
     s3: {
       bucket: process.env.AWS_S3_BUCKET || 'dukaaon-erp-ai-data',
-      region: process.env.AWS_S3_REGION || process.env.AWS_REGION!,
+      region: process.env.AWS_S3_REGION || process.env.AWS_REGION || 'ap-south-1',
     },
 
     dynamodb: {
       tableName: process.env.AWS_DYNAMODB_TABLE_NAME || 'erp-ai-cache',
-      region: process.env.AWS_DYNAMODB_REGION || process.env.AWS_REGION!,
+      region: process.env.AWS_DYNAMODB_REGION || process.env.AWS_REGION || 'ap-south-1',
     },
 
     redis: {
@@ -114,13 +124,13 @@ export function loadAWSConfig(): AWSConfig {
     },
 
     services: {
-      bedrock: process.env.ENABLE_AWS_BEDROCK === 'true',
-      translate: process.env.ENABLE_AWS_TRANSLATE === 'true',
-      transcribe: process.env.ENABLE_AWS_TRANSCRIBE === 'true',
-      polly: process.env.ENABLE_AWS_POLLY === 'true',
-      comprehend: process.env.ENABLE_AWS_COMPREHEND === 'true',
-      forecast: process.env.ENABLE_AWS_FORECAST === 'true',
-      sagemaker: process.env.ENABLE_AWS_SAGEMAKER === 'true',
+      bedrock: !disabled && process.env.ENABLE_AWS_BEDROCK === 'true',
+      translate: !disabled && process.env.ENABLE_AWS_TRANSLATE === 'true',
+      transcribe: !disabled && process.env.ENABLE_AWS_TRANSCRIBE === 'true',
+      polly: !disabled && process.env.ENABLE_AWS_POLLY === 'true',
+      comprehend: !disabled && process.env.ENABLE_AWS_COMPREHEND === 'true',
+      forecast: !disabled && process.env.ENABLE_AWS_FORECAST === 'true',
+      sagemaker: !disabled && process.env.ENABLE_AWS_SAGEMAKER === 'true',
     },
 
     rollout: {

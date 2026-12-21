@@ -16,6 +16,8 @@ const outfit = Outfit({ subsets: ['latin'], variable: '--font-heading', display:
 const plexSans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-body', display: 'swap' })
 
 export const metadata: Metadata = {
+  // Absolute base for Open Graph / Twitter image URLs (otherwise they point at localhost).
+  metadataBase: new URL((process.env.NEXT_PUBLIC_SITE_URL || 'https://seller.dukaaon.in').replace(/\/$/, '')),
   title: 'DukaaOn ERP System',
   description: 'Comprehensive ERP System for Wholesalers, Distributors, and Manufacturers',
   manifest: '/manifest.json',

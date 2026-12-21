@@ -15,13 +15,38 @@
  * have no effect here. Inline styles are the required API for this file, not a
  * shortcut around the project convention. */
 
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { ImageResponse } from 'next/og';
 
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 export const alt = 'DukaaOn for sellers — reach more retailers across India';
 
-export default function OpengraphImage() {
+/**
+ * Satori's built-in font has no ₹ glyph, and its fallback fetches a font from Google at
+ * build time (that request returned 400, so ₹ rendered as a box). Use the bundled
+ * Noto Sans (also used for invoice PDFs), which has ₹.
+ */
+async function loadFonts() {
+  const dir = path.join(process.cwd(), 'assets', 'fonts');
+  try {
+    const [regular, bold] = await Promise.all([
+      readFile(path.join(dir, 'NotoSans-Regular.ttf')),
+      readFile(path.join(dir, 'NotoSans-Bold.ttf')),
+    ]);
+    return [
+      { name: 'Noto Sans', data: regular, weight: 400 as const, style: 'normal' as const },
+      { name: 'Noto Sans', data: bold, weight: 700 as const, style: 'normal' as const },
+      { name: 'Noto Sans', data: bold, weight: 800 as const, style: 'normal' as const },
+    ];
+  } catch {
+    return undefined; // fall back to Satori's default font rather than failing the build
+  }
+}
+
+export default async function OpengraphImage() {
+  const fonts = await loadFonts();
   return new ImageResponse(
     (
       <div
@@ -34,7 +59,7 @@ export default function OpengraphImage() {
           padding: '72px 80px',
           background: 'linear-gradient(135deg, #ff6b35 0%, #e55a2b 44%, #004e89 100%)',
           color: '#ffffff',
-          fontFamily: 'sans-serif',
+          fontFamily: fonts ? 'Noto Sans' : 'sans-serif',
         }}
       >
         <div
@@ -110,6 +135,6 @@ export default function OpengraphImage() {
         </div>
       </div>
     ),
-    size
+    { ...size, ...(fonts ? { fonts } : {}) }
   );
 }
