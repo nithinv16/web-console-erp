@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -443,6 +442,7 @@ export default function QualityPage() {
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
+                      secondaryTypographyProps={{ component: 'div' }}
                       primary={nc.title}
                       secondary={
                         <Box>

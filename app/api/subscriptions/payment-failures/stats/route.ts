@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Payment Failure Statistics
  * GET /api/subscriptions/payment-failures/stats
@@ -76,7 +75,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         error: 'Failed to fetch payment failure statistics',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

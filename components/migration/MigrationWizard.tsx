@@ -40,6 +40,10 @@ import {
   Edit,
   PlayArrow,
 } from '@mui/icons-material';
+import { parseCsv } from '@/lib/utils/csv';
+
+/** Rows shown on the preview step. */
+const PREVIEW_ROWS = 20;
 
 interface MigrationWizardProps {
   activeStep: number;
@@ -115,6 +119,7 @@ export function MigrationWizard({
   const [fieldMappings, setFieldMappings] = useState<Record<string, string>>({});
   const [previewData, setPreviewData] = useState<any[]>([]);
   const [validationResults, setValidationResults] = useState<any>(null);
+  const [previewMessage, setPreviewMessage] = useState<string>('');
 
   // Step 1: Select Source System
   const renderSourceSelection = () => (
@@ -124,7 +129,7 @@ export function MigrationWizard({
           Select Your Source System
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-          Choose the system you're migrating from
+          Choose the system you&apos;re migrating from
         </Typography>
 
         <Grid container spacing={2}>
@@ -196,7 +201,7 @@ export function MigrationWizard({
               <strong>Supported formats:</strong> {selectedSystem?.formats.join(', ')}
             </Typography>
             <Typography variant="body2" sx={{ mt: 1 }}>
-              You can upload multiple files. We'll automatically detect the data type.
+              You can upload multiple files. We&apos;ll automatically detect the data type.
             </Typography>
           </Alert>
 
@@ -318,7 +323,7 @@ export function MigrationWizard({
           Map Your Fields
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-          We've automatically detected your fields. Review and adjust the mappings if needed.
+          We&apos;ve automatically detected your fields. Review and adjust the mappings if needed.
         </Typography>
 
         <Alert severity="success" sx={{ mb: 3 }}>
@@ -407,6 +412,12 @@ export function MigrationWizard({
           Review the first 20 rows of your imported data
         </Typography>
 
+        {previewMessage && (
+          <Alert severity="info" sx={{ mb: 3 }}>
+            {previewMessage}
+          </Alert>
+        )}
+
         {validationResults && (
           <Grid container spacing={2} sx={{ mb: 3 }}>
             <Grid item xs={12} sm={4}>
@@ -481,7 +492,7 @@ export function MigrationWizard({
                     <Chip
                       label={row.status}
                       size="small"
-                      color={row.status === 'Valid' ? 'success' : 'warning'}
+                      color={row.status === 'Valid' ? 'success' : row.status === 'Warning' ? 'warning' : 'default'}
                     />
                   </TableCell>
                 </TableRow>
@@ -619,23 +630,59 @@ export function MigrationWizard({
     }));
   };
 
-  const handleMappingComplete = () => {
-    // Generate preview data
-    setPreviewData(
-      Array.from({ length: 20 }, (_, i) => ({
-        product_name: `Product ${i + 1}`,
-        sku: `SKU-${1000 + i}`,
-        price: (Math.random() * 1000).toFixed(2),
-        quantity: Math.floor(Math.random() * 100),
-        status: Math.random() > 0.2 ? 'Valid' : 'Warning',
-      }))
-    );
+  /**
+   * Build the preview from the first uploaded CSV file, using the column mappings.
+   * Values are shown exactly as parsed; nothing is validated here, so every row is
+   * labelled 'Not validated' and no valid/warning/error counts are shown.
+   */
+  const handleMappingComplete = async () => {
+    setPreviewData([]);
+    setValidationResults(null);
+    setPreviewMessage('');
 
-    setValidationResults({
-      valid: 18,
-      warnings: 2,
-      errors: 0,
-    });
+    const csvFile = uploadedFiles.find(f => f.name.toLowerCase().endsWith('.csv'));
+    if (!csvFile) {
+      setPreviewMessage('Preview is only available for CSV files. Other formats are not parsed in the browser.');
+      onNext();
+      return;
+    }
+
+    try {
+      const records = parseCsv(await csvFile.text());
+      const [header = [], ...rows] = records;
+      const columnFor = (target: string): number => {
+        const source = Object.keys(fieldMappings).find(k => fieldMappings[k] === target);
+        if (!source) return -1;
+        return header.findIndex(h => h.trim().toLowerCase() === source.trim().toLowerCase());
+      };
+      const cols = {
+        product_name: columnFor('product_name'),
+        sku: columnFor('sku'),
+        price: columnFor('price'),
+        quantity: columnFor('quantity'),
+      };
+      const cell = (row: string[], index: number) => (index >= 0 ? row[index] ?? '' : '');
+
+      setPreviewData(
+        rows.slice(0, PREVIEW_ROWS).map(row => ({
+          product_name: cell(row, cols.product_name),
+          sku: cell(row, cols.sku),
+          price: cell(row, cols.price),
+          quantity: cell(row, cols.quantity),
+          status: 'Not validated',
+        }))
+      );
+      if (rows.length === 0) {
+        setPreviewMessage(`${csvFile.name} has no data rows.`);
+      } else if (Object.values(cols).every(i => i < 0)) {
+        setPreviewMessage(`None of the mapped columns were found in ${csvFile.name}. Check the field mappings.`);
+      } else {
+        setPreviewMessage(`Showing ${Math.min(rows.length, PREVIEW_ROWS)} of ${rows.length} rows from ${csvFile.name}. Rows have not been validated.`);
+      }
+    } catch (error) {
+      console.error('Error reading file for preview:', error);
+      setPreviewMessage(`Could not read ${csvFile.name}.`);
+    }
 
     onNext();
   };

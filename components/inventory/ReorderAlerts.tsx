@@ -32,6 +32,7 @@ import {
   ShoppingCart as ShoppingCartIcon,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { ReorderService, ReorderAlert } from '@/lib/services/reorder'
 import { createClient } from '@/lib/supabase'
 import toast from 'react-hot-toast'
@@ -43,6 +44,9 @@ interface ReorderAlertsProps {
 
 export default function ReorderAlerts({ warehouseId, onCreateRequisition }: ReorderAlertsProps) {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [alerts, setAlerts] = useState<ReorderAlert[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -52,17 +56,17 @@ export default function ReorderAlerts({ warehouseId, onCreateRequisition }: Reor
   const reorderService = new ReorderService(supabase)
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadAlerts()
     }
-  }, [user?.company_id, warehouseId, filter])
+  }, [sellerId, warehouseId, filter])
 
   const loadAlerts = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
     
     try {
       setLoading(true)
-      const data = await reorderService.getReorderAlerts(user.company_id, {
+      const data = await reorderService.getReorderAlerts(sellerId, {
         warehouse_id: warehouseId,
         is_acknowledged: filter === 'unacknowledged' ? false : undefined,
       })
@@ -75,11 +79,11 @@ export default function ReorderAlerts({ warehouseId, onCreateRequisition }: Reor
   }
 
   const handleRefresh = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
     
     try {
       setRefreshing(true)
-      const count = await reorderService.generateReorderAlerts(user.company_id)
+      const count = await reorderService.generateReorderAlerts(sellerId)
       toast.success(`Generated ${count} reorder alerts`)
       await loadAlerts()
     } catch (error: any) {

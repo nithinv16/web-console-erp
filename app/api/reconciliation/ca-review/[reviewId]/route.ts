@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * CA Review Decision API
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { reconciliationAuditTrail } from '@/lib/services/reconciliation/reconciliation-audit-trail';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/reconciliation/ca-review/[reviewId]
@@ -18,7 +18,7 @@ import { ApiError } from '@/lib/utils/errors';
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { reviewId: string } }
+  { params }: { params: Promise<{ reviewId: string }> }
 ) {
   try {
     const body = await request.json();
@@ -41,7 +41,7 @@ export async function POST(
 
     const result = await reconciliationAuditTrail.recordCAReview({
       auditLogId,
-      reviewItemId: params.reviewId,
+      reviewItemId: (await params).reviewId,
       decision,
       reviewedBy,
       reviewNotes,
@@ -56,7 +56,7 @@ export async function POST(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.statusCode }
       );
     }

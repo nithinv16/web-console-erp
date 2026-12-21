@@ -53,6 +53,7 @@ import {
     Help,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { erpAIHub, type AISuggestion, type AIContext, type ERPModule } from '@/lib/services/erp/ai-integration-hub';
 
 interface ERPAIAssistantProps {
@@ -91,6 +92,9 @@ export function ERPAIAssistant({
     onAction,
 }: ERPAIAssistantProps) {
     const { user } = useAuth();
+    // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+    // never passed and the page spun forever.
+    const { sellerId } = useSellerScope();
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
     const [loading, setLoading] = useState(false);
@@ -105,7 +109,7 @@ export function ERPAIAssistant({
 
     // Get company ID
     const getCompanyId = useCallback(() => {
-        return user?.company_id || user?.id || '';
+        return sellerId || user?.id || '';
     }, [user]);
 
     // Create AI context

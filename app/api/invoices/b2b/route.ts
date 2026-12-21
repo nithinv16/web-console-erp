@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2B Invoice API Routes
  * 
@@ -9,6 +8,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { b2bInvoiceWorkflowService } from '@/lib/services/b2b-invoice-workflow';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
+import { requireCompanyAccess } from '@/lib/api/route-guard';
 
 export async function POST(request: NextRequest) {
   try {
@@ -50,8 +51,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // company_id must be the caller's own seller id; the route client carries the
+    // session invoiceService.createInvoice requires on the server.
+    const auth = await requireCompanyAccess(body.company_id);
+    if (!auth.ok) return auth.response;
+
     // Create B2B invoice
-    const invoice = await b2bInvoiceWorkflowService.createB2BInvoice(body);
+    const invoice = await b2bInvoiceWorkflowService.createB2BInvoice(
+      { ...body, company_id: auth.context.companyId, created_by: auth.context.userId },
+      auth.context.supabase
+    );
 
     return NextResponse.json(invoice, { status: 201 });
   } catch (error) {
@@ -59,7 +68,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.code === ErrorCode.VALIDATION_ERROR ? 400 : 500 }
       );
     }
@@ -96,7 +105,7 @@ export async function GET(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: 500 }
       );
     }

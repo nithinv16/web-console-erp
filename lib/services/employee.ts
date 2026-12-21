@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Employee Service
  * Handles all employee management operations including CRUD, hierarchy, and search
@@ -6,6 +5,7 @@
 
 import { createClient } from '@/lib/supabase';
 import type { Employee } from '@/types/erp';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 const supabase = createClient();
 
@@ -96,7 +96,7 @@ class EmployeeService {
 
       if (filters.search) {
         query = query.or(
-          `first_name.ilike.%${filters.search}%,last_name.ilike.%${filters.search}%,employee_code.ilike.%${filters.search}%,email.ilike.%${filters.search}%`
+          `first_name.ilike.%${escapeOrValue(filters.search)}%,last_name.ilike.%${escapeOrValue(filters.search)}%,employee_code.ilike.%${escapeOrValue(filters.search)}%,email.ilike.%${escapeOrValue(filters.search)}%`
         );
       }
 
@@ -316,7 +316,7 @@ class EmployeeService {
         `)
         .eq('company_id', companyId)
         .or(
-          `first_name.ilike.%${searchTerm}%,last_name.ilike.%${searchTerm}%,employee_code.ilike.%${searchTerm}%,email.ilike.%${searchTerm}%,position.ilike.%${searchTerm}%`
+          `first_name.ilike.%${escapeOrValue(searchTerm)}%,last_name.ilike.%${escapeOrValue(searchTerm)}%,employee_code.ilike.%${escapeOrValue(searchTerm)}%,email.ilike.%${escapeOrValue(searchTerm)}%,position.ilike.%${escapeOrValue(searchTerm)}%`
         )
         .limit(20);
 

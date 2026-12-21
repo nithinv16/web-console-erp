@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * State-wise Tax Liability Report API
  * 
@@ -17,6 +16,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { stateTaxLiabilityReportsService } from '@/lib/services/state-tax-liability-reports';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -75,8 +75,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(
         {
           error: error.code,
-          message: error.message,
-          details: error.details
+          message: publicErrorMessage(error, 'Request failed')
         },
         { status: error.statusCode }
       );
@@ -86,7 +85,7 @@ export async function GET(request: NextRequest) {
       {
         error: ErrorCode.INTERNAL_ERROR,
         message: 'Failed to generate state tax liability report',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

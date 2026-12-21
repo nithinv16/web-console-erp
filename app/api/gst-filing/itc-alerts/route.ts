@@ -1,62 +1,32 @@
-// @ts-nocheck
 /**
  * API Route: Get ITC Mismatch Alerts
- * GET /api/gst-filing/itc-alerts
- * 
- * Gets ITC mismatch alerts exceeding threshold
+ * GET /api/gst-filing/itc-alerts?tax_period=MMYYYY
+ *
+ * Gets ITC mismatch alerts exceeding threshold. Service errors keep their status
+ * (e.g. 503 NOT_CONFIGURED while GSTR-2A download is not integrated).
  * Requirement 5.8: Alert when mismatch exceeds ₹10,000
  */
-
 import { NextRequest, NextResponse } from 'next/server';
 import { gstFilingService } from '@/lib/services/gst-filing';
-import { createClient } from '@supabase/supabase-js';
+import { requireCompanyContext } from '@/lib/api/route-guard';
+import { apiErrorResponse } from '@/lib/api/api-error-response';
 
 export async function GET(request: NextRequest) {
-  try {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
+  const auth = await requireCompanyContext();
+  if (!auth.ok) return auth.response;
 
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const { searchParams } = new URL(request.url);
-    const taxPeriod = searchParams.get('tax_period');
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id')
-      .eq('id', user.id)
-      .single();
-
-    if (!profile?.company_id) {
-      return NextResponse.json(
-        { error: 'No company associated with user' },
-        { status: 400 }
-      );
-    }
-
-    if (!taxPeriod) {
-      return NextResponse.json(
-        { error: 'tax_period query parameter is required' },
-        { status: 400 }
-      );
-    }
-
-    const alerts = await gstFilingService.checkITCMismatches(profile.company_id, taxPeriod);
-
-    return NextResponse.json({
-      success: true,
-      data: alerts,
-    });
-  } catch (error: any) {
-    console.error('Error getting ITC alerts:', error);
+  const taxPeriod = request.nextUrl.searchParams.get('tax_period');
+  if (!taxPeriod) {
     return NextResponse.json(
-      { error: 'Failed to get ITC alerts', details: error.message },
-      { status: 500 }
+      { error: 'tax_period query parameter is required', code: 'VALIDATION_ERROR' },
+      { status: 400 }
     );
+  }
+
+  try {
+    const alerts = await gstFilingService.checkITCMismatches(auth.context.companyId, taxPeriod);
+    return NextResponse.json({ success: true, data: alerts });
+  } catch (error) {
+    return apiErrorResponse(error, 'Failed to get ITC alerts', 'gst-filing/itc-alerts');
   }
 }

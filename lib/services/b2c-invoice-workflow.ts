@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2C Invoice Workflow Service
  * 
@@ -11,15 +10,12 @@
  * Requirements: 2.3, 2.7
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import { invoiceService, Invoice, InvoiceCreateRequest } from './invoice';
 import type { Database } from '@/types/database';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface B2CInvoiceCreateRequest extends InvoiceCreateRequest {
   customer_gstin?: string; // Optional for B2C
@@ -74,7 +70,15 @@ export class B2CInvoiceWorkflowService {
    * Create B2C invoice with optional GSTIN and simplified format
    * Requirement 2.3: Optional GSTIN for B2C, simplified invoice format
    */
-  async createB2CInvoice(request: B2CInvoiceCreateRequest): Promise<B2CInvoiceDetails> {
+  async createB2CInvoice(
+    request: B2CInvoiceCreateRequest,
+    /**
+     * Session-aware Supabase client. Required on the server (pass the route client):
+     * invoiceService.createInvoice and erp_record_payment need the caller's session.
+     */
+    client?: any
+  ): Promise<B2CInvoiceDetails> {
+    const db = client ?? supabase;
     try {
       // Validate GSTIN if provided
       if (request.customer_gstin && !this.validateGSTIN(request.customer_gstin)) {
@@ -85,7 +89,7 @@ export class B2CInvoiceWorkflowService {
       }
 
       // Get customer details
-      const { data: customer, error: customerError } = await supabase
+      const { data: customer, error: customerError } = await db
         .from('customers')
         .select('*')
         .eq('id', request.customer_id)
@@ -111,7 +115,7 @@ export class B2CInvoiceWorkflowService {
         ...request,
         due_date: dueDate,
         payment_terms: request.payment_method === 'credit' ? 'Credit' : 'Immediate Payment',
-      });
+      }, client);
 
       // Store B2C-specific metadata
       const b2cMetadata = {
@@ -122,7 +126,7 @@ export class B2CInvoiceWorkflowService {
         receipt_generated: false,
       };
 
-      const { error: metadataError } = await supabase
+      const { error: metadataError } = await db
         .from('b2c_invoice_metadata')
         .insert(b2cMetadata);
 
@@ -141,7 +145,7 @@ export class B2CInvoiceWorkflowService {
           payment_reference: request.payment_reference,
           payment_date: request.invoice_date,
           recorded_by: request.created_by,
-        });
+        }, client);
         receiptNumber = paymentRecord.receipt_number;
       }
 
@@ -171,16 +175,24 @@ export class B2CInvoiceWorkflowService {
     payment_reference?: string;
     payment_date: string;
     recorded_by: string;
-  }): Promise<B2CPaymentRecord> {
+  },
+    /**
+     * Session-aware Supabase client. Required on the server (pass the route client):
+     * the module-level client below is anon with no session, so erp_record_payment
+     * would fail with 28000 and RLS would hide the invoice.
+     */
+    client?: any
+  ): Promise<B2CPaymentRecord> {
+    const db = client ?? supabase;
     try {
       // Get invoice details
-      const invoice = await invoiceService.getInvoiceById(payment.invoice_id);
+      const invoice = await invoiceService.getInvoiceById(payment.invoice_id, db);
       if (!invoice) {
         throw new ApiError(ErrorCode.NOT_FOUND, 'Invoice not found');
       }
 
       // Generate receipt number
-      const receiptNumber = await this.generateReceiptNumber(invoice.company_id);
+      const receiptNumber = await this.generateReceiptNumber(invoice.company_id, db);
 
       // Create payment record
       const paymentData = {
@@ -193,7 +205,7 @@ export class B2CInvoiceWorkflowService {
         receipt_number: receiptNumber,
       };
 
-      const { data: paymentRecord, error: paymentError } = await supabase
+      const { data: paymentRecord, error: paymentError } = await db
         .from('b2c_payment_records')
         .insert(paymentData)
         .select()
@@ -201,23 +213,33 @@ export class B2CInvoiceWorkflowService {
 
       if (paymentError) throw paymentError;
 
-      // Update invoice payment status
-      const newPaidAmount = (invoice.paid_amount || 0) + payment.payment_amount;
-      const newBalanceAmount = (invoice.total_amount || 0) - newPaidAmount;
-      const newStatus = newBalanceAmount <= 0 ? 'paid' : 'partially_paid';
+      // Post the payment against the invoice through the ERP command, which locks the
+      // invoice, caps the amount at what is outstanding and derives paid_amount / status.
+      // The previous direct UPDATE wrote balance_amount (a generated column, so it always
+      // failed) and a 'partially_paid' status the invoices CHECK does not allow.
+      const { error: postError } = await db.rpc('erp_record_payment', {
+        p_seller_id: (invoice as any).seller_id ?? invoice.company_id,
+        p_invoice_id: payment.invoice_id,
+        p_amount: payment.payment_amount,
+        p_payment_method: payment.payment_method,
+        p_payment_date: payment.payment_date ? String(payment.payment_date).slice(0, 10) : null,
+        p_reference_number: payment.payment_reference ?? receiptNumber,
+        p_notes: `B2C receipt ${receiptNumber}`,
+        p_created_by: payment.recorded_by ?? null,
+        // Keyed on the receipt row, so retrying this call cannot post the money twice.
+        p_request_id: `b2c-receipt:${paymentRecord.id}`,
+      });
 
-      await supabase
-        .from('invoices')
-        .update({
-          paid_amount: newPaidAmount,
-          balance_amount: newBalanceAmount,
-          status: newStatus,
-          payment_date: newStatus === 'paid' ? payment.payment_date : null,
-        })
-        .eq('id', payment.invoice_id);
+      if (postError) {
+        throw new ApiError(
+          ErrorCode.DATABASE_ERROR,
+          `Receipt ${receiptNumber} was saved but the payment could not be posted to the invoice`,
+          { code: postError.code }
+        );
+      }
 
       // Update B2C metadata to mark receipt as generated
-      await supabase
+      await db
         .from('b2c_invoice_metadata')
         .update({
           receipt_generated: true,
@@ -228,6 +250,7 @@ export class B2CInvoiceWorkflowService {
       return paymentRecord as B2CPaymentRecord;
     } catch (error) {
       console.error('Error recording instant payment:', error);
+      if (error instanceof ApiError) throw error;
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to record instant payment', { error });
     }
   }
@@ -428,13 +451,14 @@ export class B2CInvoiceWorkflowService {
   /**
    * Generate receipt number
    */
-  private async generateReceiptNumber(companyId: string): Promise<string> {
+  private async generateReceiptNumber(companyId: string, client?: any): Promise<string> {
+    const db = client ?? supabase;
     try {
       // Get the last receipt number for this company
-      const { data: lastReceipt } = await supabase
+      const { data: lastReceipt } = await db
         .from('b2c_payment_records')
         .select('receipt_number')
-        .eq('invoice_id', supabase
+        .eq('invoice_id', db
           .from('invoices')
           .select('id')
           .eq('company_id', companyId)

@@ -15,6 +15,7 @@
 
 import { supabase } from '@/lib/supabase';
 import { BaseService } from './base';
+import { nextDocumentNumberForCurrentUser } from '@/lib/services/document-number';
 
 // =====================================================
 // Picking Lists
@@ -196,17 +197,9 @@ export class WholesalerDistributorService extends BaseService {
   }
 
   private async generatePickingNumber(): Promise<string> {
-    const { data } = await supabase
-      .from('picking_lists')
-      .select('picking_list_number')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
-
-    if (!data) return 'PL-0001';
-
-    const lastNumber = parseInt(data.picking_list_number.split('-')[1] || '0');
-    return `PL-${String(lastNumber + 1).padStart(4, '0')}`;
+    // Atomic per-seller, per-financial-year sequence; the seller is the
+    // signed-in user (erp_next_document_number checks p_seller_id = auth.uid()).
+    return nextDocumentNumberForCurrentUser(supabase, 'picking_list', 'PL');
   }
 
   /**
@@ -410,17 +403,9 @@ export class WholesalerDistributorService extends BaseService {
   }
 
   private async generateConsignmentNumber(): Promise<string> {
-    const { data } = await supabase
-      .from('consignment_stock')
-      .select('consignment_number')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
-
-    if (!data) return 'CS-0001';
-
-    const lastNumber = parseInt(data.consignment_number.split('-')[1] || '0');
-    return `CS-${String(lastNumber + 1).padStart(4, '0')}`;
+    // Atomic per-seller, per-financial-year sequence; the seller is the
+    // signed-in user (erp_next_document_number checks p_seller_id = auth.uid()).
+    return nextDocumentNumberForCurrentUser(supabase, 'consignment', 'CS');
   }
 
   /**
@@ -520,17 +505,9 @@ export class WholesalerDistributorService extends BaseService {
   }
 
   private async generateChallanNumber(): Promise<string> {
-    const { data } = await supabase
-      .from('delivery_challans')
-      .select('challan_number')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
-
-    if (!data) return 'DC-0001';
-
-    const lastNumber = parseInt(data.challan_number.split('-')[1] || '0');
-    return `DC-${String(lastNumber + 1).padStart(4, '0')}`;
+    // Atomic per-seller, per-financial-year sequence; the seller is the
+    // signed-in user (erp_next_document_number checks p_seller_id = auth.uid()).
+    return nextDocumentNumberForCurrentUser(supabase, 'delivery_challan', 'DC');
   }
 
   // =====================================================

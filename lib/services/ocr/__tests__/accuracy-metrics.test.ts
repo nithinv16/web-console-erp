@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tests for OCR Accuracy Metrics Service
  * 

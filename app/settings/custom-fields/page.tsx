@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 /**
@@ -300,7 +299,7 @@ export default function CustomFieldsPage() {
           <CardContent>
             <Typography variant="body1" color="text.secondary" align="center">
               No custom fields defined for {customFieldsService.getEntityTypeLabel(selectedEntityType)}.
-              Click "Add Custom Field" to create one.
+              Click &quot;Add Custom Field&quot; to create one.
             </Typography>
           </CardContent>
         </Card>
@@ -570,7 +569,7 @@ export default function CustomFieldsPage() {
         <DialogTitle>Delete Custom Field</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete the custom field "{fieldToDelete?.field_label}"?
+            Are you sure you want to delete the custom field &quot;{fieldToDelete?.field_label}&quot;?
             This will also delete all values stored for this field.
           </Typography>
         </DialogContent>

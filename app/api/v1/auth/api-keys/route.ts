@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Keys Management Endpoint
  * 
@@ -6,10 +5,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@/lib/api/client'
 import { ApiKeyService } from '@/lib/services/api-key'
-import { authenticateRequest } from '@/lib/middleware/api-auth'
+import { authenticateRequest, createApiClient } from '@/lib/middleware/api-auth'
 import { ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/v1/auth/api-keys
@@ -27,7 +26,7 @@ export async function GET(request: NextRequest) {
       return authResult.response!
     }
 
-    const supabase = createServerClient()
+    const supabase = await createApiClient(request)
     const apiKeyService = new ApiKeyService(supabase)
 
     const apiKeys = await apiKeyService.listApiKeys(authResult.context.companyId)
@@ -55,7 +54,7 @@ export async function GET(request: NextRequest) {
     console.error('API Keys List Error:', error)
     return NextResponse.json(
       {
-        error: error.message || 'Failed to list API keys',
+        error: publicErrorMessage(error, 'Failed to list API keys'),
         code: error.code || ErrorCode.INTERNAL_ERROR,
       },
       { status: 500 }
@@ -92,7 +91,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const supabase = createServerClient()
+    const supabase = await createApiClient(request)
     const apiKeyService = new ApiKeyService(supabase)
 
     const result = await apiKeyService.generateApiKey(
@@ -128,7 +127,7 @@ export async function POST(request: NextRequest) {
     console.error('API Key Creation Error:', error)
     return NextResponse.json(
       {
-        error: error.message || 'Failed to create API key',
+        error: publicErrorMessage(error, 'Failed to create API key'),
         code: error.code || ErrorCode.INTERNAL_ERROR,
       },
       { status: 500 }

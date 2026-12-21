@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tax Rates API Routes
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxRateManager } from '@/lib/services/tax-rate-manager';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/tax/rates
@@ -45,7 +45,7 @@ export async function GET(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }
@@ -93,7 +93,7 @@ export async function POST(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }
@@ -140,7 +140,7 @@ export async function PUT(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }

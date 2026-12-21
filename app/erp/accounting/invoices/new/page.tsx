@@ -1,7 +1,6 @@
-// @ts-nocheck
 'use client'
 
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   Box,
   Typography,
@@ -35,12 +34,25 @@ import {
   ArrowBack,
   Add,
   Delete,
-  Refresh,
   PersonAdd
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
-import { createClient } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
+import {
+  CachedCustomer,
+  cacheCustomers,
+  fetchCustomersOnline,
+  getCachedCustomers,
+  upsertCustomer,
+} from '@/lib/repositories/customers-repository'
+import { createInvoice } from '@/lib/repositories/invoices-repository'
+import {
+  computeInvoiceTotals,
+  isInterstateSupply,
+  stateCodeFromGstin,
+  type InvoiceTotals,
+} from '@/lib/services/invoice-totals'
+import { newRequestId } from '@/lib/services/erp-rpc'
 import toast from 'react-hot-toast'
 
 interface InvoiceItem {
@@ -54,23 +66,13 @@ interface InvoiceItem {
   total: number
 }
 
-interface Customer {
-  id: string
-  name: string
-  email: string
-  phone: string
-  address: any
-}
-
-interface Company {
-  id: string
-  name: string
-}
+// The deployed `customers` columns: business_name / phone_number, not name / phone.
+// Reuses the repository's type so the two cannot drift.
+type Customer = CachedCustomer
 
 export default function NewInvoicePage() {
   const router = useRouter()
-  const { user } = useAuth()
-  const supabase = createClient()
+  const { user, sellerDetails } = useAuth()
   
   const [invoiceData, setInvoiceData] = useState({
     customerName: '',
@@ -95,10 +97,16 @@ export default function NewInvoicePage() {
   
   const [customers, setCustomers] = useState<Customer[]>([])
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
-  const [company, setCompany] = useState<Company | null>(null)
   const [taxMode, setTaxMode] = useState<'line' | 'bill'>('bill')
   const [globalTaxRate, setGlobalTaxRate] = useState(18)
   const [loading, setLoading] = useState(false)
+  // Re-entry guard: `loading` state only updates on the next render, so two clicks in
+  // the same frame would both pass a state check.
+  const savingRef = useRef(false)
+  // One idempotency key per form session. Reused when the operator retries after an
+  // error (so a first attempt that actually committed is returned, not duplicated), and
+  // regenerated as soon as the form content changes or a save succeeds.
+  const requestIdRef = useRef<string>(newRequestId('create_invoice'))
   const [addCustomerOpen, setAddCustomerOpen] = useState(false)
   const [newCustomerData, setNewCustomerData] = useState({
     customer_code: '',
@@ -121,57 +129,54 @@ export default function NewInvoicePage() {
     status: 'active'
   })
 
-  // Fetch company and customers on component mount
-  useEffect(() => {
-    fetchCompanyAndCustomers()
-  }, [user])
+  /**
+   * Load this seller's customers, cache-first so the page works offline.
+   *
+   * WHAT THIS REPLACED
+   *
+   * The previous version fetched `companies` with `.limit(1)` and NO ownership filter,
+   * then used whatever row came back as "the" company. On a shared table that is a
+   * cross-tenant read: the first company in the table, belonging to anyone. It then
+   * filtered customers by `company_id`, a column `customers` does not have, and selected
+   * `name`/`phone`, whose real names are `business_name`/`phone_number` — so the query
+   * failed with 42703 and the customer list was always empty.
+   *
+   * There is no company concept in the deployed schema. The tenant is the seller, and
+   * seller_id = auth.uid().
+   */
+  const fetchCustomers = useCallback(async () => {
+    if (!user?.id) return
 
-  const fetchCompanyAndCustomers = async () => {
-    if (!user) return
-    
+    // Local, not state: whether a cached list was painted is only needed for the decision
+    // below, and reading `customers` here would force it into the dependency list — where
+    // it would re-create this callback on every load and loop the effect.
+    let paintedFromCache = false
+
     try {
-      // Fetch companies and use the first one (or filter by user if needed)
-      const { data: companiesData, error: companyError } = await supabase
-        .from('companies')
-        .select('id, name')
-        .limit(1)
-      
-      if (companyError) throw companyError
-      
-      if (!companiesData || companiesData.length === 0) {
-        toast.error('No company found. Please create a company first.')
-        return
+      const cached = await getCachedCustomers(user.id)
+      if (cached.length > 0) {
+        setCustomers(cached)
+        paintedFromCache = true
       }
-      
-      const companyData = companiesData[0]
-      setCompany(companyData)
-      
-      // Fetch customers
-      const { data: customersData, error: customersError } = await supabase
-        .from('customers')
-        .select('id, name, email, phone, address')
-        .eq('company_id', companyData.id)
-      
-      if (customersError) throw customersError
-      setCustomers(customersData || [])
-      
-    } catch (error) {
-      console.error('Error fetching data:', error)
-      toast.error('Failed to load company data')
-    }
-  }
 
-  const generateInvoiceNumber = () => {
-    const today = new Date()
-    const year = today.getFullYear().toString().slice(-2)
-    const month = (today.getMonth() + 1).toString().padStart(2, '0')
-    const day = today.getDate().toString().padStart(2, '0')
-    const companyCode = company?.name.substring(0, 3).toUpperCase() || 'COM'
-    const randomToken = Math.floor(Math.random() * 1000).toString().padStart(3, '0')
-    
-    const invoiceNumber = `INV-${year}${month}${day}-${companyCode}-${randomToken}`
-    setInvoiceData(prev => ({ ...prev, invoiceNumber }))
-  }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+
+      const rows = await fetchCustomersOnline(user.id)
+      await cacheCustomers(rows)
+      setCustomers(await getCachedCustomers(user.id))
+    } catch (error) {
+      console.error('Error fetching customers:', error)
+      // Stay quiet when a cached list is already usable — offline is an expected state
+      // here, not an error worth interrupting the operator for.
+      if (!paintedFromCache) toast.error('Failed to load customers')
+    }
+  }, [user?.id])
+
+  // Keyed on the callback identity rather than `user`, so the dependency is honest and
+  // the effect re-runs exactly when the seller changes.
+  useEffect(() => {
+    fetchCustomers()
+  }, [fetchCustomers])
 
   const addItem = () => {
     const newItem: InvoiceItem = {
@@ -224,64 +229,73 @@ export default function NewInvoicePage() {
       if (customer) {
         setInvoiceData(prev => ({
           ...prev,
-          customerName: customer.name,
-          customerEmail: customer.email,
-          customerPhone: customer.phone,
-          customerAddress: customer.address || {
-            street: '',
-            city: '',
-            state: '',
-            pincode: '',
-            country: 'India'
+          // Deployed column names: business_name and phone_number.
+          customerName: customer.business_name,
+          customerEmail: customer.email ?? '',
+          customerPhone: customer.phone_number,
+          // customers.address is jsonb, so its keys are not guaranteed. Normalised into
+          // the shape this form's fields bind to, rather than assigned wholesale — a row
+          // saved elsewhere with a different key set would otherwise leave the address
+          // inputs rendering `undefined`.
+          customerAddress: {
+            street: customer.address?.street ?? '',
+            city: customer.address?.city ?? '',
+            state: customer.address?.state ?? '',
+            pincode: customer.address?.pincode ?? '',
+            country: customer.address?.country ?? 'India',
           }
         }))
       }
     }
   }
 
-  const generateCustomerCode = (customerName: string) => {
-    // Extract first 2 characters from customer name (uppercase, letters only)
-    const nameChars = customerName.replace(/[^A-Za-z]/g, '').substring(0, 2).toUpperCase().padEnd(2, 'X')
-    
-    // Generate 4 digits: 2 from current date + 2 random/sequence
-    const today = new Date()
-    const dateDigits = today.getDate().toString().padStart(2, '0')
-    const randomDigits = Math.floor(Math.random() * 100).toString().padStart(2, '0')
-    
-    return `${nameChars}${dateDigits}${randomDigits}`
-  }
+  // generateCustomerCode() was removed along with the Customer Code field: `customers`
+  // has no customer_code column, so the value it produced could never be stored.
 
+
+  /**
+   * Save a customer through erp_upsert_customer.
+   *
+   * The previous insert set `company_id`, `customer_code`, `name`, `contact_person`,
+   * `phone` and `pan_number` — of which only `pan_number` exists (added by
+   * 20260916000000). The deployed columns are `business_name` and `phone_number`, and
+   * there is no company_id, customer_code or contact_person. So this always failed.
+   *
+   * Going through the command also means it works offline and resolves an existing
+   * customer by (seller_id, phone_number) instead of creating a duplicate.
+   */
   const handleAddCustomer = async () => {
-    if (!company || !newCustomerData.name.trim()) {
+    if (!user?.id) {
+      toast.error('Not signed in')
+      return
+    }
+
+    if (!newCustomerData.name.trim()) {
       toast.error('Please fill in customer name')
       return
     }
 
-    try {
-      // Auto-generate customer code if not provided
-      const customerCode = newCustomerData.customer_code.trim() || generateCustomerCode(newCustomerData.name)
-      
-      const { data: newCustomer, error } = await supabase
-        .from('customers')
-        .insert({
-          company_id: company.id,
-          customer_code: customerCode,
-          name: newCustomerData.name,
-          contact_person: newCustomerData.contact_person || null,
-          email: newCustomerData.email || null,
-          phone: newCustomerData.phone || null,
-          address: newCustomerData.address,
-          gst_number: newCustomerData.gst_number || null,
-          pan_number: newCustomerData.pan_number || null,
-          customer_type: newCustomerData.customer_type,
-          credit_limit: newCustomerData.credit_limit ? parseFloat(newCustomerData.credit_limit) : null,
-          payment_terms: newCustomerData.payment_terms || null,
-          status: newCustomerData.status
-        })
-        .select()
-        .single()
+    // Required because the phone is the identity key the command de-duplicates on, and
+    // customers.phone_number is NOT NULL.
+    if (!newCustomerData.phone.trim()) {
+      toast.error('Phone number is required to save a customer')
+      return
+    }
 
-      if (error) throw error
+    try {
+      const { customer: newCustomer, queued } = await upsertCustomer({
+        seller_id: user.id,
+        business_name: newCustomerData.name,
+        phone_number: newCustomerData.phone,
+        owner_name: newCustomerData.contact_person || null,
+        email: newCustomerData.email || null,
+        gst_number: newCustomerData.gst_number || null,
+        address: newCustomerData.address,
+      })
+
+      if (queued) {
+        toast.success('Customer saved on this device; it will sync when back online')
+      }
 
       // Add to customers list
       setCustomers(prev => [...prev, newCustomer])
@@ -319,13 +333,13 @@ export default function NewInvoicePage() {
     }
   }
 
-  const applyGlobalTaxRate = () => {
+  const applyGlobalTaxRate = (rate: number = globalTaxRate) => {
     setItems(items.map(item => {
       const updatedItem = {
         ...item,
-        taxRate: globalTaxRate,
-        cgst: globalTaxRate / 2,
-        sgst: globalTaxRate / 2
+        taxRate: rate,
+        cgst: rate / 2,
+        sgst: rate / 2
       }
       const subtotal = updatedItem.quantity * updatedItem.unitPrice
       const taxAmount = (subtotal * updatedItem.taxRate) / 100
@@ -334,114 +348,157 @@ export default function NewInvoicePage() {
     }))
   }
 
-  // Calculate totals based on tax mode
-  const calculateTotals = () => {
-    if (!items || items.length === 0) {
-      return { subtotal: 0, tax: 0, cgst: 0, sgst: 0, total: 0 }
+  // Place of supply decides CGST+SGST (same state) vs IGST (different state), exactly as
+  // the server derives it: seller GSTIN state vs the customer's state code / GSTIN state.
+  const sellerState = stateCodeFromGstin(sellerDetails?.gst_number)
+  const placeOfSupply =
+    selectedCustomer?.state_code ??
+    stateCodeFromGstin(selectedCustomer?.gst_number) ??
+    sellerState
+  const interstate = isInterstateSupply(sellerState, placeOfSupply)
+
+  /**
+   * On-screen estimate, computed by lib/services/invoice-totals.ts — the same rounding the
+   * server applies — rather than ad-hoc float sums. The server still recomputes on save.
+   */
+  const preview = useMemo((): { totals: InvoiceTotals | null; lineTotals: Record<string, number> } => {
+    const priced = items.filter((item) => (item.quantity || 0) > 0)
+    if (priced.length === 0) return { totals: null, lineTotals: {} }
+    try {
+      const totals = computeInvoiceTotals(
+        priced.map((item) => ({
+          product_id: null,
+          // Placeholder only so a line still being typed can be previewed.
+          description: item.description.trim() || 'Item',
+          quantity: item.quantity,
+          unit_price: item.unitPrice || 0,
+          tax_rate: taxMode === 'line' ? item.taxRate : globalTaxRate,
+        })),
+        interstate
+      )
+      const lineTotals: Record<string, number> = {}
+      priced.forEach((item, index) => {
+        lineTotals[item.id] = totals.lines[index]?.total_amount ?? 0
+      })
+      return { totals, lineTotals }
+    } catch {
+      return { totals: null, lineTotals: {} }
     }
-    
-    if (taxMode === 'line') {
-      const subtotal = items.reduce((sum, item) => {
-        const itemSubtotal = (item.quantity || 0) * (item.unitPrice || 0)
-        return sum + itemSubtotal
-      }, 0)
-      const tax = items.reduce((sum, item) => {
-        const itemSubtotal = (item.quantity || 0) * (item.unitPrice || 0)
-        return sum + (itemSubtotal * (item.taxRate || 0)) / 100
-      }, 0)
-      const cgst = items.reduce((sum, item) => {
-        const itemSubtotal = (item.quantity || 0) * (item.unitPrice || 0)
-        return sum + (itemSubtotal * (item.cgst || 0)) / 100
-      }, 0)
-      const sgst = items.reduce((sum, item) => {
-        const itemSubtotal = (item.quantity || 0) * (item.unitPrice || 0)
-        return sum + (itemSubtotal * (item.sgst || 0)) / 100
-      }, 0)
-      return { subtotal, tax, cgst, sgst, total: subtotal + tax }
-    } else {
-      const subtotal = items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.unitPrice || 0)), 0)
-      const tax = (subtotal * (globalTaxRate || 0)) / 100
-      const cgst = tax / 2
-      const sgst = tax / 2
-      return { subtotal, tax, cgst, sgst, total: subtotal + tax }
-    }
+  }, [items, taxMode, globalTaxRate, interstate])
+
+  const totals = {
+    subtotal: preview.totals?.taxable_amount ?? 0,
+    tax: preview.totals?.tax_amount ?? 0,
+    cgst: preview.totals?.cgst_amount ?? 0,
+    sgst: preview.totals?.sgst_amount ?? 0,
+    igst: preview.totals?.igst_amount ?? 0,
+    roundOff: preview.totals?.round_off ?? 0,
+    total: preview.totals?.total_amount ?? 0,
   }
 
-  const totals = calculateTotals()
+  // Any edit to the form is a new intent and gets a new idempotency key. Skips the first
+  // render so the initial key is not thrown away for nothing.
+  const formTouchedRef = useRef(false)
+  useEffect(() => {
+    if (!formTouchedRef.current) {
+      formTouchedRef.current = true
+      return
+    }
+    requestIdRef.current = newRequestId('create_invoice')
+  }, [items, selectedCustomer, invoiceData, taxMode, globalTaxRate])
 
+  /**
+   * Save the invoice through erp_create_invoice.
+   *
+   * WHAT THIS REPLACED
+   *
+   * Three sequential writes with no transaction — customer, invoice header, then lines —
+   * so a failure between them left an orphaned invoice or a customer with no invoice. And
+   * each one was individually impossible against the deployed schema: the customer insert
+   * used `company_id`/`name`/`phone`, and the invoice insert used `company_id`, none of
+   * which exist. It also trusted a hand-typed invoice number.
+   *
+   * The lines here are free-text descriptions with no product behind them, which is why
+   * migration 20260916000005 taught erp_create_invoice to accept SERVICE lines: a null
+   * product_id, an explicit description and tax rate, and no stock movement.
+   *
+   * Tax is no longer computed here. The `taxMode`/`globalTaxRate` UI decides the RATE per
+   * line; the CGST/SGST versus IGST split is derived server-side from the seller's GSTIN
+   * state against the place of supply. The old code hardcoded cgst = sgst = rate/2, so an
+   * interstate sale was silently billed as intrastate.
+   */
   const handleSave = async () => {
-    if (!company || !invoiceData.customerName || !invoiceData.invoiceNumber) {
-      toast.error('Please fill in all required fields')
+    if (savingRef.current) return
+    if (!user?.id) {
+      toast.error('Not signed in')
       return
     }
 
+    if (!selectedCustomer && !invoiceData.customerName) {
+      toast.error('Select a customer, or add one first')
+      return
+    }
+
+    const usableItems = items.filter(
+      (item) => item.description.trim() && item.quantity > 0
+    )
+
+    if (usableItems.length === 0) {
+      toast.error('Add at least one line with a description and quantity')
+      return
+    }
+
+    if (!selectedCustomer) {
+      // erp_create_invoice needs a customer that already exists, and creating one requires
+      // a phone number. Sending the operator to the Add Customer dialog is clearer than
+      // silently inserting a half-populated record.
+      toast.error('Save the customer first using "Add Customer", then select them')
+      return
+    }
+
+    savingRef.current = true
     setLoading(true)
     try {
-      // Create or get customer
-      let customerId = selectedCustomer?.id
-      
-      if (!customerId) {
-        const { data: newCustomer, error: customerError } = await supabase
-          .from('customers')
-          .insert({
-            company_id: company.id,
-            name: invoiceData.customerName,
-            email: invoiceData.customerEmail,
-            phone: invoiceData.customerPhone,
-            address: invoiceData.customerAddress
-          })
-          .select()
-          .single()
-        
-        if (customerError) throw customerError
-        customerId = newCustomer.id
-      }
+      const { invoice, queued } = await createInvoice({
+        // Same key for a retry of this unchanged form; see requestIdRef.
+        request_id: requestIdRef.current,
+        seller_id: user.id,
+        customer_id: selectedCustomer.id,
+        invoice_type: 'sales',
+        invoice_date: invoiceData.invoiceDate,
+        due_date: invoiceData.dueDate || null,
+        notes: invoiceData.notes || null,
+        // Service lines: no product, so each carries its own description and rate.
+        lines: usableItems.map((item) => ({
+          product_id: null,
+          description: item.description,
+          quantity: item.quantity,
+          unit_price: item.unitPrice,
+          tax_rate: taxMode === 'line' ? item.taxRate : globalTaxRate,
+          tax_rate_source: 'manual' as const,
+        })),
+        // Only used for the offline optimistic copy; the server recomputes everything.
+        seller_gstin: sellerDetails?.gst_number ?? null,
+        customer_gstin: selectedCustomer.gst_number ?? null,
+        customer_state_code: selectedCustomer.state_code ?? null,
+      })
 
-      // Create invoice
-      const { data: invoice, error: invoiceError } = await supabase
-        .from('invoices')
-        .insert({
-          company_id: company.id,
-          invoice_number: invoiceData.invoiceNumber,
-          invoice_type: 'sales',
-          customer_id: customerId,
-          invoice_date: invoiceData.invoiceDate,
-          due_date: invoiceData.dueDate,
-          subtotal: totals?.subtotal || 0,
-          tax_amount: totals?.tax || 0,
-          total_amount: totals?.total || 0,
-          notes: invoiceData.notes,
-          status: 'draft'
-        })
-        .select()
-        .single()
-      
-      if (invoiceError) throw invoiceError
-
-      // Create invoice items
-      const invoiceItems = items.map(item => ({
-        invoice_id: invoice.id,
-        description: item.description,
-        quantity: item.quantity,
-        unit_price: item.unitPrice,
-        tax_rate: item.taxRate,
-        tax_amount: (item.quantity * item.unitPrice * item.taxRate) / 100,
-        total_amount: item.total
-      }))
-
-      const { error: itemsError } = await supabase
-        .from('invoice_items')
-        .insert(invoiceItems)
-      
-      if (itemsError) throw itemsError
-
-      toast.success('Invoice created successfully!')
+      // Saved: the next submission is a different invoice.
+      requestIdRef.current = newRequestId('create_invoice')
+      toast.success(
+        queued
+          ? `Invoice ${invoice.invoice_number} saved on this device; it will sync when back online`
+          : `Invoice ${invoice.invoice_number} created`
+      )
       router.push('/erp/accounting/invoices')
-      
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error saving invoice:', error)
-      toast.error('Failed to save invoice')
+      // Surface the real reason. The command raises named errors for a missing GSTIN
+      // (42501), an unknown customer (P0002) and a rejected value (22023), all of which
+      // are actionable — unlike a generic failure message.
+      toast.error(error?.message || 'Failed to save invoice')
     } finally {
+      savingRef.current = false
       setLoading(false)
     }
   }
@@ -483,7 +540,7 @@ export default function NewInvoicePage() {
                     onChange={(e) => setGlobalTaxRate(Number(e.target.value))}
                     sx={{ width: 150 }}
                   />
-                  <Button variant="outlined" onClick={applyGlobalTaxRate}>
+                  <Button variant="outlined" onClick={() => applyGlobalTaxRate()}>
                     Apply to All Items
                   </Button>
                 </Box>
@@ -500,25 +557,26 @@ export default function NewInvoicePage() {
                 Invoice Details
               </Typography>
               <Grid container spacing={2}>
-                <Grid item xs={8}>
+                {/*
+                  The invoice number is no longer typed or generated in the browser.
+                  It was a free-text field, and the "Generate" button built
+                  `INV-{yymmdd}-{COM}-{random}` from a random 3-digit token — which can
+                  repeat, is not sequential, and belongs to no GST series. Two operators
+                  could also simply type the same number.
+
+                  erp_next_document_number now allocates it inside the same transaction
+                  that writes the invoice: an atomic upsert on erp_document_sequences,
+                  keyed (seller_id, doc_type, period), with a per-device doc_type so
+                  offline counters cannot collide either.
+                */}
+                <Grid item xs={12}>
                   <TextField
                     fullWidth
                     label="Invoice Number"
-                    value={invoiceData.invoiceNumber}
-                    onChange={(e) => setInvoiceData({ ...invoiceData, invoiceNumber: e.target.value })}
+                    value="Assigned automatically on save"
+                    disabled
+                    helperText="Numbered in sequence by the system so it cannot repeat"
                   />
-                </Grid>
-                <Grid item xs={4}>
-                  <Button
-                    fullWidth
-                    variant="outlined"
-                    startIcon={<Refresh />}
-                    onClick={generateInvoiceNumber}
-                    disabled={!company}
-                    sx={{ height: '56px' }}
-                  >
-                    Generate
-                  </Button>
                 </Grid>
                 <Grid item xs={6}>
                   <TextField
@@ -568,7 +626,11 @@ export default function NewInvoicePage() {
                     options={customers}
                     getOptionLabel={(option) => {
                       if (typeof option === 'string') return option;
-                      return option?.name || '';
+                      // Phone included because it is the identity key, and two customers
+                      // can legitimately share a business name.
+                      return option?.business_name
+                        ? `${option.business_name}${option.phone_number ? ` · ${option.phone_number}` : ''}`
+                        : '';
                     }}
                     value={selectedCustomer}
                     onChange={(_, newValue) => handleCustomerSelect(newValue)}
@@ -703,8 +765,14 @@ export default function NewInvoicePage() {
                       {taxMode === 'line' && (
                         <>
                           <TableCell align="right">Tax %</TableCell>
-                          <TableCell align="right">CGST %</TableCell>
-                          <TableCell align="right">SGST %</TableCell>
+                          {interstate ? (
+                            <TableCell align="right">IGST %</TableCell>
+                          ) : (
+                            <>
+                              <TableCell align="right">CGST %</TableCell>
+                              <TableCell align="right">SGST %</TableCell>
+                            </>
+                          )}
                         </>
                       )}
                       <TableCell align="right">Total</TableCell>
@@ -757,17 +825,25 @@ export default function NewInvoicePage() {
                                 </Select>
                               </FormControl>
                             </TableCell>
-                            <TableCell align="right">
-                              <Typography variant="body2">{item.cgst}%</Typography>
-                            </TableCell>
-                            <TableCell align="right">
-                              <Typography variant="body2">{item.sgst}%</Typography>
-                            </TableCell>
+                            {interstate ? (
+                              <TableCell align="right">
+                                <Typography variant="body2">{item.taxRate}%</Typography>
+                              </TableCell>
+                            ) : (
+                              <>
+                                <TableCell align="right">
+                                  <Typography variant="body2">{item.taxRate / 2}%</Typography>
+                                </TableCell>
+                                <TableCell align="right">
+                                  <Typography variant="body2">{item.taxRate / 2}%</Typography>
+                                </TableCell>
+                              </>
+                            )}
                           </>
                         )}
                         <TableCell align="right">
                           <Typography variant="body2" fontWeight="bold">
-                            ₹{(item.total || 0).toFixed(2)}
+                            ₹{(preview.lineTotals[item.id] ?? 0).toFixed(2)}
                           </Typography>
                         </TableCell>
                         <TableCell align="center">
@@ -792,11 +868,14 @@ export default function NewInvoicePage() {
         <Grid item xs={12} md={6} sx={{ ml: 'auto' }}>
           <Card>
             <CardContent>
-              <Typography variant="h6" gutterBottom>
+              <Typography variant="h6">
                 Invoice Summary
               </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                Estimate — final tax computed on save
+              </Typography>
               <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-                <Typography>Subtotal:</Typography>
+                <Typography>Taxable value:</Typography>
                 <Typography>₹{(totals?.subtotal || 0).toFixed(2)}</Typography>
               </Box>
               
@@ -809,8 +888,9 @@ export default function NewInvoicePage() {
                       <Select
                         value={globalTaxRate}
                         onChange={(e) => {
-                          setGlobalTaxRate(Number(e.target.value));
-                          applyGlobalTaxRate();
+                          const rate = Number(e.target.value);
+                          setGlobalTaxRate(rate);
+                          applyGlobalTaxRate(rate);
                         }}
                       >
                         <MenuItem value={0}>0%</MenuItem>
@@ -829,8 +909,14 @@ export default function NewInvoicePage() {
                   </Box>
                 )}
                 
-                {/* CGST/SGST Breakdown */}
-                {(totals?.cgst || 0) > 0 && (
+                {/* IGST for an interstate supply, CGST + SGST within the seller's state */}
+                {interstate && (totals?.igst || 0) > 0 && (
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1, pl: 2 }}>
+                    <Typography variant="body2" color="text.secondary">IGST:</Typography>
+                    <Typography variant="body2">₹{(totals?.igst || 0).toFixed(2)}</Typography>
+                  </Box>
+                )}
+                {!interstate && (totals?.cgst || 0) > 0 && (
                   <>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5, pl: 2 }}>
                       <Typography variant="body2" color="text.secondary">CGST:</Typography>
@@ -844,6 +930,12 @@ export default function NewInvoicePage() {
                 )}
               </Box>
               
+              {totals.roundOff !== 0 && (
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
+                  <Typography variant="body2" color="text.secondary">Round off:</Typography>
+                  <Typography variant="body2">₹{totals.roundOff.toFixed(2)}</Typography>
+                </Box>
+              )}
               <Divider sx={{ my: 1 }} />
               <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                 <Typography variant="h6">Total:</Typography>
@@ -884,9 +976,10 @@ export default function NewInvoicePage() {
             <Button
               variant="contained"
               onClick={handleSave}
-              disabled={!invoiceData.customerName || !invoiceData.invoiceNumber}
+              // The invoice number is allocated by the server, so it is not required here.
+              disabled={loading || (!selectedCustomer && !invoiceData.customerName)}
             >
-              Save Invoice
+              {loading ? 'Saving…' : 'Save Invoice'}
             </Button>
           </Box>
         </Grid>
@@ -897,22 +990,30 @@ export default function NewInvoicePage() {
         <DialogTitle>Add New Customer</DialogTitle>
         <DialogContent>
           <Grid container spacing={2} sx={{ mt: 1 }}>
+            {/*
+              The "Customer Code" field was removed. `customers` has no customer_code
+              column, so whatever the operator typed was discarded — a field that looks
+              like it saves something and does not is worse than no field. A customer is
+              identified by (seller_id, phone_number), which is what the unique index and
+              erp_upsert_customer's de-duplication both use.
+            */}
             <Grid item xs={6}>
               <TextField
                 fullWidth
-                label="Customer Code (Auto-generated)"
-                value={newCustomerData.customer_code}
-                onChange={(e) => setNewCustomerData({ ...newCustomerData, customer_code: e.target.value })}
-                placeholder={newCustomerData.name ? `Preview: ${generateCustomerCode(newCustomerData.name)}` : "Will be auto-generated from name"}
-                helperText="Leave empty for auto-generation or enter custom code"
+                required
+                label="Customer Name"
+                value={newCustomerData.name}
+                onChange={(e) => setNewCustomerData({ ...newCustomerData, name: e.target.value })}
               />
             </Grid>
             <Grid item xs={6}>
               <TextField
                 fullWidth
-                label="Customer Name *"
-                value={newCustomerData.name}
-                onChange={(e) => setNewCustomerData({ ...newCustomerData, name: e.target.value })}
+                required
+                label="Phone Number"
+                value={newCustomerData.phone}
+                onChange={(e) => setNewCustomerData({ ...newCustomerData, phone: e.target.value })}
+                helperText="Identifies this customer; also used to avoid duplicates offline"
               />
             </Grid>
             <Grid item xs={6}>

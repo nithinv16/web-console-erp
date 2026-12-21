@@ -14,9 +14,90 @@ import { authkeyWhatsApp } from '@/lib/services/whatsapp/authkey-adapter';
 import { kiranaAgent } from '@/lib/services/agents/kirana-agent';
 import { whatsappChatbot } from '@/lib/services/whatsapp/whatsapp-chatbot';
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
+import { verifyHmacSignature } from '@/lib/api/route-guard';
 
 // Determine which WhatsApp provider to use
 const WHATSAPP_PROVIDER = process.env.WHATSAPP_PROVIDER || 'authkey';
+
+/** Reject oversized inbound payloads before parsing. */
+const MAX_WEBHOOK_BYTES = 256 * 1024;
+
+/** Replay window for provider-supplied event ids. */
+const REPLAY_WINDOW_MS = 10 * 60 * 1000;
+const seenEventIds = new Map<string, number>();
+
+/**
+ * Verify that the request really came from the configured provider.
+ *
+ * Meta signs the raw body with the app secret (X-Hub-Signature-256).
+ * Authkey does not sign, so a shared secret header is required instead.
+ * Fails closed: when no verification material is configured the endpoint is
+ * refused rather than accepting anonymous payloads.
+ */
+async function verifyWebhookAuthenticity(
+  request: NextRequest,
+  rawBody: string
+): Promise<{ ok: boolean; reason?: string }> {
+  if (WHATSAPP_PROVIDER === 'authkey') {
+    const expected = process.env.WHATSAPP_WEBHOOK_SECRET || process.env.AUTHKEY_WEBHOOK_SECRET;
+
+    if (!expected) {
+      return { ok: false, reason: 'WHATSAPP_WEBHOOK_SECRET is not configured' };
+    }
+
+    const provided =
+      request.headers.get('x-webhook-secret') ||
+      request.headers.get('x-authkey-secret') ||
+      request.nextUrl.searchParams.get('token');
+
+    if (!provided) return { ok: false, reason: 'Missing webhook secret header' };
+
+    // Constant-time comparison over equal-length inputs.
+    const { timingSafeEqual } = await import('crypto');
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      return { ok: false, reason: 'Webhook secret mismatch' };
+    }
+    return { ok: true };
+  }
+
+  // Meta / WhatsApp Cloud API
+  const appSecret = process.env.WHATSAPP_APP_SECRET || process.env.META_APP_SECRET;
+  if (!appSecret) {
+    return { ok: false, reason: 'WHATSAPP_APP_SECRET is not configured' };
+  }
+
+  const signature = request.headers.get('x-hub-signature-256');
+  if (!signature) return { ok: false, reason: 'Missing X-Hub-Signature-256' };
+
+  const valid = await verifyHmacSignature(rawBody, signature, appSecret, 'sha256');
+  return valid ? { ok: true } : { ok: false, reason: 'Signature mismatch' };
+}
+
+/** Pull a stable provider event id for replay suppression. */
+function extractEventId(body: any): string | null {
+  const metaId =
+    body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.id ||
+    body?.entry?.[0]?.changes?.[0]?.value?.statuses?.[0]?.id ||
+    body?.entry?.[0]?.id;
+
+  return metaId || body?.message_id || body?.id || null;
+}
+
+function isDuplicateEvent(eventId: string): boolean {
+  const now = Date.now();
+
+  // Drop expired entries so the map cannot grow without bound.
+  for (const [id, seenAt] of seenEventIds) {
+    if (now - seenAt > REPLAY_WINDOW_MS) seenEventIds.delete(id);
+  }
+
+  if (seenEventIds.has(eventId)) return true;
+  seenEventIds.set(eventId, now);
+  return false;
+}
 
 /**
  * GET - Webhook verification
@@ -77,8 +158,35 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    console.log('[WhatsApp Webhook] Received:', JSON.stringify(body).slice(0, 200));
+    // SECURITY: the payload phone number drives tenant resolution, AI processing
+    // and outbound messaging, so an unauthenticated body let anyone impersonate a
+    // provider callback. Read the body once as raw text and verify the provider
+    // signature over those exact bytes before parsing.
+    const rawBody = await request.text();
+
+    if (rawBody.length > MAX_WEBHOOK_BYTES) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+
+    const verification = await verifyWebhookAuthenticity(request, rawBody);
+    if (!verification.ok) {
+      console.warn('[WhatsApp Webhook] Rejected:', verification.reason);
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+    }
+
+    let body: any;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+
+    // Drop duplicate provider retries so a replayed payload cannot re-trigger AI
+    // processing and outbound messages.
+    const eventId = extractEventId(body);
+    if (eventId && isDuplicateEvent(eventId)) {
+      return NextResponse.json({ success: true, duplicate: true }, { status: 200 });
+    }
 
     // Handle different webhook formats based on provider
     if (WHATSAPP_PROVIDER === 'authkey') {
@@ -214,11 +322,17 @@ async function getCompanyIdForPhone(phoneNumber: string): Promise<string | null>
   try {
     const supabase = createClient();
 
+    // phoneNumber arrives from the inbound webhook payload, i.e. it is fully
+    // untrusted. It is interpolated into PostgREST `.or()` filters below, so an
+    // injected `,` could append extra OR conditions and resolve to an unrelated
+    // tenant's company_id. Strip filter-grammar characters before use.
+    const safePhone = sanitizePostgRestFilterValue(phoneNumber);
+
     // First check if this is a registered business owner
     const { data: user } = await supabase
       .from('users')
       .select('id, company_id')
-      .or(`phone.eq.${phoneNumber},phone.eq.+91${phoneNumber}`)
+      .or(`phone.eq.${safePhone},phone.eq.+91${safePhone}`)
       .limit(1)
       .single();
 
@@ -230,7 +344,7 @@ async function getCompanyIdForPhone(phoneNumber: string): Promise<string | null>
     const { data: customer } = await supabase
       .from('customers')
       .select('company_id')
-      .or(`phone.eq.${phoneNumber},phone.eq.+91${phoneNumber}`)
+      .or(`phone.eq.${safePhone},phone.eq.+91${safePhone}`)
       .limit(1)
       .single();
 
@@ -238,9 +352,10 @@ async function getCompanyIdForPhone(phoneNumber: string): Promise<string | null>
       return (customer as any).company_id;
     }
 
-    // For demo purposes, return a default company if configured
+    // Demo fallback: never in production, otherwise any unknown phone number
+    // would be silently mapped into a real tenant's data.
     const demoCompanyId = process.env.DEMO_COMPANY_ID;
-    if (demoCompanyId) {
+    if (demoCompanyId && process.env.NODE_ENV !== 'production') {
       return demoCompanyId;
     }
 

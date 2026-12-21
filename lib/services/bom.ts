@@ -1,8 +1,8 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { Database } from '@/types/database'
+import { escapeOrValue } from '@/lib/utils/postgrest'
 
 type BOMRow = Database['public']['Tables']['bill_of_materials']['Row']
 type BOMInsert = Database['public']['Tables']['bill_of_materials']['Insert']
@@ -146,7 +146,7 @@ export class BOMService extends BaseService<BOMRow> {
       if (filters.effective_date) {
         query = query
           .lte('effective_date', filters.effective_date)
-          .or(`expiry_date.is.null,expiry_date.gte.${filters.effective_date}`)
+          .or(`expiry_date.is.null,expiry_date.gte.${escapeOrValue(filters.effective_date)}`)
       }
 
       query = query.order('effective_date', { ascending: false })

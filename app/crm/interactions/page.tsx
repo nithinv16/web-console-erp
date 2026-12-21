@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -51,9 +50,13 @@ import {
 import { CustomerInteraction, interactionService, InteractionFilters } from '@/lib/services/interaction';
 import { formatDate } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 export default function InteractionsPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [interactions, setInteractions] = useState<CustomerInteraction[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,19 +82,19 @@ export default function InteractionsPage() {
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadInteractions();
       loadFollowUps();
     }
-  }, [user?.company_id, filters]);
+  }, [sellerId, filters]);
 
   const loadInteractions = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       setError(null);
-      const data = await interactionService.getInteractions(user.company_id, filters);
+      const data = await interactionService.getInteractions(sellerId, filters);
       setInteractions(data);
 
       // Calculate stats
@@ -111,12 +114,12 @@ export default function InteractionsPage() {
   };
 
   const loadFollowUps = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       const [upcoming, overdue] = await Promise.all([
-        interactionService.getUpcomingFollowUps(user.company_id, 7),
-        interactionService.getOverdueFollowUps(user.company_id),
+        interactionService.getUpcomingFollowUps(sellerId, 7),
+        interactionService.getOverdueFollowUps(sellerId),
       ]);
       setUpcomingFollowUps(upcoming);
       setOverdueFollowUps(overdue);

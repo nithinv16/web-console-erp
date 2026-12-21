@@ -1,4 +1,3 @@
-// @ts-nocheck
 import type { Metadata, Viewport } from 'next'
 import { Outfit, IBM_Plex_Sans } from 'next/font/google'
 import EmotionCacheProvider from '@/components/providers/EmotionCacheProvider'
@@ -9,6 +8,7 @@ import { LanguageProvider } from '@/contexts/LanguageContext'
 import { ColorModeProvider } from '@/contexts/ColorModeContext'
 import PWAInstallPrompt from '@/components/common/PWAInstallPrompt'
 import OnlineStatusIndicator from '@/components/common/OnlineStatusIndicator'
+import GlobalSyncStatus from '@/components/common/GlobalSyncStatus'
 import HydrationMonitorProvider from '@/components/common/HydrationMonitorProvider'
 import './globals.css'
 
@@ -145,6 +145,7 @@ export default function RootLayout({
                   {children}
                   <PWAInstallPrompt variant="snackbar" autoShow delay={5000} />
                   <OnlineStatusIndicator showSnackbar persistent />
+                  <GlobalSyncStatus />
                 </OrderNotificationProvider>
                 <Toaster
                   position="top-right"

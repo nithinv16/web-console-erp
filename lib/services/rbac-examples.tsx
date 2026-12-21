@@ -39,7 +39,7 @@ export function Example1_SimplePermissionGate() {
         action="delete"
         fallback={
           <Typography color="text.secondary">
-            You don't have permission to delete products
+            You don&apos;t have permission to delete products
           </Typography>
         }
       >
@@ -235,7 +235,7 @@ export function Example7_ComplexConditionalRendering() {
         
         {!canCreate && !canApprove && !canDelete && (
           <Typography color="text.secondary">
-            You don't have any permissions for sales orders
+            You don&apos;t have any permissions for sales orders
           </Typography>
         )}
       </Box>

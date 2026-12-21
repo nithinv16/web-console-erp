@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { SchemeManager } from '@/lib/services/scheme-engine';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/schemes
@@ -124,7 +124,7 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json(
-      { error: error.message || 'Failed to create scheme' },
+      { error: publicErrorMessage(error, 'Failed to create scheme') },
       { status: 500 }
     );
   }

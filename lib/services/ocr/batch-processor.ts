@@ -215,10 +215,8 @@ export class BatchProcessor {
     const startTime = Date.now();
 
     try {
-      const result = await this.ocrService.extractFromImage(item.file, {
-        enhance: true,
-        provider: 'auto', // Use automatic provider selection
-      });
+      // Provider: the one set with setOCRProvider (default 'auto' = configured priority order)
+      const result = await this.ocrService.extractFromFile(item.file);
 
       const processingTime = Date.now() - startTime;
 
@@ -226,7 +224,7 @@ export class BatchProcessor {
         id: item.id,
         filename: item.filename,
         success: true,
-        data: result.data,
+        data: result,
         processingTime,
         retryCount,
       };

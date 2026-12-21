@@ -396,7 +396,7 @@ export default function CustomerAutoComplete({
       {/* No Results */}
       {showDropdown && !isLoading && suggestions.length === 0 && input.length >= 2 && (
         <div className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-lg p-4 text-center text-gray-500">
-          No customers found matching "{input}"
+          No customers found matching &quot;{input}&quot;
         </div>
       )}
     </div>

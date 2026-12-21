@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -30,7 +29,7 @@ import {
 import {
   TrendingUp,
   TrendingDown,
-  AttachMoney,
+  CurrencyRupee,
   ShoppingCart,
   People,
   Inventory,
@@ -38,6 +37,7 @@ import {
   Assessment,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { ExecutiveAnalyticsService } from '@/lib/services/executive-analytics'
 import { createClient } from '@/lib/supabase'
 import {
@@ -85,6 +85,9 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'
 
 export default function ExecutiveDashboardPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tabValue, setTabValue] = useState(0)
@@ -104,13 +107,13 @@ export default function ExecutiveDashboardPage() {
   const analyticsService = new ExecutiveAnalyticsService(supabase)
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData()
     }
-  }, [user?.company_id, period, granularity])
+  }, [sellerId, period, granularity])
 
   const loadData = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
@@ -129,18 +132,18 @@ export default function ExecutiveDashboardPage() {
         deptData,
       ] = await Promise.all([
         analyticsService.getExecutiveKPIs(
-          user.company_id,
+          sellerId,
           currentStart,
           currentEnd,
           previousStart,
           previousEnd
         ),
-        analyticsService.getRevenueTrends(user.company_id, currentStart, currentEnd, granularity),
-        analyticsService.getCashFlowTrends(user.company_id, currentStart, currentEnd, granularity === 'day' ? 'month' : 'month'),
-        analyticsService.getTopPerformers(user.company_id, currentStart, currentEnd, 'product', 10),
-        analyticsService.getTopPerformers(user.company_id, currentStart, currentEnd, 'customer', 10),
-        analyticsService.getTopPerformers(user.company_id, currentStart, currentEnd, 'category', 10),
-        analyticsService.getDepartmentPerformance(user.company_id, currentStart, currentEnd),
+        analyticsService.getRevenueTrends(sellerId, currentStart, currentEnd, granularity),
+        analyticsService.getCashFlowTrends(sellerId, currentStart, currentEnd, granularity === 'day' ? 'month' : 'month'),
+        analyticsService.getTopPerformers(sellerId, currentStart, currentEnd, 'product', 10),
+        analyticsService.getTopPerformers(sellerId, currentStart, currentEnd, 'customer', 10),
+        analyticsService.getTopPerformers(sellerId, currentStart, currentEnd, 'category', 10),
+        analyticsService.getDepartmentPerformance(sellerId, currentStart, currentEnd),
       ])
 
       setKpis(kpisData)
@@ -303,7 +306,7 @@ export default function ExecutiveDashboardPage() {
             kpis.revenue.current,
             kpis.revenue.previous,
             kpis.revenue.change_percentage,
-            <AttachMoney color="primary" sx={{ fontSize: 40 }} />
+            <CurrencyRupee color="primary" sx={{ fontSize: 40 }} />
           )}
         </Grid>
         <Grid item xs={12} sm={6} md={4}>

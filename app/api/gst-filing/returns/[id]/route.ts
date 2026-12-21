@@ -1,52 +1,42 @@
-// @ts-nocheck
 /**
  * API Route: Get Specific GST Return
  * GET /api/gst-filing/returns/[id]
- * 
- * Gets a specific GST return by ID
+ *
+ * A return the caller owns (company_id = caller) or is the assigned CA for (ca_id = caller).
  */
-
 import { NextRequest, NextResponse } from 'next/server';
 import { gstFilingService } from '@/lib/services/gst-filing';
-import { createClient } from '@supabase/supabase-js';
+import { requireUser } from '@/lib/api/route-guard';
+import { apiErrorResponse } from '@/lib/api/api-error-response';
+import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { UUID_PATTERN } from '../../_lib/request';
+
+function notFound() {
+  return NextResponse.json({ error: 'GST return not found', code: 'NOT_FOUND' }, { status: 404 });
+}
 
 export async function GET(
-  request: NextRequest,
-  { params }: { params: { id: string } }
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+  const { userId } = auth.context;
+
+  const { id } = await params;
+  if (!UUID_PATTERN.test(id)) return notFound();
+
   try {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    let gstReturn;
+    try {
+      gstReturn = await gstFilingService.getReturnById(id, { companyId: userId });
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== ErrorCode.NOT_FOUND) throw error;
+      gstReturn = await gstFilingService.getReturnById(id, { caId: userId });
     }
-
-    const gstReturn = await gstFilingService.getReturnById(params.id);
-
-    // Verify user has access to this return
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id')
-      .eq('id', user.id)
-      .single();
-
-    if (profile?.company_id !== gstReturn.company_id) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
-    }
-
-    return NextResponse.json({
-      success: true,
-      data: gstReturn,
-    });
-  } catch (error: any) {
-    console.error('Error getting return:', error);
-    return NextResponse.json(
-      { error: 'Failed to get return', details: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, data: gstReturn });
+  } catch (error) {
+    if (error instanceof ApiError && error.code === ErrorCode.NOT_FOUND) return notFound();
+    return apiErrorResponse(error, 'Failed to get return', 'gst-filing/returns/[id]');
   }
 }

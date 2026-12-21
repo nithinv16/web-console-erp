@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -40,6 +39,7 @@ import {
 } from '@mui/icons-material';
 import { payrollService, type PayrollPeriod, type PayrollRecord } from '@/lib/services/payroll';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -58,6 +58,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function PayrollPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [selectedPeriod, setSelectedPeriod] = useState<PayrollPeriod | null>(null);
@@ -77,7 +80,7 @@ export default function PayrollPage() {
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadPeriods();
     }
   }, [user]);
@@ -89,11 +92,11 @@ export default function PayrollPage() {
   }, [selectedPeriod]);
 
   const loadPeriods = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     try {
       setLoading(true);
-      const data = await payrollService.getPayrollPeriods(user.company_id);
+      const data = await payrollService.getPayrollPeriods(sellerId);
       setPeriods(data || []);
       if (data && data.length > 0 && !selectedPeriod) {
         setSelectedPeriod(data[0]);
@@ -145,11 +148,11 @@ export default function PayrollPage() {
   };
 
   const handleProcessPayroll = async () => {
-    if (!selectedPeriod || !user?.company_id) return;
+    if (!selectedPeriod || !sellerId) return;
     
     try {
       setLoading(true);
-      await payrollService.processPayrollPeriod(selectedPeriod.id, user.company_id);
+      await payrollService.processPayrollPeriod(selectedPeriod.id, sellerId);
       setSuccess('Payroll processed successfully');
       loadPayrollRecords();
       loadPeriods();

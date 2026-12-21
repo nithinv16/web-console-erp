@@ -1635,7 +1635,38 @@ export interface Database {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      // Seller sign-up, installed by
+      // supabase/migrations/20260915000000_seller_signup.sql.
+      seller_signup_phone_status: {
+        Args: { p_phone_number: string }
+        Returns: 'available' | 'seller' | 'seller_incomplete' | 'retailer' | 'other'
+      }
+      seller_signup_submit: {
+        Args: {
+          p_seller_type: 'wholesaler' | 'manufacturer'
+          p_business_name: string
+          p_owner_name: string
+          p_phone_number?: string | null
+          p_gst_number?: string | null
+          p_registration_number?: string | null
+          p_years_in_business?: number | null
+          p_description?: string | null
+          p_address?: Record<string, string | null> | null
+          p_location_address?: string | null
+          p_latitude?: number | null
+          p_longitude?: number | null
+        }
+        Returns: {
+          user_id: string
+          phone_number: string
+          role: string
+          seller_details_id: string
+          seller_type: 'wholesaler' | 'manufacturer'
+          status: string | null
+          profile_created: boolean
+          details_created: boolean
+        }
+      }
     }
     Enums: {
       [_ in never]: never

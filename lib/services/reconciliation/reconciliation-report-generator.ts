@@ -17,7 +17,7 @@
  * - Trend analysis over time
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import {
   AutoMatchResult,
@@ -42,10 +42,7 @@ import {
   MismatchSummary,
 } from './gst-mismatch-categorizer';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // =====================================================
 // TYPE DEFINITIONS

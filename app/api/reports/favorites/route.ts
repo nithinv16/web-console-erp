@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Favorites API Routes
  * 
@@ -9,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export const dynamic = 'force-dynamic'
 
@@ -51,7 +51,7 @@ export async function GET(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }
@@ -130,7 +130,7 @@ export async function POST(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }

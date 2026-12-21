@@ -9,6 +9,7 @@ from datetime import datetime
 import logging
 
 from app.core.model_manager import model_manager
+from app.core.security import UnsafeNameError, UntrustedModelError
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -95,6 +96,8 @@ async def predict(request: InferenceRequest):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(e)
         )
+    except (UnsafeNameError, UntrustedModelError):
+        raise  # mapped to 400 / 403 by the handlers in main.py
     except Exception as e:
         logger.error(f"Prediction failed: {e}")
         raise HTTPException(
@@ -142,6 +145,8 @@ async def predict_batch(request: BatchInferenceRequest):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(e)
         )
+    except (UnsafeNameError, UntrustedModelError):
+        raise  # mapped to 400 / 403 by the handlers in main.py
     except Exception as e:
         logger.error(f"Batch prediction failed: {e}")
         raise HTTPException(
@@ -162,6 +167,8 @@ async def warmup_model(model_name: str, model_type: str):
             "model_type": model_type
         }
         
+    except (UnsafeNameError, UntrustedModelError):
+        raise  # mapped to 400 / 403 by the handlers in main.py
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

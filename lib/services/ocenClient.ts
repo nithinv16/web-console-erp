@@ -1,4 +1,3 @@
-// @ts-nocheck
 import axios from 'axios'
 import https from 'https'
 import fs from 'fs'
@@ -38,6 +37,17 @@ export const getToken = async (): Promise<string> => {
   return res.data.access_token
 }
 
+/**
+ * Submit a loan application to the OCEN gateway.
+ *
+ * The payload's `callbackUrl` (set by app/api/ocen/applications/route.ts) points the
+ * lender at /api/ocen/webhooks/application-status (and application-offer). Those
+ * callbacks are authenticated ONLY by a shared secret: the lender must send header
+ * `x-ocen-webhook-secret: <OCEN_WEBHOOK_SECRET>` on every callback, otherwise the
+ * endpoints answer 401 (or 503 while OCEN_WEBHOOK_SECRET is unset). See
+ * app/api/ocen/_lib/webhook-auth.ts. Share the secret with the lender out of band;
+ * it is never included in this request. This module does not send webhooks itself.
+ */
 export const submitApplication = async (payload: any): Promise<any> => {
   if (!baseUrl) {
     throw new Error('Missing OCEN base URL')

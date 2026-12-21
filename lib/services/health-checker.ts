@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Automated Health Check Service
  * 
@@ -7,6 +6,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { safeOutboundFetch } from '@/lib/utils/outbound-url';
 
 export type HealthCheckType = 'DATABASE' | 'API' | 'DISK_SPACE' | 'MEMORY' | 'EXTERNAL_SERVICE';
 export type HealthStatus = 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY';
@@ -17,6 +17,58 @@ export interface HealthCheckResult {
   response_time_ms: number;
   details: Record<string, any>;
   error_message?: string;
+}
+
+/**
+ * Memory this process is actually allowed to use, in MB.
+ *
+ * Resolution order:
+ *  1. MEMORY_LIMIT_MB — explicit override for platforms that expose a limit but no
+ *     cgroup file (Amplify / Lambda-style environments).
+ *  2. The cgroup v2 then v1 limit, which is what a container is really capped at.
+ *  3. Total system memory, for bare-metal and local runs.
+ *
+ * Returns 0 when no limit can be determined, in which case the caller treats memory
+ * as HEALTHY rather than inventing a denominator.
+ */
+function getMemoryLimitMB(): number {
+  const MB = 1024 * 1024;
+
+  const explicit = Number(process.env.MEMORY_LIMIT_MB);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+
+  // AWS Lambda (and Amplify SSR compute) publishes its allocation here.
+  const lambdaMB = Number(process.env.AWS_LAMBDA_FUNCTION_MEMORY_SIZE);
+  if (Number.isFinite(lambdaMB) && lambdaMB > 0) return lambdaMB;
+
+  try {
+    const fs = require('fs') as typeof import('fs');
+
+    for (const cgroupPath of [
+      '/sys/fs/cgroup/memory.max',                    // cgroup v2
+      '/sys/fs/cgroup/memory/memory.limit_in_bytes',  // cgroup v1
+    ]) {
+      try {
+        const raw = fs.readFileSync(cgroupPath, 'utf8').trim();
+        if (raw && raw !== 'max') {
+          const bytes = Number(raw);
+          // cgroup v1 reports an enormous sentinel when unlimited; ignore it.
+          if (Number.isFinite(bytes) && bytes > 0 && bytes < Number.MAX_SAFE_INTEGER / 2) {
+            return bytes / MB;
+          }
+        }
+      } catch {
+        // path absent on this platform; try the next one
+      }
+    }
+    const os = require('os') as typeof import('os');
+    const total = os.totalmem();
+    if (Number.isFinite(total) && total > 0) return total / MB;
+  } catch {
+    // fs/os unavailable (edge runtime) — fall through
+  }
+
+  return 0;
 }
 
 export class HealthChecker {
@@ -71,10 +123,11 @@ export class HealthChecker {
   async runAllChecks(): Promise<HealthCheckResult[]> {
     console.log('[HealthCheck] Running all health checks...');
 
+    // NOTE: checkAPIAvailability() was removed from this set. It fetched
+    // '/api/health', i.e. the very endpoint that invokes this method, so it was a
+    // self-referential check that proved nothing and could recurse.
     const checks = [
       this.checkDatabase(),
-      this.checkAPIAvailability(),
-      this.checkDiskSpace(),
       this.checkMemory(),
       this.checkExternalServices(),
     ];
@@ -86,7 +139,7 @@ export class HealthChecker {
         return result.value;
       } else {
         return {
-          check_type: ['DATABASE', 'API', 'DISK_SPACE', 'MEMORY', 'EXTERNAL_SERVICE'][index] as HealthCheckType,
+          check_type: ['DATABASE', 'MEMORY', 'EXTERNAL_SERVICE'][index] as HealthCheckType,
           status: 'UNHEALTHY' as HealthStatus,
           response_time_ms: 0,
           details: {},
@@ -239,6 +292,51 @@ export class HealthChecker {
     
     try {
       // Check memory usage (browser only)
+      // Server-side: report real process memory instead of claiming HEALTHY.
+      if (typeof process !== 'undefined' && typeof process.memoryUsage === 'function') {
+        const usage = process.memoryUsage();
+        const MB = 1024 * 1024;
+        const rssMB = usage.rss / MB;
+        const heapUsedMB = usage.heapUsed / MB;
+        const heapTotalMB = usage.heapTotal / MB;
+
+        /*
+         * Measure resident set size against the memory this process is actually
+         * allowed to use.
+         *
+         * This previously compared heapUsed against heapTotal. V8 grows heapTotal on
+         * demand and keeps it only slightly above heapUsed, so that ratio sits near
+         * 100% on a perfectly healthy process — it reports how full the *current*
+         * heap allocation is, not how close the process is to its limit. The check
+         * therefore latched UNHEALTHY permanently (measured 97% at 299MB/307MB while
+         * RSS was only 470MB), and any load balancer or container health probe
+         * pointed at /api/health would pull every instance out of service.
+         */
+        const limitMB = getMemoryLimitMB();
+        const usagePercent = limitMB > 0 ? (rssMB / limitMB) * 100 : 0;
+
+        const status: HealthStatus =
+          limitMB <= 0 ? 'HEALTHY' :
+          usagePercent < 80 ? 'HEALTHY' :
+          usagePercent < 92 ? 'DEGRADED' : 'UNHEALTHY';
+
+        return {
+          check_type: 'MEMORY',
+          status,
+          response_time_ms: Date.now() - startTime,
+          details: {
+            runtime: 'server',
+            rssMB: rssMB.toFixed(2),
+            limitMB: limitMB > 0 ? limitMB.toFixed(2) : 'unknown',
+            usagePercent: limitMB > 0 ? usagePercent.toFixed(2) : 'n/a',
+            // Heap figures are still reported for diagnostics, but deliberately do
+            // not drive the status.
+            heapUsedMB: heapUsedMB.toFixed(2),
+            heapTotalMB: heapTotalMB.toFixed(2),
+          },
+        };
+      }
+
       if (typeof window !== 'undefined' && 'performance' in window && 'memory' in (performance as any)) {
         const memory = (performance as any).memory;
         const usedMemoryMB = memory.usedJSHeapSize / (1024 * 1024);
@@ -297,10 +395,12 @@ export class HealthChecker {
           .filter(s => s.url)
           .map(async (service) => {
             try {
-              const response = await fetch(service.url!, {
-                method: 'HEAD',
-                signal: AbortSignal.timeout(5000), // 5 second timeout
-              });
+              // SSRF-safe: validated URL, no redirects followed.
+              const response = await safeOutboundFetch(
+                service.url!,
+                { method: 'HEAD' },
+                { timeoutMs: 5000 }
+              );
               return { name: service.name, available: response.ok };
             } catch {
               return { name: service.name, available: false };
@@ -311,6 +411,21 @@ export class HealthChecker {
       const serviceStatuses = results.map(r => 
         r.status === 'fulfilled' ? r.value : { name: 'Unknown', available: false }
       );
+
+      // When nothing is configured, `every()` on an empty array returns true, which
+      // previously reported HEALTHY for checks that never ran. Report that state
+      // explicitly instead of implying a successful check.
+      if (serviceStatuses.length === 0) {
+        return {
+          check_type: 'EXTERNAL_SERVICE',
+          status: 'HEALTHY',
+          response_time_ms: Date.now() - startTime,
+          details: {
+            checked: false,
+            note: 'No external services configured; nothing was verified',
+          },
+        };
+      }
 
       const allHealthy = serviceStatuses.every(s => s.available);
       const someHealthy = serviceStatuses.some(s => s.available);
@@ -323,6 +438,7 @@ export class HealthChecker {
         status,
         response_time_ms: Date.now() - startTime,
         details: {
+          checked: true,
           services: serviceStatuses,
         },
       };

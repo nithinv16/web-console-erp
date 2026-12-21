@@ -19,6 +19,7 @@ import {
 import { Save as SaveIcon, Cancel as CancelIcon } from '@mui/icons-material';
 import { Customer, customerService } from '@/lib/services/customer';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 interface CustomerFormProps {
   customer?: Customer | null;
@@ -28,6 +29,9 @@ interface CustomerFormProps {
 
 export default function CustomerForm({ customer, onSave, onCancel }: CustomerFormProps) {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,7 +90,7 @@ export default function CustomerForm({ customer, onSave, onCancel }: CustomerFor
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!user?.company_id) {
+    if (!sellerId) {
       setError('Company ID not found');
       return;
     }
@@ -96,7 +100,7 @@ export default function CustomerForm({ customer, onSave, onCancel }: CustomerFor
       setError(null);
 
       const customerData: any = {
-        company_id: user.company_id,
+        company_id: sellerId,
         name: formData.name,
         contact_person: formData.contact_person || undefined,
         email: formData.email || undefined,

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Customer Integration Service
  * 
@@ -54,7 +55,7 @@ export class CustomerIntegrationService {
         .eq('company_id', companyId)
 
       if (search) {
-        erpQuery = erpQuery.or(`name.ilike.%${search}%,email.ilike.%${search}%,phone.ilike.%${search}%`)
+        erpQuery = erpQuery.or(`name.ilike.%${sanitizePostgRestFilterValue(search)}%,email.ilike.%${sanitizePostgRestFilterValue(search)}%,phone.ilike.%${sanitizePostgRestFilterValue(search)}%`)
       }
 
       const { data: erpCustomers, error: erpError } = await erpQuery
@@ -100,7 +101,7 @@ export class CustomerIntegrationService {
           .in('id', customerIds)
 
         if (search) {
-          profileQuery = profileQuery.or(`email.ilike.%${search}%,business_details->>shopName.ilike.%${search}%`)
+          profileQuery = profileQuery.or(`email.ilike.%${sanitizePostgRestFilterValue(search)}%,business_details->>shopName.ilike.%${sanitizePostgRestFilterValue(search)}%`)
         }
 
         const { data: profiles, error: profileError } = await profileQuery
@@ -204,11 +205,13 @@ export class CustomerIntegrationService {
                         'Customer'
 
     // Check if ERP customer already exists
+    // profile.email / customerName come from user-controlled profile data, so
+    // sanitize before interpolating into the PostgREST `.or()` filter.
     const { data: existing } = await this.supabase
       .from('customers')
       .select('id')
       .eq('company_id', companyId)
-      .or(`email.eq.${profile.email},name.eq.${customerName}`)
+      .or(`email.eq.${sanitizePostgRestFilterValue(profile.email)},name.eq.${sanitizePostgRestFilterValue(customerName)}`)
       .maybeSingle()
 
     const customerData = {

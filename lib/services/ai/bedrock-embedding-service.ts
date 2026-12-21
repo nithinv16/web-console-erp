@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AWS Bedrock Embedding Service
  * 

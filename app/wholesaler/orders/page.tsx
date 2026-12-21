@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState, useEffect } from 'react'
 import {
@@ -52,18 +51,36 @@ import { useAuth } from '../../../contexts/AuthContext'
 import { createClient } from '../../../lib/supabase'
 import { useRouter } from 'next/navigation'
 import { MainLayout } from '../../../components/layout'
+import { buyerIdOf, fetchBuyerProfiles } from '@/lib/repositories/order-buyers'
 
+/**
+ * Shape of an entry in the `orders.items` JSONB column, which is where the retailer
+ * app records line items. The relational `order_items` table exists but is never
+ * populated, so reading it showed "Items (0)" on every order.
+ *
+ * Two variants occur:
+ *  - catalogue lines: `product_id` set, `name`, `unit`, `price` (sometimes a string)
+ *  - manual lines:    `is_custom: true`, `product_id: null`, `product_name` instead of `name`
+ */
 interface OrderItem {
-  id: string
-  product_id: string
-  quantity: number
-  price: number
-  product: {
-    name: string
-    image_url?: string
-    unit: string
-  }
+  product_id?: string | null
+  name?: string
+  product_name?: string
+  unit?: string
+  quantity?: number
+  price?: number | string
+  image_url?: string
+  is_custom?: boolean
 }
+
+/** Display label for a line item, tolerating both variants. */
+const itemLabel = (item: OrderItem): string =>
+  item.name || item.product_name || 'Unnamed item'
+
+/** Unit price as a number; catalogue lines store it as a string. */
+const itemPrice = (item: OrderItem): number => Number(item.price ?? 0) || 0
+
+const itemQuantity = (item: OrderItem): number => Number(item.quantity ?? 0) || 0
 
 interface Order {
   id: string
@@ -74,7 +91,7 @@ interface Order {
   created_at: string
   updated_at: string
   delivery_address: any
-  order_items: OrderItem[]
+  items: OrderItem[] | null
   retailer: {
     business_details: {
       shopName: string
@@ -108,6 +125,11 @@ function TabPanel(props: TabPanelProps) {
       )}
     </div>
   )
+}
+
+/** " #ORD123" for buyer-facing messages; the retailer app shows order_number, not ids. */
+function orderRef(order: any): string {
+  return order?.order_number ? ` #${order.order_number}` : ''
 }
 
 export default function WholesalerOrders() {
@@ -185,14 +207,12 @@ export default function WholesalerOrders() {
       setLoading(true)
       const { data, error } = await supabase
         .from('orders')
-        .select(`
-          *,
-          retailer:profiles!retailer_id (
-            business_details
-          )
-        `)
+        // Buyer joined in memory: it is COALESCE(user_id, retailer_id), and retailer_id
+        // (the only column an embed could follow) is null on almost every order.
+        .select('*')
         .eq('seller_id', user?.id)
         .order('created_at', { ascending: false })
+        .limit(500)
 
       if (error) {
         console.error('Error fetching orders:', error)
@@ -204,7 +224,14 @@ export default function WholesalerOrders() {
         return
       }
 
-      setOrders(data || [])
+      const rows = data || []
+      const buyers = await fetchBuyerProfiles(supabase, rows)
+      setOrders(
+        rows.map((order: any) => ({
+          ...order,
+          retailer: buyers.get(buyerIdOf(order) ?? '') ?? null,
+        }))
+      )
     } catch (error) {
       console.error('Error in fetchOrders:', error)
     } finally {
@@ -225,7 +252,8 @@ export default function WholesalerOrders() {
     if (searchQuery) {
       filtered = filtered.filter(order => 
         order.retailer?.business_details?.shopName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        order.id.toLowerCase().includes(searchQuery.toLowerCase())
+        order.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        String((order as any).order_number ?? '').toLowerCase().includes(searchQuery.toLowerCase())
       )
     }
 
@@ -240,7 +268,7 @@ export default function WholesalerOrders() {
 
   const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
     setTabValue(newValue)
-    const statusMap = ['all', 'pending', 'confirmed', 'shipped', 'delivered']
+    const statusMap = ['all', 'pending', 'confirmed', 'shipped', 'delivered', 'rejected', 'cancelled']
     setFilterStatus(statusMap[newValue])
   }
 
@@ -280,12 +308,15 @@ export default function WholesalerOrders() {
       await supabase
         .from('notifications')
         .insert({
-          user_id: selectedOrder.retailer_id,
+          // The buyer is in user_id on almost every order; retailer_id is the legacy column.
+          user_id: buyerIdOf(selectedOrder),
           title: 'Order Status Updated',
-          message: `Your order #${selectedOrder.id.slice(-8)} has been ${newStatus}`,
+          message: `Your order${orderRef(selectedOrder)} has been ${newStatus}`,
           type: 'order_update',
-          data: { order_id: selectedOrder.id, status: newStatus },
-          read: false
+          category: 'order',
+          reference_type: 'order',
+          reference_id: selectedOrder.id,
+          data: { order_id: selectedOrder.id, order_number: (selectedOrder as any).order_number ?? null, status: newStatus },
         })
 
       setSnackbar({
@@ -311,9 +342,11 @@ export default function WholesalerOrders() {
           updated_at: new Date().toISOString()
         })
         .eq('id', order.id)
+        .eq('seller_id', user?.id)
 
       if (error) {
         console.error('Error accepting order:', error)
+        setSnackbar({ open: true, message: 'Could not accept the order. Please try again.', severity: 'error' })
         return
       }
 
@@ -321,12 +354,14 @@ export default function WholesalerOrders() {
       await supabase
         .from('notifications')
         .insert({
-          user_id: order.retailer_id,
-          title: 'Order Confirmed',
-          message: `Your order #${order.id.slice(-8)} has been confirmed and will be processed soon`,
-          type: 'order_confirmed',
-          data: { order_id: order.id },
-          read: false
+          user_id: buyerIdOf(order),
+          title: 'Order confirmed',
+          message: `Your order${orderRef(order)} was confirmed by the seller.`,
+          type: 'order_update',
+          category: 'order',
+          reference_type: 'order',
+          reference_id: order.id,
+          data: { order_id: order.id, order_number: (order as any).order_number ?? null, status: 'confirmed' },
         })
 
       setSnackbar({
@@ -345,14 +380,19 @@ export default function WholesalerOrders() {
     try {
       const { error } = await supabase
         .from('orders')
-        .update({ 
-          status: 'cancelled',
+        // 'rejected' + cancellation_reason, as the retailer app's seller screens do.
+        // 'cancelled' is what a buyer does; the buyer app tells the two apart.
+        .update({
+          status: 'rejected',
+          cancellation_reason: 'Rejected by seller',
           updated_at: new Date().toISOString()
         })
         .eq('id', order.id)
+        .eq('seller_id', user?.id)
 
       if (error) {
         console.error('Error rejecting order:', error)
+        setSnackbar({ open: true, message: 'Could not reject the order. Please try again.', severity: 'error' })
         return
       }
 
@@ -360,12 +400,14 @@ export default function WholesalerOrders() {
       await supabase
         .from('notifications')
         .insert({
-          user_id: order.retailer_id,
-          title: 'Order Cancelled',
-          message: `Your order #${order.id.slice(-8)} has been cancelled`,
-          type: 'order_cancelled',
-          data: { order_id: order.id },
-          read: false
+          user_id: buyerIdOf(order),
+          title: 'Order rejected',
+          message: `The seller could not take your order${orderRef(order)}.`,
+          type: 'order_update',
+          category: 'order',
+          reference_type: 'order',
+          reference_id: order.id,
+          data: { order_id: order.id, order_number: (order as any).order_number ?? null, status: 'rejected' },
         })
 
       setSnackbar({
@@ -392,7 +434,7 @@ export default function WholesalerOrders() {
   }
 
   const getOrderTotal = (orderItems: OrderItem[]) => {
-    return orderItems.reduce((total, item) => total + (item.price * item.quantity), 0)
+    return orderItems.reduce((total, item) => total + itemPrice(item) * itemQuantity(item), 0)
   }
 
   if (loading) {
@@ -471,6 +513,8 @@ export default function WholesalerOrders() {
           <Tab label="Confirmed" />
           <Tab label="Shipped" />
           <Tab label="Delivered" />
+          <Tab label="Rejected" />
+          <Tab label="Cancelled" />
         </Tabs>
       </Paper>
 
@@ -497,7 +541,7 @@ export default function WholesalerOrders() {
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2 }}>
                     <Box sx={{ flexGrow: 1 }}>
                       <Typography variant="h6" gutterBottom>
-                        Order #{order.id.slice(-8)}
+                        Order #{(order as any).order_number || order.id.slice(-8)}
                       </Typography>
                       <Typography variant="body2" color="text.secondary" gutterBottom>
                         {order.retailer?.business_details?.shopName || 'Unknown Retailer'}
@@ -524,23 +568,25 @@ export default function WholesalerOrders() {
                   {/* Order Items */}
                   <Box sx={{ mb: 2 }}>
                     <Typography variant="subtitle2" gutterBottom>
-                      Items ({order.order_items?.length || 0}):
+                      Items ({order.items?.length || 0}):
                     </Typography>
-                    {order.order_items?.slice(0, 3).map((item, index) => (
+                    {order.items?.slice(0, 3).map((item, index) => (
                       <Typography key={index} variant="body2" color="text.secondary">
-                        {item.quantity}x {item.product?.name} @ ₹{item.price}/{item.product?.unit}
+                        {itemQuantity(item)}x {itemLabel(item)} @ ₹
+                        {itemPrice(item).toLocaleString('en-IN')}
+                        {item.unit ? `/${item.unit}` : ''}
                       </Typography>
                     ))}
-                    {(order.order_items?.length || 0) > 3 && (
+                    {(order.items?.length || 0) > 3 && (
                       <Typography variant="body2" color="text.secondary">
-                        +{(order.order_items?.length || 0) - 3} more items
+                        +{(order.items?.length || 0) - 3} more items
                       </Typography>
                     )}
                   </Box>
 
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Typography variant="h6" color="primary">
-                      Total: ₹{order.total_amount?.toLocaleString() || getOrderTotal(order.order_items || []).toLocaleString()}
+                      Total: ₹{(order.total_amount ?? getOrderTotal(order.items || [])).toLocaleString('en-IN')}
                     </Typography>
                     
                     <Box sx={{ display: 'flex', gap: 1 }}>
@@ -602,7 +648,8 @@ export default function WholesalerOrders() {
         </MenuItem>
         <MenuItem onClick={() => {
           setStatusUpdateDialog(true)
-          handleMenuClose()
+          // Close the menu but keep the selection the dialog works on.
+          setMenuAnchor(null)
         }}>
           <ListItemIcon>
             <Assignment fontSize="small" />

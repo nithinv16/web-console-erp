@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 /**
@@ -46,6 +45,7 @@ import {
 } from '@mui/icons-material'
 import { BarChart, Bar, LineChart, Line, PieChart as RechartsPie, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { createClient } from '@/lib/supabase'
 import { FinancialAnalyticsService } from '@/lib/services/financial-analytics'
 import type {
@@ -60,6 +60,9 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'
 
 export default function FinancialAnalyticsDashboard() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState(0)
@@ -80,13 +83,13 @@ export default function FinancialAnalyticsDashboard() {
   const [endDate, setEndDate] = useState(() => new Date().toISOString().split('T')[0])
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadAnalytics()
     }
   }, [user, startDate, endDate])
 
   const loadAnalytics = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     setLoading(true)
     setError(null)
@@ -97,11 +100,11 @@ export default function FinancialAnalyticsDashboard() {
 
       // Load all analytics data
       const [products, customers, expenses, budgets, ratios] = await Promise.all([
-        service.getProductProfitability(user.company_id, startDate, endDate, 10),
-        service.getCustomerProfitability(user.company_id, startDate, endDate, 10),
-        service.getExpenseAnalysis(user.company_id, startDate, endDate),
-        service.getBudgetComparison(user.company_id, new Date().getFullYear()),
-        service.getFinancialRatios(user.company_id, endDate),
+        service.getProductProfitability(sellerId, startDate, endDate, 10),
+        service.getCustomerProfitability(sellerId, startDate, endDate, 10),
+        service.getExpenseAnalysis(sellerId, startDate, endDate),
+        service.getBudgetComparison(sellerId, new Date().getFullYear()),
+        service.getFinancialRatios(sellerId, endDate),
       ])
 
       setProductProfitability(products)

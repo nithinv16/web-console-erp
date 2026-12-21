@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Accounts Receivable Service
  * 
@@ -8,13 +7,11 @@
  * Requirements: 8.1, 20.3
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface CustomerInvoice {
   id: string;
@@ -70,6 +67,10 @@ export interface Payment {
   created_by: string;
   created_at: string;
   allocations?: PaymentAllocation[];
+  /** false when the accounting (journal) entry for this payment was not posted */
+  journal_entry_created?: boolean;
+  /** Non-fatal problems the caller must surface (e.g. journal not posted) */
+  warnings?: string[];
 }
 
 export interface PaymentAllocation {
@@ -419,15 +420,22 @@ export class AccountsReceivableService {
         await this.updateInvoicePayment(alloc.invoice_id, alloc.amount);
       }
 
-      // Create journal entry for payment
-      await this.createPaymentJournalEntry(payment, request.customer_id);
+      // Create journal entry for payment. The payment stands even if this
+      // fails, but the failure is returned to the caller (and logged with
+      // the payment id) so the books can be reconciled.
+      const journal = await this.createPaymentJournalEntry(payment, request.customer_id);
 
       // Update sales order payment status if applicable
       for (const alloc of request.invoice_allocations) {
         await this.updateSalesOrderPaymentStatus(alloc.invoice_id);
       }
 
-      return { ...payment, allocations: allocations || [] } as Payment;
+      return {
+        ...payment,
+        allocations: allocations || [],
+        journal_entry_created: journal.created,
+        ...(journal.warning ? { warnings: [journal.warning] } : {}),
+      } as Payment;
     } catch (error) {
       console.error('Error recording payment:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to record payment', { error });
@@ -639,84 +647,40 @@ export class AccountsReceivableService {
   /**
    * Create journal entry for payment
    */
-  private async createPaymentJournalEntry(payment: any, customerId: string): Promise<void> {
-    try {
-      // TODO: Get actual account IDs from chart of accounts
-      // For now, this is a placeholder
-      const journalEntry = {
-        company_id: payment.company_id,
-        entry_date: payment.payment_date,
-        reference_type: 'payment',
-        reference_id: payment.id,
-        description: `Payment from customer - ${payment.payment_number}`,
-        lines: [
-          {
-            account_id: 'bank-account-id', // Placeholder
-            description: 'Bank Account',
-            debit_amount: payment.amount,
-            credit_amount: 0,
-            line_number: 1,
-          },
-          {
-            account_id: 'accounts-receivable-account-id', // Placeholder
-            description: 'Accounts Receivable',
-            debit_amount: 0,
-            credit_amount: payment.amount,
-            line_number: 2,
-          },
-        ],
-        created_by: payment.created_by,
-      };
-
-      // await journalService.createJournalEntry(journalEntry);
-      // await journalService.postJournalEntry(journalEntry.id, payment.created_by);
-    } catch (error) {
-      console.error('Error creating payment journal entry:', error);
-      // Don't throw - payment should succeed even if journal entry fails
-    }
+  private async createPaymentJournalEntry(
+    payment: any,
+    customerId: string
+  ): Promise<{ created: boolean; warning?: string }> {
+    // Posting needs the company's bank and receivables ledger accounts; that
+    // mapping does not exist yet, so no journal entry is created. This used
+    // to be silently swallowed - report it instead.
+    void customerId;
+    const warning =
+      `Journal entry not posted for payment ${payment?.payment_number ?? payment?.id}: ` +
+      'ledger account mapping (bank / accounts receivable) is not configured. Post it manually.';
+    console.error('[accounts-receivable] Journal entry not posted for payment', {
+      paymentId: payment?.id,
+      paymentNumber: payment?.payment_number,
+      companyId: payment?.company_id,
+    });
+    return { created: false, warning };
   }
-
   /**
    * Generate invoice number
    */
   private async generateInvoiceNumber(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from('customer_invoices')
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId);
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      const year = new Date().getFullYear();
-      return `INV${year}${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating invoice number:', error);
-      return `INV${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'invoice_fy', 'INV');
   }
 
   /**
    * Generate payment number
    */
   private async generatePaymentNumber(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from('payments')
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId)
-        .eq('payment_type', 'receipt');
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      const year = new Date().getFullYear();
-      return `REC${year}${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating payment number:', error);
-      return `REC${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'receipt', 'REC');
   }
 }
 

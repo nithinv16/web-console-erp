@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * State-wise Tax Liability Reports Service
  * 
@@ -14,13 +13,10 @@
  * - Drill-down to transaction level
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // ============================================================================
 // Type Definitions

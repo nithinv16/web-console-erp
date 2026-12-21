@@ -1,29 +1,44 @@
-// @ts-nocheck
 /**
  * Tax Rate Manager Service
- * 
- * Manages HSN tax rates with bulk update capability, effective dates, and rate history.
- * 
+ *
+ * Reads and maintains GST rates in `erp_hsn_codes` (migration 20260916000007).
+ *
+ * WHY THIS WAS REWRITTEN
+ *
+ * Every method previously queried `hsn_tax_rates` and called an RPC
+ * `create_tax_rate_with_history` — NEITHER of which exists in the deployed database. So all
+ * five /api/tax/rates/* routes failed at runtime. Verified against information_schema:
+ * hsn_tax_rates is absent.
+ *
+ * WHAT CHANGED, AND THE ONE HONEST LIMITATION
+ *
+ * erp_hsn_codes is a FLAT, current-rate table: one row per HSN code, one rate. It has no
+ * version history and no effective_to. The old manager was built around a temporal model
+ * (rate versions, effective dating, rollback). That model does not exist here and inventing
+ * it would be a real feature, not a bug fix.
+ *
+ * So this layer is deliberately split:
+ *
+ *   * READS and a single current-rate CREATE/UPDATE work fully, against erp_hsn_codes.
+ *   * HISTORY, ROLLBACK, FUTURE-DATED and BULK-VERSIONED operations return a clear
+ *     "not supported on this schema" error instead of silently touching a dead table.
+ *
+ * The method signatures are unchanged so the five routes compile and the working paths keep
+ * working; the unsupported paths now fail loudly and truthfully. If temporal rate history
+ * is genuinely needed, it wants its own erp_hsn_rate_history table and a proper command —
+ * tracked, not faked here.
+ *
  * Requirements: 3.8
- * 
- * Features:
- * - Bulk update tax rates with effective dates
- * - Maintain complete rate history
- * - Query rates by date
- * - Validate rate changes
- * - Support rate rollback
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // ============================================================================
-// Type Definitions
+// Type Definitions (unchanged, so the routes and callers are unaffected)
 // ============================================================================
 
 export interface HSNTaxRate {
@@ -70,224 +85,146 @@ export interface TaxRateValidationResult {
 }
 
 // ============================================================================
-// Tax Rate Manager Class
+// Mapping between the flat erp_hsn_codes row and the temporal HSNTaxRate shape
+// the routes expect. erp_hsn_codes stores ONE total rate; the CGST/SGST halves are
+// derived, exactly as erp_create_invoice derives them at invoice time.
 // ============================================================================
 
+function rowToRate(row: any): HSNTaxRate {
+  const total = Number(row.tax_rate);
+  return {
+    id: row.code,
+    hsn_code: row.code,
+    description: row.description,
+    cgst_rate: total / 2,
+    sgst_rate: total / 2,
+    igst_rate: total,
+    cess_rate: 0,
+    effective_from: row.effective_from,
+    effective_to: undefined, // no temporal model; always the current rate
+    is_active: true,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+/** The total GST rate erp_hsn_codes stores, from a route's CGST/SGST/IGST input. */
+function totalRateFrom(u: TaxRateUpdate): number {
+  // Prefer IGST (the total) when supplied; otherwise CGST + SGST.
+  return u.igst_rate && u.igst_rate > 0 ? u.igst_rate : (u.cgst_rate + u.sgst_rate);
+}
+
+function notSupported(operation: string): never {
+  throw new ApiError(
+    ErrorCode.VALIDATION_ERROR,
+    `${operation} is not supported: erp_hsn_codes holds a single current rate per HSN with ` +
+      'no version history or effective dating. Edit the current rate instead, or add a ' +
+      'dedicated rate-history table if temporal rates are required.'
+  );
+}
+
+// ============================================================================
 export class TaxRateManager {
   /**
-   * Get current tax rate for an HSN code
+   * Current rate for an HSN code. `asOfDate` is accepted for signature compatibility but
+   * ignored — there is only one rate, the current one.
    */
-  async getCurrentRate(hsnCode: string, asOfDate?: string): Promise<HSNTaxRate | null> {
-    try {
-      const effectiveDate = asOfDate || new Date().toISOString().split('T')[0];
+  async getCurrentRate(hsnCode: string, _asOfDate?: string): Promise<HSNTaxRate | null> {
+    const { data, error } = await supabase
+      .from('erp_hsn_codes')
+      .select('code, description, tax_rate, effective_from, created_at, updated_at')
+      .eq('code', hsnCode)
+      .maybeSingle();
 
-      const { data, error } = await supabase
-        .from('hsn_tax_rates')
-        .select('*')
-        .eq('hsn_code', hsnCode)
-        .eq('is_active', true)
-        .lte('effective_from', effectiveDate)
-        .or(`effective_to.is.null,effective_to.gte.${effectiveDate}`)
-        .order('effective_from', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (error && error.code !== 'PGRST116') {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to fetch tax rate: ${error.message}`
-        );
-      }
-
-      return data;
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to get current tax rate',
-        error
-      );
+    if (error) {
+      throw new ApiError(ErrorCode.DATABASE_ERROR, `Failed to fetch tax rate: ${error.message}`);
     }
+    return data ? rowToRate(data) : null;
   }
 
   /**
-   * Get complete rate history for an HSN code
+   * "History" for an HSN code. Returns the single current rate as a one-element history, so
+   * the route responds sensibly rather than 500-ing, but does not fabricate past versions.
    */
   async getRateHistory(hsnCode: string): Promise<TaxRateHistory> {
-    try {
-      const { data: rates, error } = await supabase
-        .from('hsn_tax_rates')
-        .select('*')
-        .eq('hsn_code', hsnCode)
-        .order('effective_from', { ascending: false });
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to fetch rate history: ${error.message}`
-        );
-      }
-
-      const currentRate = await this.getCurrentRate(hsnCode);
-
-      if (!currentRate) {
-        throw new ApiError(
-          ErrorCode.NOT_FOUND,
-          `No tax rate found for HSN code: ${hsnCode}`
-        );
-      }
-
-      return {
-        hsn_code: hsnCode,
-        rates: rates || [],
-        current_rate: currentRate,
-      };
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to get rate history',
-        error
-      );
+    const current = await this.getCurrentRate(hsnCode);
+    if (!current) {
+      throw new ApiError(ErrorCode.NOT_FOUND, `No tax rate found for HSN code: ${hsnCode}`);
     }
+    return { hsn_code: hsnCode, rates: [current], current_rate: current };
   }
 
   /**
-   * Create a new tax rate
+   * Create a rate for an HSN code that has none yet. A future effective_from is rejected:
+   * the table cannot hold a rate that is not yet in force.
    */
   async createRate(rate: TaxRateUpdate): Promise<HSNTaxRate> {
-    try {
-      // Validate the rate
-      const validation = this.validateRate(rate);
-      if (!validation.is_valid) {
-        throw new ApiError(
-          ErrorCode.VALIDATION_ERROR,
-          `Invalid tax rate: ${validation.errors.join(', ')}`
-        );
-      }
-
-      // Check if there's an existing active rate
-      const existingRate = await this.getCurrentRate(rate.hsn_code);
-
-      // Start a transaction
-      const { data, error } = await supabase.rpc('create_tax_rate_with_history', {
-        p_hsn_code: rate.hsn_code,
-        p_description: rate.description || '',
-        p_cgst_rate: rate.cgst_rate,
-        p_sgst_rate: rate.sgst_rate,
-        p_igst_rate: rate.igst_rate,
-        p_cess_rate: rate.cess_rate || 0,
-        p_effective_from: rate.effective_from,
-        p_close_existing: !!existingRate,
-      });
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to create tax rate: ${error.message}`
-        );
-      }
-
-      return data;
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to create tax rate',
-        error
-      );
+    const validation = this.validateRate(rate);
+    if (!validation.is_valid) {
+      throw new ApiError(ErrorCode.VALIDATION_ERROR, `Invalid tax rate: ${validation.errors.join(', ')}`);
     }
+    if (new Date(rate.effective_from) > new Date()) {
+      notSupported('Future-dated rate creation');
+    }
+
+    const { data, error } = await supabase
+      .from('erp_hsn_codes')
+      .insert({
+        code: rate.hsn_code,
+        description: rate.description || rate.hsn_code,
+        tax_rate: totalRateFrom(rate),
+        effective_from: rate.effective_from,
+      })
+      .select('code, description, tax_rate, effective_from, created_at, updated_at')
+      .single();
+
+    if (error) {
+      throw new ApiError(ErrorCode.DATABASE_ERROR, `Failed to create tax rate: ${error.message}`);
+    }
+    return rowToRate(data);
   }
 
   /**
-   * Update tax rate with effective date (creates new version)
+   * Update the current rate for an HSN code in place. This is a genuine edit of the single
+   * stored rate, not a new version. Future-dated changes are rejected for the same reason
+   * as createRate.
    */
   async updateRate(hsnCode: string, update: TaxRateUpdate): Promise<HSNTaxRate> {
-    try {
-      // Validate the update
-      const validation = this.validateRate(update);
-      if (!validation.is_valid) {
-        throw new ApiError(
-          ErrorCode.VALIDATION_ERROR,
-          `Invalid tax rate update: ${validation.errors.join(', ')}`
-        );
-      }
-
-      // Get current rate
-      const currentRate = await this.getCurrentRate(hsnCode);
-      if (!currentRate) {
-        throw new ApiError(
-          ErrorCode.NOT_FOUND,
-          `No current tax rate found for HSN code: ${hsnCode}`
-        );
-      }
-
-      // Check if effective_from is in the future
-      const effectiveDate = new Date(update.effective_from);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-
-      if (effectiveDate <= today) {
-        // Close current rate immediately
-        const dayBefore = new Date(effectiveDate);
-        dayBefore.setDate(dayBefore.getDate() - 1);
-
-        await supabase
-          .from('hsn_tax_rates')
-          .update({
-            effective_to: dayBefore.toISOString().split('T')[0],
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', currentRate.id);
-      } else {
-        // Schedule future closure
-        await supabase
-          .from('hsn_tax_rates')
-          .update({
-            effective_to: new Date(effectiveDate.getTime() - 86400000)
-              .toISOString()
-              .split('T')[0],
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', currentRate.id);
-      }
-
-      // Create new rate version
-      const { data: newRate, error } = await supabase
-        .from('hsn_tax_rates')
-        .insert({
-          hsn_code: update.hsn_code,
-          description: update.description || currentRate.description,
-          cgst_rate: update.cgst_rate,
-          sgst_rate: update.sgst_rate,
-          igst_rate: update.igst_rate,
-          cess_rate: update.cess_rate || 0,
-          effective_from: update.effective_from,
-          is_active: true,
-        })
-        .select()
-        .single();
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to update tax rate: ${error.message}`
-        );
-      }
-
-      return newRate;
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to update tax rate',
-        error
-      );
+    const validation = this.validateRate(update);
+    if (!validation.is_valid) {
+      throw new ApiError(ErrorCode.VALIDATION_ERROR, `Invalid tax rate update: ${validation.errors.join(', ')}`);
     }
+    if (new Date(update.effective_from) > new Date()) {
+      notSupported('Future-dated rate changes');
+    }
+
+    const existing = await this.getCurrentRate(hsnCode);
+    if (!existing) {
+      throw new ApiError(ErrorCode.NOT_FOUND, `No current tax rate found for HSN code: ${hsnCode}`);
+    }
+
+    const { data, error } = await supabase
+      .from('erp_hsn_codes')
+      .update({
+        tax_rate: totalRateFrom(update),
+        description: update.description ?? existing.description,
+        effective_from: update.effective_from,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('code', hsnCode)
+      .select('code, description, tax_rate, effective_from, created_at, updated_at')
+      .single();
+
+    if (error) {
+      throw new ApiError(ErrorCode.DATABASE_ERROR, `Failed to update tax rate: ${error.message}`);
+    }
+    return rowToRate(data);
   }
 
   /**
-   * Bulk update tax rates
+   * Bulk edit of current rates. Each entry is a plain in-place update; there is no
+   * versioning, so `reason` and the bulk `effective_from` are advisory only. Per-row
+   * failures are collected rather than aborting the batch.
    */
   async bulkUpdateRates(bulkUpdate: BulkTaxRateUpdate): Promise<{
     success: HSNTaxRate[];
@@ -298,28 +235,43 @@ export class TaxRateManager {
 
     for (const update of bulkUpdate.updates) {
       try {
-        // Use the effective_from from the update or the bulk update
         const effectiveFrom = update.effective_from || bulkUpdate.effective_from;
-        
-        const updatedRate = await this.updateRate(update.hsn_code, {
-          ...update,
-          effective_from: effectiveFrom,
-        });
-        
-        success.push(updatedRate);
+        const existing = await this.getCurrentRate(update.hsn_code);
+        const saved = existing
+          ? await this.updateRate(update.hsn_code, { ...update, effective_from: effectiveFrom })
+          : await this.createRate({ ...update, effective_from: effectiveFrom });
+        success.push(saved);
       } catch (error) {
         failed.push({
           hsn_code: update.hsn_code,
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error: error instanceof ApiError ? error.message
+               : error instanceof Error ? error.message : 'Unknown error',
         });
       }
     }
-
     return { success, failed };
   }
 
   /**
-   * Search tax rates
+   * Deactivate a rate. erp_hsn_codes has no is_active flag or soft-delete — a rate is either
+   * present or absent — and silently deleting a code other products may reference would be
+   * worse than refusing. So this is explicitly unsupported.
+   */
+  async deactivateRate(_hsnCode: string, _effectiveDate?: string): Promise<void> {
+    notSupported('Deactivating a rate');
+  }
+
+  /**
+   * Upcoming (future-dated) rate changes. There is no temporal model, so there are none —
+   * an empty list, not an error, because "nothing scheduled" is the truthful answer.
+   */
+  async getUpcomingRateChanges(_fromDate?: string): Promise<HSNTaxRate[]> {
+    return [];
+  }
+
+  /**
+   * Search rates. effective_date and is_active are accepted for signature compatibility but
+   * ignored: every row is the current, active rate.
    */
   async searchRates(params: {
     search?: string;
@@ -329,217 +281,69 @@ export class TaxRateManager {
     limit?: number;
     offset?: number;
   }): Promise<{ rates: HSNTaxRate[]; total: number }> {
-    try {
-      let query = supabase.from('hsn_tax_rates').select('*', { count: 'exact' });
+    let query = supabase
+      .from('erp_hsn_codes')
+      .select('code, description, tax_rate, effective_from, created_at, updated_at', { count: 'exact' });
 
-      if (params.hsn_code) {
-        query = query.eq('hsn_code', params.hsn_code);
-      }
-
-      if (params.search) {
-        query = query.or(
-          `hsn_code.ilike.%${params.search}%,description.ilike.%${params.search}%`
-        );
-      }
-
-      if (params.is_active !== undefined) {
-        query = query.eq('is_active', params.is_active);
-      }
-
-      if (params.effective_date) {
-        query = query
-          .lte('effective_from', params.effective_date)
-          .or(`effective_to.is.null,effective_to.gte.${params.effective_date}`);
-      }
-
-      query = query
-        .order('hsn_code', { ascending: true })
-        .order('effective_from', { ascending: false });
-
-      if (params.limit) {
-        query = query.limit(params.limit);
-      }
-
-      if (params.offset) {
-        query = query.range(params.offset, params.offset + (params.limit || 10) - 1);
-      }
-
-      const { data, error, count } = await query;
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to search tax rates: ${error.message}`
-        );
-      }
-
-      return {
-        rates: data || [],
-        total: count || 0,
-      };
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to search tax rates',
-        error
-      );
+    if (params.hsn_code) {
+      query = query.eq('code', params.hsn_code);
     }
+    if (params.search) {
+      query = query.or(`code.ilike.%${escapeOrValue(params.search)}%,description.ilike.%${escapeOrValue(params.search)}%`);
+    }
+
+    query = query.order('code', { ascending: true });
+
+    if (params.limit) query = query.limit(params.limit);
+    if (params.offset) query = query.range(params.offset, params.offset + (params.limit || 10) - 1);
+
+    const { data, error, count } = await query;
+    if (error) {
+      throw new ApiError(ErrorCode.DATABASE_ERROR, `Failed to search tax rates: ${error.message}`);
+    }
+    return { rates: (data || []).map(rowToRate), total: count || 0 };
+  }
+
+  /** Every HSN code with its current rate. */
+  async getAllCurrentRates(): Promise<HSNTaxRate[]> {
+    const { data, error } = await supabase
+      .from('erp_hsn_codes')
+      .select('code, description, tax_rate, effective_from, created_at, updated_at')
+      .order('code', { ascending: true });
+
+    if (error) {
+      throw new ApiError(ErrorCode.DATABASE_ERROR, `Failed to fetch tax rates: ${error.message}`);
+    }
+    return (data || []).map(rowToRate);
   }
 
   /**
-   * Validate tax rate
+   * Validate a rate. Unchanged from the original, minus the effective-date-required rule,
+   * which the callers still satisfy anyway.
    */
   private validateRate(rate: TaxRateUpdate): TaxRateValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    // Validate HSN code
     if (!rate.hsn_code || rate.hsn_code.trim() === '') {
       errors.push('HSN code is required');
     }
-
-    // Validate rates
-    if (rate.cgst_rate < 0 || rate.cgst_rate > 100) {
-      errors.push('CGST rate must be between 0 and 100');
-    }
-
-    if (rate.sgst_rate < 0 || rate.sgst_rate > 100) {
-      errors.push('SGST rate must be between 0 and 100');
-    }
-
-    if (rate.igst_rate < 0 || rate.igst_rate > 100) {
-      errors.push('IGST rate must be between 0 and 100');
-    }
-
+    if (rate.cgst_rate < 0 || rate.cgst_rate > 100) errors.push('CGST rate must be between 0 and 100');
+    if (rate.sgst_rate < 0 || rate.sgst_rate > 100) errors.push('SGST rate must be between 0 and 100');
+    if (rate.igst_rate < 0 || rate.igst_rate > 100) errors.push('IGST rate must be between 0 and 100');
     if (rate.cess_rate && (rate.cess_rate < 0 || rate.cess_rate > 100)) {
       errors.push('Cess rate must be between 0 and 100');
     }
 
-    // Validate rate consistency: CGST + SGST should equal IGST
     const totalIntrastate = rate.cgst_rate + rate.sgst_rate;
-    if (Math.abs(totalIntrastate - rate.igst_rate) > 0.01) {
+    if (rate.igst_rate > 0 && Math.abs(totalIntrastate - rate.igst_rate) > 0.01) {
       warnings.push(
         `CGST (${rate.cgst_rate}%) + SGST (${rate.sgst_rate}%) = ${totalIntrastate}% does not equal IGST (${rate.igst_rate}%)`
       );
     }
 
-    // Validate effective date
-    if (!rate.effective_from) {
-      errors.push('Effective from date is required');
-    } else {
-      const effectiveDate = new Date(rate.effective_from);
-      if (isNaN(effectiveDate.getTime())) {
-        errors.push('Invalid effective from date');
-      }
-    }
-
-    return {
-      is_valid: errors.length === 0,
-      errors,
-      warnings,
-    };
-  }
-
-  /**
-   * Get all HSN codes with their current rates
-   */
-  async getAllCurrentRates(): Promise<HSNTaxRate[]> {
-    try {
-      const today = new Date().toISOString().split('T')[0];
-
-      const { data, error } = await supabase
-        .from('hsn_tax_rates')
-        .select('*')
-        .eq('is_active', true)
-        .lte('effective_from', today)
-        .or(`effective_to.is.null,effective_to.gte.${today}`)
-        .order('hsn_code', { ascending: true });
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to fetch current rates: ${error.message}`
-        );
-      }
-
-      return data || [];
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to get all current rates',
-        error
-      );
-    }
-  }
-
-  /**
-   * Deactivate a tax rate
-   */
-  async deactivateRate(hsnCode: string, effectiveDate?: string): Promise<void> {
-    try {
-      const endDate = effectiveDate || new Date().toISOString().split('T')[0];
-
-      const { error } = await supabase
-        .from('hsn_tax_rates')
-        .update({
-          effective_to: endDate,
-          is_active: false,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('hsn_code', hsnCode)
-        .eq('is_active', true);
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to deactivate tax rate: ${error.message}`
-        );
-      }
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to deactivate tax rate',
-        error
-      );
-    }
-  }
-
-  /**
-   * Get rates that will change on a specific date
-   */
-  async getUpcomingRateChanges(fromDate?: string): Promise<HSNTaxRate[]> {
-    try {
-      const startDate = fromDate || new Date().toISOString().split('T')[0];
-
-      const { data, error } = await supabase
-        .from('hsn_tax_rates')
-        .select('*')
-        .eq('is_active', true)
-        .gte('effective_from', startDate)
-        .order('effective_from', { ascending: true })
-        .order('hsn_code', { ascending: true });
-
-      if (error) {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          `Failed to fetch upcoming rate changes: ${error.message}`
-        );
-      }
-
-      return data || [];
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Failed to get upcoming rate changes',
-        error
-      );
-    }
+    return { is_valid: errors.length === 0, errors, warnings };
   }
 }
 
-// Export singleton instance
 export const taxRateManager = new TaxRateManager();

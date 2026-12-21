@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState } from 'react';
@@ -171,10 +170,10 @@ export default function InteractiveDashboardPage() {
       return (
         <div className="space-y-6">
           <Card>
-            <CardHeader>
-              <CardTitle>{data.categoryName} - Product Performance</CardTitle>
-            </CardHeader>
             <CardContent>
+              <Typography variant="h6" gutterBottom>
+                {data.categoryName} - Product Performance
+              </Typography>
               <InteractiveChart
                 data={data.products}
                 type="bar"
@@ -188,10 +187,10 @@ export default function InteractiveDashboardPage() {
           </Card>
 
           <Card>
-            <CardHeader>
-              <CardTitle>Sales Trend</CardTitle>
-            </CardHeader>
             <CardContent>
+              <Typography variant="h6" gutterBottom>
+                Sales Trend
+              </Typography>
               <MultiSeriesChart
                 data={data.salesTrend}
                 type="line"

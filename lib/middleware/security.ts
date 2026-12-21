@@ -7,7 +7,9 @@
  * - Input sanitization
  * - SQL injection prevention
  * - XSS protection
- * - CSRF token management
+ *
+ * CSRF is enforced by the same-origin check for state-changing API requests in
+ * middleware.ts, not by a token cookie.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -20,26 +22,70 @@ export interface SecurityOptions {
   enableCSP?: boolean
   enableHSTS?: boolean
   enableXFrameOptions?: boolean
+  /**
+   * @deprecated No-op. The middleware used to issue an unsigned `csrf-token` cookie
+   * that nothing validated (and that collided with the signed cookie issued by
+   * /api/csrf-token). CSRF is enforced by the same-origin check in middleware.ts.
+   */
   enableCSRF?: boolean
   cspDirectives?: Record<string, string[]>
   // Note: enableXSSProtection removed - X-XSS-Protection header is deprecated
 }
 
 /**
+ * Origin of the configured Supabase project, so connect-src keeps working when the
+ * project is served from a custom domain rather than *.supabase.co.
+ */
+function supabaseOrigins(): string[] {
+  const raw = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (!raw) return []
+  try {
+    const url = new URL(raw)
+    const wsProtocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
+    return [url.origin, `${wsProtocol}//${url.host}`]
+  } catch {
+    return []
+  }
+}
+
+const IS_DEV = process.env.NODE_ENV === 'development'
+
+/**
  * Default Content Security Policy directives
+ *
+ * script-src: 'unsafe-eval' is only needed by the development toolchain (React
+ * Refresh / eval source maps), so it is not emitted in production. No script is
+ * loaded from a CDN (https://cdn.jsdelivr.net was allowlisted but nothing uses it).
+ * 'unsafe-inline' stays because Next.js inline bootstrap scripts need it without a
+ * nonce pipeline.
  */
 const DEFAULT_CSP_DIRECTIVES: Record<string, string[]> = {
   'default-src': ["'self'"],
-  'script-src': ["'self'", "'unsafe-inline'", "'unsafe-eval'", 'https://cdn.jsdelivr.net'],
+  'script-src': IS_DEV ? ["'self'", "'unsafe-inline'", "'unsafe-eval'"] : ["'self'", "'unsafe-inline'"],
   'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
   'font-src': ["'self'", 'https://fonts.gstatic.com', 'data:'],
   'img-src': ["'self'", 'data:', 'https:', 'blob:'],
-  'connect-src': ["'self'", 'https://*.supabase.co', 'wss://*.supabase.co'],
+  // localhost dev origins are allowed to connect only outside production, mirroring
+  // the CSP in next.config.js.
+  'connect-src': Array.from(
+    new Set([
+      "'self'",
+      'https://*.supabase.co',
+      'wss://*.supabase.co',
+      ...supabaseOrigins(),
+      ...(IS_DEV ? ['http://localhost:*', 'ws://localhost:*'] : []),
+    ])
+  ),
   'frame-ancestors': ["'self'"],
   'base-uri': ["'self'"],
   'form-action': ["'self'"],
   'object-src': ["'none'"],
-  'upgrade-insecure-requests': [],
+  // NEVER emit upgrade-insecure-requests in development: it tells the browser to
+  // auto-upgrade every http://localhost request to https, which the plain-HTTP dev
+  // server cannot serve — so http://localhost:3000 appears to "redirect to https"
+  // before the request ever reaches the server. Production is served over TLS, where
+  // upgrading mixed content is correct.
+  ...(process.env.NODE_ENV === 'production' ? { 'upgrade-insecure-requests': [] } : {}),
 }
 
 /**
@@ -71,8 +117,11 @@ export function applySecurityHeaders(
     response.headers.set('Content-Security-Policy', cspString)
   }
 
-  // HTTP Strict Transport Security
-  if (enableHSTS) {
+  // HTTP Strict Transport Security.
+  // Never emit HSTS in development: it force-upgrades http://localhost to https
+  // for two years and breaks the plain-HTTP dev server. Only meaningful over TLS,
+  // which in this app is terminated by the platform in production anyway.
+  if (enableHSTS && process.env.NODE_ENV === 'production') {
     response.headers.set(
       'Strict-Transport-Security',
       'max-age=63072000; includeSubDomains; preload'
@@ -129,80 +178,6 @@ export function enforceHttps(request: NextRequest): NextResponse | null {
 }
 
 /**
- * Generate CSRF token using Web Crypto API (Edge Runtime compatible)
- */
-export function generateCSRFToken(): string {
-  const array = new Uint8Array(32)
-  crypto.getRandomValues(array)
-  return Array.from(array, byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
-/**
- * Validate CSRF token
- * Using simple comparison - for production, consider using a timing-safe comparison library
- */
-export function validateCSRFToken(token: string, sessionToken: string): boolean {
-  if (!token || !sessionToken) {
-    return false
-  }
-  
-  if (token.length !== sessionToken.length) {
-    return false
-  }
-  
-  // Simple constant-time comparison
-  let result = 0
-  for (let i = 0; i < token.length; i++) {
-    result |= token.charCodeAt(i) ^ sessionToken.charCodeAt(i)
-  }
-  
-  return result === 0
-}
-
-/**
- * Set CSRF token in response
- */
-export function setCSRFToken(response: NextResponse, token: string): NextResponse {
-  response.cookies.set('csrf-token', token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'strict',
-    maxAge: 60 * 60 * 24, // 24 hours
-    path: '/',
-  })
-  
-  return response
-}
-
-/**
- * Get CSRF token from request
- */
-export function getCSRFToken(request: NextRequest): string | null {
-  return request.cookies.get('csrf-token')?.value || null
-}
-
-/**
- * Validate CSRF for state-changing requests
- */
-export function validateCSRF(request: NextRequest): boolean {
-  const method = request.method.toUpperCase()
-  
-  // Only validate for state-changing methods
-  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    return true
-  }
-
-  const cookieToken = getCSRFToken(request)
-  const headerToken = request.headers.get('x-csrf-token')
-
-  if (!cookieToken || !headerToken) {
-    return false
-  }
-
-  return validateCSRFToken(headerToken, cookieToken)
-}
-
-/**
  * Security middleware for Next.js
  */
 export function securityMiddleware(
@@ -222,17 +197,6 @@ export function securityMiddleware(
 
   // Apply security headers
   response = applySecurityHeaders(response, options)
-
-  // Handle CSRF token
-  if (options.enableCSRF !== false) {
-    const existingToken = getCSRFToken(request)
-    
-    if (!existingToken) {
-      // Generate new token for new sessions
-      const newToken = generateCSRFToken()
-      response = setCSRFToken(response, newToken)
-    }
-  }
 
   return response
 }

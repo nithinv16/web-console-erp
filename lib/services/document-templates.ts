@@ -1,4 +1,4 @@
-// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Document Templates Service
  * 
@@ -14,6 +14,7 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import { BaseService } from './base';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import { DocumentTemplate } from '@/types/erp';
+import { randomUUID, safeFileExtension } from '@/lib/utils/secure-random';
 
 export class DocumentTemplateService extends BaseService<DocumentTemplate> {
   private readonly STORAGE_BUCKET = 'documents';
@@ -102,9 +103,9 @@ export class DocumentTemplateService extends BaseService<DocumentTemplate> {
   ): Promise<DocumentTemplate> {
     try {
       // Generate unique file path
-      const fileExtension = file.name.split('.').pop() || '';
+      const fileExtension = safeFileExtension(file.name);
       const timestamp = Date.now();
-      const randomString = Math.random().toString(36).substring(7);
+      const randomString = randomUUID();
       const storagePath = `${companyId}/templates/${timestamp}-${randomString}.${fileExtension}`;
 
       // Upload file to Supabase Storage
@@ -329,7 +330,7 @@ export class DocumentTemplateService extends BaseService<DocumentTemplate> {
         .select('*')
         .eq('company_id', companyId)
         .eq('is_active', true)
-        .or(`name.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%`)
+        .or(`name.ilike.%${sanitizePostgRestFilterValue(searchTerm)}%,description.ilike.%${sanitizePostgRestFilterValue(searchTerm)}%`)
         .order('name');
 
       if (error) {

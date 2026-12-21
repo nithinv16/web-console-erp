@@ -37,30 +37,38 @@ import {
   Divider,
   Avatar,
   LinearProgress,
-  Tooltip
+  Tooltip,
+  Tabs,
+  Tab
 } from '@mui/material'
 import {
   Add,
   Search,
   FilterList,
-  Edit,
   Delete,
-  Visibility,
   MoreVert,
   ShoppingCart,
   Person,
   CalendarToday,
-  AttachMoney,
   LocalShipping,
   CheckCircle,
   Cancel,
   Pending,
   Print,
   Email,
-  Download
+  Download,
+  ReceiptLong
 } from '@mui/icons-material'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
 import { Database, ERPSalesOrder, ERPCustomer } from '@/types/database'
+import { fetchCustomersOnline } from '@/lib/repositories/customers-repository'
+import { canInvoiceSalesOrder, fetchSalesOrderById } from '@/lib/repositories/sales-orders-repository'
+import InvoiceSalesOrderDialog, { invoiceHref } from '@/components/sales/InvoiceSalesOrderDialog'
+import Link from 'next/link'
+import { printSalesOrder } from '@/lib/services/sales-order-print'
+import { useAuth } from '@/contexts/AuthContext'
+import MarketplaceOrdersTable from '@/components/erp/MarketplaceOrdersTable'
 import { useRouter } from 'next/navigation'
 
 interface SalesOrderWithCustomer extends ERPSalesOrder {
@@ -96,68 +104,100 @@ export default function SalesOrdersPage() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [actionMenuAnchor, setActionMenuAnchor] = useState<null | HTMLElement>(null)
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
+  const [invoiceTarget, setInvoiceTarget] = useState<SalesOrderWithCustomer | null>(null)
+  const [channel, setChannel] = useState<'direct' | 'marketplace'>('direct')
+  // invoice_id -> invoice_number for the orders on this page.
+  const [invoiceNumbers, setInvoiceNumbers] = useState<Record<string, string>>({})
   
   const supabase = createClientComponentClient<Database>()
   const router = useRouter()
+  const { user, sellerDetails } = useAuth()
+
+  // Fetch the full order (with its line items) and open the print dialog. The list row
+  // only carries the header + customer, not the lines, so the order is re-fetched here.
+  const handlePrintOrder = async (orderId: string) => {
+    try {
+      if (!user?.id) {
+        setError('You must be signed in to print an order.')
+        return
+      }
+      const order = await fetchSalesOrderById(orderId, user.id)
+      if (!order) {
+        setError('Could not load the order to print.')
+        return
+      }
+      const ok = printSalesOrder(order, {
+        business_name: sellerDetails?.business_name ?? null,
+        gst_number: sellerDetails?.gst_number ?? null,
+        address: sellerDetails?.address ?? null,
+      })
+      if (!ok) {
+        setError('The print window was blocked. Allow pop-ups for this site and try again.')
+      }
+    } catch (err) {
+      console.error('Error printing sales order:', err)
+      setError('Failed to print the sales order.')
+    }
+  }
 
   useEffect(() => {
     fetchOrders()
     fetchCustomers()
   }, [page, rowsPerPage, filters])
 
+  // The tenant is the seller (seller_id = auth.uid()), not a company. The previous
+  // version read an unowned `companies` row with `.limit(1).single()` and filtered
+  // sales_orders by `company_id` — a table and column that did not exist in the
+  // deployed schema (the table is created in 20260916000012 keyed on seller_id). The
+  // customer join reads business_name/phone_number; there is no `name` column.
   const fetchOrders = async () => {
     try {
       setLoading(true)
-      
-      // Get company ID
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) {
-        setError('No company found. Please setup your company first.')
+
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) {
+        setError('You must be signed in to view sales orders.')
         return
       }
-      
+
       let query = supabase
         .from('sales_orders')
         .select(`
           *,
           customer:customers(*)
         `)
-        .eq('company_id', companies.id)
-      
+        .eq('seller_id', user.id)
+
       // Apply filters
       if (filters.search) {
-        query = query.or(`order_number.ilike.%${filters.search}%,reference_number.ilike.%${filters.search}%`)
+        const safeSearch = sanitizePostgRestFilterValue(filters.search)
+        query = query.or(`so_number.ilike.%${safeSearch}%,reference_number.ilike.%${safeSearch}%`)
       }
-      
+
       if (filters.status) {
         query = query.eq('status', filters.status)
       }
-      
+
       if (filters.customer) {
         query = query.eq('customer_id', filters.customer)
       }
-      
+
       if (filters.dateFrom) {
         query = query.gte('order_date', filters.dateFrom)
       }
-      
+
       if (filters.dateTo) {
         query = query.lte('order_date', filters.dateTo)
       }
-      
+
       // Get total count
       const countQuery = supabase
         .from('sales_orders')
         .select('*', { count: 'exact', head: true })
-        .eq('company_id', companies.id)
-      
+        .eq('seller_id', user.id)
+
       if (filters.search) {
-        countQuery.or(`so_number.ilike.%${filters.search}%`)
+        countQuery.or(`so_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
       }
       if (filters.status) {
         countQuery.eq('status', filters.status)
@@ -171,19 +211,38 @@ export default function SalesOrdersPage() {
       if (filters.dateTo) {
         countQuery.lte('order_date', filters.dateTo)
       }
-      
+
       const { count } = await countQuery
       setTotalCount(count || 0)
-      
+
       // Get paginated results
       const { data, error } = await query
         .range(page * rowsPerPage, (page + 1) * rowsPerPage - 1)
         .order('created_at', { ascending: false })
-      
+
       if (error) throw error
-      
+
       setOrders(data || [])
-      
+
+      // Invoice numbers for orders already invoiced. A separate query rather than an
+      // embed: invoices and sales_orders reference each other both ways, which makes a
+      // PostgREST embed ambiguous.
+      const invoiceIds = Array.from(new Set((data || []).map((o: any) => o.invoice_id).filter(Boolean)))
+      if (invoiceIds.length > 0) {
+        const { data: linked, error: linkedError } = await supabase
+          .from('invoices')
+          .select('id, invoice_number')
+          .eq('seller_id', user.id)
+          .in('id', invoiceIds)
+        if (linkedError) {
+          console.warn('Could not load linked invoice numbers:', linkedError)
+        } else {
+          setInvoiceNumbers(Object.fromEntries((linked || []).map((i: any) => [i.id, i.invoice_number])))
+        }
+      } else {
+        setInvoiceNumbers({})
+      }
+
     } catch (err) {
       console.error('Error fetching orders:', err)
       setError('Failed to load sales orders')
@@ -192,26 +251,22 @@ export default function SalesOrdersPage() {
     }
   }
   
+  // There is no company concept in the deployed schema. The tenant is the seller, and
+  // seller_id = auth.uid(). The previous version fetched an unowned `companies` row with
+  // `.limit(1).single()` (a cross-tenant read) and then filtered `customers` by
+  // `company_id` and ordered by `name` — neither column exists on the deployed
+  // `customers` table (real columns: seller_id, status, business_name). PostgREST
+  // returned an empty `{}` error and the customer list was always empty.
+  //
+  // fetchCustomersOnline reuses the offline-aware repository helper that queries by
+  // seller_id and orders by business_name, matching app/erp/accounting/invoices/new.
   const fetchCustomers = async () => {
     try {
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) return
-      
-      const { data, error } = await supabase
-        .from('customers')
-        .select('*')
-        .eq('company_id', companies.id)
-        .eq('status', 'active')
-        .order('name')
-      
-      if (error) throw error
-      setCustomers(data || [])
-      
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return
+
+      const rows = await fetchCustomersOnline(user.id)
+      setCustomers(rows as unknown as ERPCustomer[])
     } catch (err) {
       console.error('Error fetching customers:', err)
     }
@@ -339,6 +394,15 @@ export default function SalesOrdersPage() {
         </Alert>
       )}
 
+      {/* Two sales channels, one module: the seller's own sales orders, and orders
+          retailers placed on the DukaaOn app (owned by the retailer app's `orders`). */}
+      <Tabs value={channel} onChange={(_, v) => setChannel(v)} sx={{ mb: 2 }}>
+        <Tab value="direct" label="Sales orders" />
+        <Tab value="marketplace" label="DukaaOn app orders" />
+      </Tabs>
+      {channel === 'marketplace' && user?.id && <MarketplaceOrdersTable sellerId={user.id} />}
+      {channel === 'direct' && (
+      <>
       {/* Filters */}
       <Card sx={{ mb: 3 }}>
         <CardContent>
@@ -387,7 +451,7 @@ export default function SalesOrdersPage() {
                   <MenuItem value="">All Customers</MenuItem>
                   {customers.map((customer) => (
                     <MenuItem key={customer.id} value={customer.id}>
-                      {customer.name}
+                      {(customer as any).business_name ?? (customer as any).name}
                     </MenuItem>
                   ))}
                 </Select>
@@ -450,9 +514,9 @@ export default function SalesOrdersPage() {
                       <Typography variant="subtitle2">
                         {order.so_number}
                       </Typography>
-                      {order.so_number && (
+                      {(order as any).reference_number && (
                         <Typography variant="body2" color="text.secondary">
-                          Ref: {order.so_number}
+                          Ref: {(order as any).reference_number}
                         </Typography>
                       )}
                     </Box>
@@ -464,10 +528,10 @@ export default function SalesOrdersPage() {
                       </Avatar>
                       <Box>
                         <Typography variant="subtitle2">
-                          {order.customer?.name || 'Unknown Customer'}
+                          {(order.customer as any)?.business_name || (order.customer_id ? 'Unknown customer' : 'Walk-in customer')}
                         </Typography>
                         <Typography variant="body2" color="text.secondary">
-                          {order.customer?.email}
+                          {(order.customer as any)?.phone_number || (order.customer as any)?.email}
                         </Typography>
                       </Box>
                     </Box>
@@ -488,10 +552,21 @@ export default function SalesOrdersPage() {
                       icon={getStatusIcon(order.status)}
                       sx={{ textTransform: 'capitalize' }}
                     />
+                    {order.invoice_id && (
+                      <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
+                        Invoiced:{' '}
+                        {invoiceNumbers[order.invoice_id] ? (
+                          <Link href={invoiceHref(invoiceNumbers[order.invoice_id])}>
+                            {invoiceNumbers[order.invoice_id]}
+                          </Link>
+                        ) : (
+                          'yes'
+                        )}
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                      <AttachMoney sx={{ mr: 1, fontSize: 16, color: 'text.secondary' }} />
                       <Typography variant="subtitle2">
                         {formatCurrency(order.total_amount || 0)}
                       </Typography>
@@ -539,33 +614,41 @@ export default function SalesOrdersPage() {
         />
       </Card>
 
+      </>
+      )}
       {/* Action Menu */}
       <Menu
         anchorEl={actionMenuAnchor}
         open={Boolean(actionMenuAnchor)}
         onClose={() => setActionMenuAnchor(null)}
       >
+        {/* View Details / Edit Order opened pages that do not exist (404); Print shows
+            the full order. */}
+        {selectedOrder && canInvoiceSalesOrder(selectedOrder) && (
+          <MenuItem
+            onClick={() => {
+              setInvoiceTarget(selectedOrder)
+              setActionMenuAnchor(null)
+            }}
+          >
+            <ListItemIcon><ReceiptLong /></ListItemIcon>
+            <ListItemText>Create invoice</ListItemText>
+          </MenuItem>
+        )}
+        {selectedOrder?.invoice_id && invoiceNumbers[selectedOrder.invoice_id] && (
+          <MenuItem
+            onClick={() => {
+              router.push(invoiceHref(invoiceNumbers[selectedOrder.invoice_id]))
+              setActionMenuAnchor(null)
+            }}
+          >
+            <ListItemIcon><ReceiptLong /></ListItemIcon>
+            <ListItemText>View invoice {invoiceNumbers[selectedOrder.invoice_id]}</ListItemText>
+          </MenuItem>
+        )}
         <MenuItem
           onClick={() => {
-            router.push(`/erp/sales/orders/${selectedOrderId}`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Visibility /></ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            router.push(`/erp/sales/orders/${selectedOrderId}/edit`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Edit /></ListItemIcon>
-          <ListItemText>Edit Order</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            // TODO: Implement print functionality
+            if (selectedOrderId) void handlePrintOrder(selectedOrderId)
             setActionMenuAnchor(null)
           }}
         >
@@ -594,12 +677,19 @@ export default function SalesOrdersPage() {
         </MenuItem>
       </Menu>
 
+      <InvoiceSalesOrderDialog
+        open={Boolean(invoiceTarget)}
+        order={invoiceTarget ? { id: invoiceTarget.id, so_number: invoiceTarget.so_number } : null}
+        onClose={() => setInvoiceTarget(null)}
+        onInvoiced={() => fetchOrders()}
+      />
+
       {/* Delete Confirmation Dialog */}
       <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>
         <DialogTitle>Delete Sales Order</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete order "{selectedOrder?.so_number}"? This action cannot be undone.
+            Are you sure you want to delete order &quot;{selectedOrder?.so_number}&quot;? This action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

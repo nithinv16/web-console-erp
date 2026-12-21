@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2B Invoice Workflow Service
  * 
@@ -12,15 +11,13 @@
  * Requirements: 2.2, 2.6, 2.9
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { isStructurallyValidGSTIN } from '@/lib/utils/gstin-validator';
 import { invoiceService, Invoice, InvoiceCreateRequest } from './invoice';
 import type { Database } from '@/types/database';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface B2BInvoiceCreateRequest extends InvoiceCreateRequest {
   customer_gstin: string; // Mandatory for B2B
@@ -70,63 +67,54 @@ export class B2BInvoiceWorkflowService {
    * Requirement 2.2: Mandate GSTIN entry for B2B invoices
    */
   private validateGSTIN(gstin: string): boolean {
-    // GSTIN format: 2 digits (state code) + 10 alphanumeric (PAN) + 1 digit (entity number) + 1 letter (Z) + 1 alphanumeric (checksum)
-    const gstinRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
-    return gstinRegex.test(gstin);
+    // Structural check incl. state code (01-38/97), embedded PAN and the
+    // official mod-36 checksum digit.
+    return isStructurallyValidGSTIN(gstin);
   }
-
   /**
-   * Validate GSTIN against GST portal (real-time validation)
-   * Requirement 2.2: Validate GSTIN in real-time against GST portal
+   * Validate a GSTIN.
+   *
+   * There is no GST portal / GSP integration in this deployment, so only a
+   * structural + checksum validation is performed. The result is explicitly
+   * marked as unverified and never carries a legal name or registration
+   * status that we did not actually obtain from the portal.
    */
   async validateGSTINRealTime(gstin: string): Promise<{
     valid: boolean;
-    legal_name?: string;
-    trade_name?: string;
-    status?: 'Active' | 'Cancelled' | 'Suspended';
-    registration_date?: string;
-    state_code?: string;
+    verified: false;
+    legal_name: null;
+    trade_name: null;
+    status: 'unverified';
+    state_code: string | null;
     error?: string;
   }> {
-    try {
-      // Format validation first
-      if (!this.validateGSTIN(gstin)) {
-        return {
-          valid: false,
-          error: 'Invalid GSTIN format',
-        };
-      }
-
-      // TODO: Integrate with actual GST portal API
-      // For now, we'll do a mock validation
-      // In production, this would call the GST portal API or a third-party service
-      
-      // Mock response for demonstration
-      // In real implementation, call: https://api.gst.gov.in/taxpayerapi/v1.0/taxpayer
-      const mockValidation = {
-        valid: true,
-        legal_name: 'Sample Company Pvt Ltd',
-        trade_name: 'Sample Company',
-        status: 'Active' as const,
-        registration_date: '2017-07-01',
-        state_code: gstin.substring(0, 2),
-      };
-
-      return mockValidation;
-    } catch (error) {
-      console.error('Error validating GSTIN:', error);
-      return {
-        valid: false,
-        error: 'Failed to validate GSTIN with GST portal',
-      };
-    }
+    const normalized = String(gstin ?? '').toUpperCase().trim();
+    const valid = this.validateGSTIN(normalized);
+    return {
+      valid,
+      verified: false,
+      legal_name: null,
+      trade_name: null,
+      status: 'unverified',
+      state_code: valid ? normalized.substring(0, 2) : null,
+      ...(valid
+        ? {}
+        : { error: 'Invalid GSTIN (format, state code or checksum digit is wrong)' }),
+    };
   }
-
   /**
    * Create B2B invoice with mandatory GSTIN validation
    * Requirement 2.2: Mandate GSTIN entry for B2B invoices
    */
-  async createB2BInvoice(request: B2BInvoiceCreateRequest): Promise<B2BInvoiceDetails> {
+  async createB2BInvoice(
+    request: B2BInvoiceCreateRequest,
+    /**
+     * Session-aware Supabase client. Required on the server (pass the route client):
+     * invoiceService.createInvoice refuses to run there without one.
+     */
+    client?: any
+  ): Promise<B2BInvoiceDetails> {
+    const db = client ?? supabase;
     try {
       // Validate GSTIN format
       if (!this.validateGSTIN(request.customer_gstin)) {
@@ -145,8 +133,9 @@ export class B2BInvoiceWorkflowService {
         );
       }
 
-      // Check if GSTIN is active
-      if (gstinValidation.status !== 'Active') {
+      // Registration status cannot be verified without a GST portal
+      // integration; only block when a real lookup reported it inactive.
+      if (gstinValidation.status !== 'unverified' && gstinValidation.status !== 'Active') {
         throw new ApiError(
           ErrorCode.VALIDATION_ERROR,
           `GSTIN is ${gstinValidation.status}. Cannot create invoice for inactive GSTIN.`
@@ -154,7 +143,7 @@ export class B2BInvoiceWorkflowService {
       }
 
       // Get customer details
-      const { data: customer, error: customerError } = await supabase
+      const { data: customer, error: customerError } = await db
         .from('customers')
         .select('*')
         .eq('id', request.customer_id)
@@ -181,7 +170,7 @@ export class B2BInvoiceWorkflowService {
         ...request,
         due_date: dueDate,
         payment_terms: `Net ${creditDays} days`,
-      });
+      }, client);
 
       // Store B2B-specific metadata
       const b2bMetadata = {
@@ -192,7 +181,7 @@ export class B2BInvoiceWorkflowService {
         reminder_sent_count: 0,
       };
 
-      const { error: metadataError } = await supabase
+      const { error: metadataError } = await db
         .from('b2b_invoice_metadata')
         .insert(b2bMetadata);
 

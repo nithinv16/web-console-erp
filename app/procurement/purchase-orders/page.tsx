@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -35,10 +34,14 @@ import { useRouter } from 'next/navigation';
 import { purchaseOrderService, PurchaseOrderWithDetails } from '@/lib/services/purchase-order';
 import { formatCurrency, formatDate } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 export default function PurchaseOrdersPage() {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -59,17 +62,20 @@ export default function PurchaseOrdersPage() {
     search: '',
   });
 
+  // Re-run once the seller id resolves; on first render the auth context may still be
+  // loading, and a one-shot effect would leave the error state up for good.
   useEffect(() => {
-    loadPurchaseOrders();
-  }, []);
+    if (sellerId) loadPurchaseOrders();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sellerId]);
 
   const loadPurchaseOrders = async () => {
     try {
       setLoading(true);
       setError(null);
 
-      if (!user?.company_id) {
-        throw new Error('Company ID not found');
+      if (!sellerId) {
+        throw new Error('You must be signed in to view purchase orders');
       }
 
       const filterParams = {
@@ -81,7 +87,7 @@ export default function PurchaseOrdersPage() {
       };
 
       const data = await purchaseOrderService.getPurchaseOrders(
-        user.company_id,
+        sellerId,
         filterParams as any
       );
       setPurchaseOrders(data);

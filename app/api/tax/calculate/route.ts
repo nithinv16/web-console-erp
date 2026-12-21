@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tax Calculation API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxCalculationEngine, TaxCalculationInput } from '@/lib/services/tax-calculation-engine';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.VALIDATION_ERROR ? 400 : 500 }
       );
     }

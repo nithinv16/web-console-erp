@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Contracts and Schemes Import API
  * 
@@ -9,10 +8,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { contractsSchemesImporter, ContractsSchemesImportConfig } from '@/lib/services/migration/contracts-schemes-importer';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -26,7 +26,7 @@ export async function POST(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
     const body = await request.json();
 
     // Verify project exists and user has access
@@ -80,7 +80,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Contracts and schemes import error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to import contracts and schemes' },
+      { error: publicErrorMessage(error, 'Failed to import contracts and schemes') },
       { status: 500 }
     );
   }
@@ -92,7 +92,7 @@ export async function POST(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -106,7 +106,7 @@ export async function GET(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
 
     // Get staging data summary
     const { data: stagingData, error: stagingError } = await supabase
@@ -151,7 +151,7 @@ export async function GET(
   } catch (error: any) {
     console.error('Get contracts and schemes status error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to get contracts and schemes status' },
+      { error: publicErrorMessage(error, 'Failed to get contracts and schemes status') },
       { status: 500 }
     );
   }

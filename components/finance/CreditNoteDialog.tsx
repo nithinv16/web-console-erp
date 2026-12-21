@@ -1,295 +1,371 @@
 'use client';
 
-import React, { useState } from 'react';
+/**
+ * Create a credit note against an invoice (goods returned, overcharge, damaged stock).
+ *
+ * Lists the invoice's lines with what is still creditable (invoiced minus earlier credit
+ * notes), lets the user pick quantities, previews the credit exactly as
+ * erp_create_credit_note will compute it (prorated from what the line was charged), and
+ * submits once through POST /api/erp/invoices/[id]/credit-notes. One idempotency key per
+ * dialog session: resubmitting after an error replays rather than duplicates.
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  TextField,
+  Alert,
   Box,
-  Typography,
+  Button,
+  Checkbox,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  Paper,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  Paper,
-  Checkbox,
+  TextField,
+  Typography,
 } from '@mui/material';
 import { Receipt as ReceiptIcon } from '@mui/icons-material';
-import type { Invoice, CreditNoteRequest } from '@/lib/services/invoice';
 import { formatCurrency } from '@/lib/utils/formatting';
+import { newRequestId } from '@/lib/services/erp-rpc';
+import { allowsFractionalQuantity, prorateCreditAmount } from '@/lib/services/invoice-totals';
+import {
+  CreatedCreditNote,
+  CreditableInvoiceLine,
+  InvoiceCreditNotes,
+  createCreditNote,
+  fetchInvoiceCreditNotes,
+} from '@/lib/repositories/invoice-commands';
 
-interface CreditNoteDialogProps {
+export interface CreditNoteDialogProps {
   open: boolean;
-  invoice: Invoice | null;
+  /** The invoice being credited. Only id and number are needed; lines are loaded. */
+  invoice: { id: string; invoice_number?: string | null } | null;
   onClose: () => void;
-  onCreate: (request: CreditNoteRequest) => Promise<void>;
+  /** Called after the credit note was issued (e.g. to refresh a list). */
+  onCreated?: (creditNote: CreatedCreditNote) => void;
 }
 
-interface CreditItem {
-  invoice_item_id: string;
-  description: string;
-  original_quantity: number;
-  original_amount: number;
-  credit_quantity: number;
-  credit_amount: number;
-  selected: boolean;
+const MAX_REASON = 500;
+
+function localToday(): string {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd}`;
 }
 
-/**
- * Credit Note Dialog Component
- * 
- * Provides a dialog for creating credit notes for invoice returns/adjustments.
- * Requirement 5.7: Create credit notes
- */
-export default function CreditNoteDialog({
-  open,
-  invoice,
-  onClose,
-  onCreate,
-}: CreditNoteDialogProps) {
+function formatQty(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/** Parse a quantity input. Returns null for blank/zero, NaN for invalid. */
+function parseQty(raw: string, line: CreditableInvoiceLine): number | null {
+  const text = raw.trim();
+  if (text === '') return null;
+  if (!/^\d+(\.\d{0,3})?$/.test(text)) return Number.NaN;
+  const n = Number(text);
+  if (n === 0) return null;
+  if (!allowsFractionalQuantity(line.unit, line.quantity) && !Number.isInteger(n)) return Number.NaN;
+  if (n > line.remaining_quantity + 1e-9) return Number.NaN;
+  return n;
+}
+
+export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: CreditNoteDialogProps) {
+  const [data, setData] = useState<InvoiceCreditNotes | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
-  const [creditDate, setCreditDate] = useState(new Date().toISOString().split('T')[0]);
-  const [items, setItems] = useState<CreditItem[]>([]);
+  const [restock, setRestock] = useState(true);
+  const [creditDate, setCreditDate] = useState(localToday());
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreatedCreditNote | null>(null);
 
-  React.useEffect(() => {
-    if (invoice && open) {
-      // Initialize credit items from invoice items
-      const creditItems: CreditItem[] = invoice.items?.map(item => ({
-        invoice_item_id: item.id,
-        description: item.description || '',
-        original_quantity: item.quantity,
-        original_amount: item.total_amount || 0,
-        credit_quantity: 0,
-        credit_amount: 0,
-        selected: false,
-      })) || [];
-      setItems(creditItems);
-      setReason('');
-      setCreditDate(new Date().toISOString().split('T')[0]);
-    }
-  }, [invoice, open]);
+  // One key per dialog session = one user intent.
+  const requestKeyRef = useRef<string>('');
+  const invoiceId = invoice?.id ?? null;
 
-  const handleItemSelect = (index: number, selected: boolean) => {
-    const newItems = [...items];
-    newItems[index].selected = selected;
-    if (selected) {
-      // Default to full quantity/amount
-      newItems[index].credit_quantity = newItems[index].original_quantity;
-      newItems[index].credit_amount = newItems[index].original_amount;
-    } else {
-      newItems[index].credit_quantity = 0;
-      newItems[index].credit_amount = 0;
-    }
-    setItems(newItems);
-  };
-
-  const handleQuantityChange = (index: number, quantity: number) => {
-    const newItems = [...items];
-    const item = newItems[index];
-    
-    // Ensure quantity doesn't exceed original
-    const validQuantity = Math.min(Math.max(0, quantity), item.original_quantity);
-    item.credit_quantity = validQuantity;
-    
-    // Calculate proportional amount
-    const ratio = validQuantity / item.original_quantity;
-    item.credit_amount = item.original_amount * ratio;
-    
-    setItems(newItems);
-  };
-
-  const handleAmountChange = (index: number, amount: number) => {
-    const newItems = [...items];
-    const item = newItems[index];
-    
-    // Ensure amount doesn't exceed original
-    const validAmount = Math.min(Math.max(0, amount), item.original_amount);
-    item.credit_amount = validAmount;
-    
-    setItems(newItems);
-  };
-
-  const getTotalCreditAmount = () => {
-    return items
-      .filter(item => item.selected)
-      .reduce((sum, item) => sum + item.credit_amount, 0);
-  };
-
-  const handleCreate = async () => {
-    if (!invoice) return;
-
-    const selectedItems = items.filter(item => item.selected);
-    if (selectedItems.length === 0) {
-      alert('Please select at least one item for credit note');
-      return;
-    }
-
-    if (!reason.trim()) {
-      alert('Please provide a reason for the credit note');
-      return;
-    }
-
+  const load = useCallback(async (id: string, signal?: AbortSignal) => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      setLoading(true);
-
-      const request: CreditNoteRequest = {
-        invoice_id: invoice.id,
-        credit_date: creditDate,
-        reason: reason.trim(),
-        items: selectedItems.map(item => ({
-          invoice_item_id: item.invoice_item_id,
-          quantity: item.credit_quantity,
-          amount: item.credit_amount,
-        })),
-        created_by: '', // Will be set by the service
-      };
-
-      await onCreate(request);
-      onClose();
+      const result = await fetchInvoiceCreditNotes(id, signal);
+      setData(result);
     } catch (error) {
-      console.error('Error creating credit note:', error);
-      alert('Failed to create credit note');
+      if (signal?.aborted) return;
+      setLoadError(error instanceof Error ? error.message : 'Failed to load invoice lines');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (!open || !invoiceId) return;
+    requestKeyRef.current = newRequestId('credit_note');
+    setData(null);
+    setQuantities({});
+    setReason('');
+    setRestock(true);
+    setCreditDate(localToday());
+    setSubmitError(null);
+    setCreated(null);
+    setSubmitting(false);
+    const controller = new AbortController();
+    void load(invoiceId, controller.signal);
+    return () => controller.abort();
+  }, [open, invoiceId, load]);
+
+  const lines = useMemo(() => data?.lines ?? [], [data]);
+
+  const parsed = useMemo(
+    () => lines.map((line) => ({ line, qty: parseQty(quantities[line.invoice_item_id] ?? '', line) })),
+    [lines, quantities]
+  );
+
+  const hasInvalid = parsed.some(({ qty }) => qty !== null && Number.isNaN(qty));
+  const selected = parsed.filter(
+    (entry): entry is { line: CreditableInvoiceLine; qty: number } =>
+      entry.qty !== null && !Number.isNaN(entry.qty)
+  );
+  const previewTotal = selected.reduce(
+    (sum, { line, qty }) =>
+      sum +
+      prorateCreditAmount(
+        {
+          quantity: line.quantity,
+          total_amount: line.total_amount,
+          credited_quantity: line.credited_quantity,
+          credited_amount: line.credited_amount,
+        },
+        qty
+      ),
+    0
+  );
+
+  const blockedReason = (() => {
+    if (!data) return null;
+    if (data.invoice.is_credit_note) return 'This document is itself a credit note.';
+    if (data.invoice.status === 'cancelled') return 'Cancelled invoices cannot be credited.';
+    if (data.invoice.status === 'draft') return 'Send the invoice before issuing a credit note against it.';
+    if (lines.length > 0 && lines.every((l) => l.remaining_quantity <= 0)) {
+      return 'Every line of this invoice has already been fully credited.';
+    }
+    return null;
+  })();
+
+  const canSubmit =
+    !!data && !blockedReason && !submitting && !created && !hasInvalid &&
+    selected.length > 0 && reason.trim().length > 0;
+
+  const handleSubmit = async () => {
+    if (!invoiceId || !canSubmit) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const result = await createCreditNote(
+        invoiceId,
+        {
+          lines: selected.map(({ line, qty }) => ({ invoice_item_id: line.invoice_item_id, quantity: qty })),
+          reason: reason.trim(),
+          restock,
+          credit_date: creditDate || null,
+        },
+        requestKeyRef.current
+      );
+      setCreated(result.credit_note);
+      onCreated?.(result.credit_note);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Failed to create credit note');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleClose = () => {
+    if (submitting) return;
+    onClose();
+  };
+
+  const fillRemaining = (line: CreditableInvoiceLine) => {
+    setQuantities((prev) => ({ ...prev, [line.invoice_item_id]: formatQty(line.remaining_quantity) }));
   };
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle>Create Credit Note</DialogTitle>
-      <DialogContent>
-        <Box sx={{ pt: 2 }}>
-          {/* Invoice Info */}
-          <Box sx={{ mb: 3, p: 2, backgroundColor: '#f5f5f5', borderRadius: 1 }}>
-            <Typography variant="subtitle2" gutterBottom>
-              Original Invoice: {invoice?.invoice_number}
-            </Typography>
-            <Typography variant="body2" color="textSecondary">
-              Date: {invoice?.invoice_date ? new Date(invoice.invoice_date).toLocaleDateString() : ''}
-            </Typography>
-            <Typography variant="body2" color="textSecondary">
-              Total Amount: {formatCurrency(invoice?.total_amount || 0)}
-            </Typography>
-            <Typography variant="body2" color="textSecondary">
-              Balance: {formatCurrency(invoice?.balance_amount || 0)}
-            </Typography>
+    <Dialog open={open} onClose={handleClose} maxWidth="md" fullWidth>
+      <DialogTitle>
+        Create credit note{invoice?.invoice_number ? ` for ${invoice.invoice_number}` : ''}
+      </DialogTitle>
+      <DialogContent dividers>
+        {loading && (
+          <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+            <CircularProgress size={28} />
           </Box>
+        )}
 
-          {/* Credit Date */}
-          <TextField
-            fullWidth
-            type="date"
-            label="Credit Note Date"
-            value={creditDate}
-            onChange={(e) => setCreditDate(e.target.value)}
-            InputLabelProps={{ shrink: true }}
-            sx={{ mb: 2 }}
-          />
+        {loadError && <Alert severity="error" sx={{ mb: 2 }}>{loadError}</Alert>}
 
-          {/* Reason */}
-          <TextField
-            fullWidth
-            multiline
-            rows={2}
-            label="Reason for Credit Note *"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="e.g., Product return, Pricing error, Damaged goods"
-            sx={{ mb: 3 }}
-          />
+        {created && (
+          <Alert severity="success" sx={{ mb: 2 }}>
+            Credit note <strong>{created.credit_note_number}</strong> issued for{' '}
+            {formatCurrency(Math.abs(Number(created.total_amount ?? 0)))}.
+            {Number(created.refund_due ?? 0) > 0 &&
+              ` The customer has already paid more than is now owed: refund ${formatCurrency(Number(created.refund_due))}.`}
+            {created.restocked ? ' Returned goods were added back to stock.' : ''}
+          </Alert>
+        )}
 
-          {/* Items Table */}
-          <Typography variant="subtitle2" gutterBottom>
-            Select Items for Credit:
-          </Typography>
-          <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell padding="checkbox">Select</TableCell>
-                  <TableCell>Description</TableCell>
-                  <TableCell align="right">Original Qty</TableCell>
-                  <TableCell align="right">Credit Qty</TableCell>
-                  <TableCell align="right">Original Amount</TableCell>
-                  <TableCell align="right">Credit Amount</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {items.map((item, index) => (
-                  <TableRow key={item.invoice_item_id}>
-                    <TableCell padding="checkbox">
-                      <Checkbox
-                        checked={item.selected}
-                        onChange={(e) => handleItemSelect(index, e.target.checked)}
-                      />
-                    </TableCell>
-                    <TableCell>{item.description}</TableCell>
-                    <TableCell align="right">{item.original_quantity}</TableCell>
-                    <TableCell align="right">
-                      <TextField
-                        type="number"
-                        size="small"
-                        value={item.credit_quantity}
-                        onChange={(e) => handleQuantityChange(index, parseFloat(e.target.value) || 0)}
-                        disabled={!item.selected}
-                        inputProps={{
-                          min: 0,
-                          max: item.original_quantity,
-                          step: 1,
-                        }}
-                        sx={{ width: 80 }}
-                      />
-                    </TableCell>
-                    <TableCell align="right">
-                      {formatCurrency(item.original_amount)}
-                    </TableCell>
-                    <TableCell align="right">
-                      <TextField
-                        type="number"
-                        size="small"
-                        value={item.credit_amount}
-                        onChange={(e) => handleAmountChange(index, parseFloat(e.target.value) || 0)}
-                        disabled={!item.selected}
-                        inputProps={{
-                          min: 0,
-                          max: item.original_amount,
-                          step: 0.01,
-                        }}
-                        sx={{ width: 100 }}
-                      />
-                    </TableCell>
+        {data && !created && (
+          <>
+            {blockedReason && <Alert severity="info" sx={{ mb: 2 }}>{blockedReason}</Alert>}
+
+            <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Item</TableCell>
+                    <TableCell align="right">Invoiced</TableCell>
+                    <TableCell align="right">Credited</TableCell>
+                    <TableCell align="right">Remaining</TableCell>
+                    <TableCell align="right">Credit qty</TableCell>
+                    <TableCell align="right">Credit amount</TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
+                </TableHead>
+                <TableBody>
+                  {parsed.map(({ line, qty }) => {
+                    const fractional = allowsFractionalQuantity(line.unit, line.quantity);
+                    const invalid = qty !== null && Number.isNaN(qty);
+                    const amount =
+                      qty !== null && !invalid
+                        ? prorateCreditAmount(
+                            {
+                              quantity: line.quantity,
+                              total_amount: line.total_amount,
+                              credited_quantity: line.credited_quantity,
+                              credited_amount: line.credited_amount,
+                            },
+                            qty
+                          )
+                        : 0;
+                    const exhausted = line.remaining_quantity <= 0;
+                    return (
+                      <TableRow key={line.invoice_item_id}>
+                        <TableCell>
+                          <Typography variant="body2">{line.description || 'Item'}</Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {formatCurrency(line.total_amount)} charged
+                            {line.unit ? ` · ${line.unit}` : ''}
+                          </Typography>
+                        </TableCell>
+                        <TableCell align="right">{formatQty(line.quantity)}</TableCell>
+                        <TableCell align="right">{formatQty(line.credited_quantity)}</TableCell>
+                        <TableCell align="right">
+                          {exhausted ? (
+                            '0'
+                          ) : (
+                            <Button size="small" onClick={() => fillRemaining(line)} disabled={!!blockedReason || submitting}>
+                              {formatQty(line.remaining_quantity)}
+                            </Button>
+                          )}
+                        </TableCell>
+                        <TableCell align="right">
+                          <TextField
+                            size="small"
+                            value={quantities[line.invoice_item_id] ?? ''}
+                            onChange={(e) =>
+                              setQuantities((prev) => ({ ...prev, [line.invoice_item_id]: e.target.value }))
+                            }
+                            disabled={exhausted || !!blockedReason || submitting}
+                            error={invalid}
+                            helperText={
+                              invalid
+                                ? `0 to ${formatQty(line.remaining_quantity)}${fractional ? '' : ', whole units'}`
+                                : undefined
+                            }
+                            placeholder="0"
+                            inputProps={{
+                              inputMode: fractional ? 'decimal' : 'numeric',
+                              'aria-label': `Credit quantity for ${line.description || 'item'}`,
+                              style: { textAlign: 'right' },
+                            }}
+                            sx={{ width: 110 }}
+                          />
+                        </TableCell>
+                        <TableCell align="right">{amount > 0 ? formatCurrency(amount) : '—'}</TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </TableContainer>
 
-          {/* Total */}
-          <Box sx={{ display: 'flex', justifyContent: 'flex-end', p: 2, backgroundColor: '#e3f2fd', borderRadius: 1 }}>
-            <Typography variant="h6">
-              Total Credit Amount: {formatCurrency(getTotalCreditAmount())}
+            <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 2 }}>
+              <TextField
+                type="date"
+                label="Credit note date"
+                value={creditDate}
+                onChange={(e) => setCreditDate(e.target.value)}
+                InputLabelProps={{ shrink: true }}
+                size="small"
+                disabled={submitting}
+              />
+              <FormControlLabel
+                control={
+                  <Checkbox checked={restock} onChange={(e) => setRestock(e.target.checked)} disabled={submitting} />
+                }
+                label="Return goods to stock"
+              />
+            </Box>
+
+            <TextField
+              fullWidth
+              required
+              multiline
+              minRows={2}
+              label="Reason"
+              value={reason}
+              onChange={(e) => setReason(e.target.value.slice(0, MAX_REASON))}
+              placeholder="e.g. Goods returned, damaged in transit, price corrected"
+              disabled={submitting}
+              sx={{ mb: 2 }}
+            />
+
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', p: 2, bgcolor: 'action.hover', borderRadius: 1 }}>
+              <Typography variant="h6">Credit preview: {formatCurrency(previewTotal)}</Typography>
+            </Box>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+              Amounts are prorated from what each line was charged, including GST. The server
+              computes the final figures.
             </Typography>
-          </Box>
-        </Box>
+
+            {submitError && <Alert severity="error" sx={{ mt: 2 }}>{submitError}</Alert>}
+          </>
+        )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button
-          onClick={handleCreate}
-          variant="contained"
-          startIcon={<ReceiptIcon />}
-          disabled={loading}
-        >
-          {loading ? 'Creating...' : 'Create Credit Note'}
-        </Button>
+        {created ? (
+          <Button onClick={onClose} variant="contained">Close</Button>
+        ) : (
+          <>
+            <Button onClick={handleClose} disabled={submitting}>Cancel</Button>
+            <Button
+              onClick={handleSubmit}
+              variant="contained"
+              startIcon={submitting ? <CircularProgress size={16} color="inherit" /> : <ReceiptIcon />}
+              disabled={!canSubmit}
+            >
+              {submitting ? 'Issuing…' : 'Issue credit note'}
+            </Button>
+          </>
+        )}
       </DialogActions>
     </Dialog>
   );

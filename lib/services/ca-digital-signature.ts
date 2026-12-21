@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * CA Digital Signature Service
  * 
@@ -109,10 +108,12 @@ export class CADigitalSignatureService {
         };
       }
 
-      // Placeholder validation
+      // Only the validity window was checked. Chain, revocation and key
+      // usage are not verified, so say so.
       return {
         valid: true,
-        message: 'DSC validation successful'
+        verified: false,
+        message: 'DSC validity dates checked; certificate chain and revocation status were NOT verified'
       };
     } catch (error) {
       console.error('Error validating DSC:', error);
@@ -163,17 +164,11 @@ export class CADigitalSignatureService {
         throw new Error('DSC has expired');
       }
 
-      // Placeholder signature result
-      const signature: SignatureResult = {
-        signature: 'PLACEHOLDER_SIGNATURE_' + Date.now(),
-        signed_at: new Date().toISOString(),
-        certificate_chain: ['PLACEHOLDER_CERT_CHAIN'],
-        algorithm: 'SHA256withRSA'
-      };
-
+      // No DSC signing (USB token / HSM / eSign) integration exists. Never
+      // return a placeholder signature that looks like a signed document.
       return {
-        success: true,
-        signature
+        success: false,
+        error: 'NOT_IMPLEMENTED: DSC signing is not integrated; sign the return with your DSC on the GST portal'
       };
     } catch (error) {
       console.error('Error signing document:', error);
@@ -200,15 +195,10 @@ export class CADigitalSignatureService {
       // 3. Verify certificate chain
       // 4. Check certificate revocation status
 
-      // Placeholder verification
+      void documentHash; void signature; void certificatePem;
       return {
-        valid: true,
-        message: 'Signature verification successful',
-        signer_details: {
-          name: 'CA Name',
-          certificate_serial: 'CERT_SERIAL',
-          signed_at: new Date().toISOString()
-        }
+        valid: false,
+        error: 'NOT_IMPLEMENTED: signature verification is not implemented'
       };
     } catch (error) {
       console.error('Error verifying signature:', error);

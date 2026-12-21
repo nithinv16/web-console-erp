@@ -178,7 +178,7 @@ export default function EmployeeDocuments({
 
       {documents.length === 0 ? (
         <Alert severity="info">
-          No documents uploaded yet. Click "Upload Document" to add documents.
+          No documents uploaded yet. Click &quot;Upload Document&quot; to add documents.
         </Alert>
       ) : (
         <Card>

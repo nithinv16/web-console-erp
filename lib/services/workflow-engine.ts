@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Workflow Engine Service
  * 
@@ -22,7 +21,7 @@ export type WorkflowType = 'approval' | 'sequential' | 'parallel' | 'conditional
 export type TriggerType = 'manual' | 'automatic' | 'scheduled';
 export type StepType = 'approval' | 'notification' | 'action' | 'condition' | 'wait';
 export type AssigneeType = 'user' | 'role' | 'department' | 'dynamic';
-export type WorkflowStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'failed';
+export type WorkflowStatus = 'pending' | 'in_progress' | 'completed' | 'rejected' | 'cancelled' | 'failed';
 export type StepStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed';
 export type ActionTaken = 'approved' | 'rejected' | 'completed' | 'skipped';
 export type NotificationChannel = 'email' | 'sms' | 'in_app' | 'push';
@@ -495,6 +494,8 @@ export class WorkflowEngineService extends BaseService {
   async completeStep(input: CompleteStepInput): Promise<{
     completed: boolean;
     workflowCompleted: boolean;
+    /** True when the step was rejected: the workflow stops (status 'rejected'). */
+    rejected?: boolean;
     nextStep?: WorkflowStep;
   }> {
     try {
@@ -508,6 +509,17 @@ export class WorkflowEngineService extends BaseService {
       if (stepError) throw stepError;
       if (!stepInstance) {
         throw new ApiError(ErrorCode.NOT_FOUND, 'Step instance not found');
+      }
+
+      if (stepInstance.status === 'completed' || stepInstance.status === 'skipped') {
+        throw new ApiError(ErrorCode.VALIDATION_ERROR, 'This step has already been completed');
+      }
+      const instanceStatus = stepInstance.workflow_instance?.status;
+      if (instanceStatus && instanceStatus !== 'pending' && instanceStatus !== 'in_progress') {
+        throw new ApiError(
+          ErrorCode.VALIDATION_ERROR,
+          `The workflow is ${instanceStatus} and can no longer be acted on`
+        );
       }
 
       // Update step instance
@@ -536,6 +548,16 @@ export class WorkflowEngineService extends BaseService {
         to_status: 'completed',
         comments: input.comments,
       });
+
+      // A rejection ends the workflow: it does not advance to the next approver.
+      if (input.action_taken === 'rejected') {
+        await this.rejectWorkflow(
+          stepInstance.workflow_instance_id,
+          input.completed_by,
+          input.comments
+        );
+        return { completed: true, workflowCompleted: true, rejected: true };
+      }
 
       // Check if workflow is complete
       const { data: allSteps, error: allStepsError } = await supabase
@@ -618,61 +640,92 @@ export class WorkflowEngineService extends BaseService {
    * Activate next step
    */
   private async activateNextStep(workflowInstanceId: string, nextStepId: string): Promise<void> {
-    try {
-      // Update workflow instance current step
-      await supabase
-        .from('workflow_instances')
-        .update({ current_step_id: nextStepId })
-        .eq('id', workflowInstanceId);
+    // Update workflow instance current step
+    const { error: instanceError } = await supabase
+      .from('workflow_instances')
+      .update({ current_step_id: nextStepId })
+      .eq('id', workflowInstanceId);
+    if (instanceError) throw instanceError;
 
-      // Update step instance status
-      const { data: stepInstances } = await supabase
+    // Update step instance status
+    const { data: stepInstances, error: stepsError } = await supabase
+      .from('workflow_step_instances')
+      .select('*')
+      .eq('workflow_instance_id', workflowInstanceId)
+      .eq('workflow_step_id', nextStepId);
+    if (stepsError) throw stepsError;
+
+    if (stepInstances && stepInstances.length > 0) {
+      const { error: stepError } = await supabase
         .from('workflow_step_instances')
-        .select('*')
-        .eq('workflow_instance_id', workflowInstanceId)
-        .eq('workflow_step_id', nextStepId);
+        .update({
+          status: 'pending',
+          started_at: new Date().toISOString(),
+        })
+        .eq('id', stepInstances[0].id);
+      if (stepError) throw stepError;
 
-      if (stepInstances && stepInstances.length > 0) {
-        await supabase
-          .from('workflow_step_instances')
-          .update({
-            status: 'pending',
-            started_at: new Date().toISOString(),
-          })
-          .eq('id', stepInstances[0].id);
-
-        // Send notification
-        await this.notifyStepAssignee(workflowInstanceId, nextStepId);
-      }
-    } catch (error) {
-      console.error('Error activating next step:', error);
+      // Send notification (best effort)
+      await this.notifyStepAssignee(workflowInstanceId, nextStepId);
     }
+  }
+
+  /**
+   * Stop a workflow after a rejection: the instance becomes 'rejected' and the steps
+   * that were still waiting are skipped.
+   */
+  private async rejectWorkflow(
+    workflowInstanceId: string,
+    rejectedBy: string,
+    comments?: string
+  ): Promise<void> {
+    const { error } = await supabase
+      .from('workflow_instances')
+      .update({
+        status: 'rejected',
+        completed_at: new Date().toISOString(),
+      })
+      .eq('id', workflowInstanceId);
+    if (error) throw error;
+
+    const { error: skipError } = await supabase
+      .from('workflow_step_instances')
+      .update({ status: 'skipped' })
+      .eq('workflow_instance_id', workflowInstanceId)
+      .eq('status', 'pending');
+    if (skipError) throw skipError;
+
+    await this.logWorkflowHistory({
+      workflow_instance_id: workflowInstanceId,
+      action_type: 'rejected',
+      action_by: rejectedBy,
+      from_status: 'in_progress',
+      to_status: 'rejected',
+      comments: comments || 'Workflow rejected',
+    });
   }
 
   /**
    * Complete workflow
    */
   private async completeWorkflow(workflowInstanceId: string, completedBy: string): Promise<void> {
-    try {
-      await supabase
-        .from('workflow_instances')
-        .update({
-          status: 'completed',
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', workflowInstanceId);
+    const { error } = await supabase
+      .from('workflow_instances')
+      .update({
+        status: 'completed',
+        completed_at: new Date().toISOString(),
+      })
+      .eq('id', workflowInstanceId);
+    if (error) throw error;
 
-      await this.logWorkflowHistory({
-        workflow_instance_id: workflowInstanceId,
-        action_type: 'completed',
-        action_by: completedBy,
-        from_status: 'in_progress',
-        to_status: 'completed',
-        comments: 'Workflow completed',
-      });
-    } catch (error) {
-      console.error('Error completing workflow:', error);
-    }
+    await this.logWorkflowHistory({
+      workflow_instance_id: workflowInstanceId,
+      action_type: 'completed',
+      action_by: completedBy,
+      from_status: 'in_progress',
+      to_status: 'completed',
+      comments: 'Workflow completed',
+    });
   }
 
   /**
@@ -684,7 +737,7 @@ export class WorkflowEngineService extends BaseService {
     reason: string
   ): Promise<void> {
     try {
-      await supabase
+      const { error: updateError } = await supabase
         .from('workflow_instances')
         .update({
           status: 'cancelled',
@@ -693,7 +746,7 @@ export class WorkflowEngineService extends BaseService {
           cancellation_reason: reason,
         })
         .eq('id', workflowInstanceId);
-
+      if (updateError) throw updateError;
       await this.logWorkflowHistory({
         workflow_instance_id: workflowInstanceId,
         action_type: 'cancelled',
@@ -703,6 +756,7 @@ export class WorkflowEngineService extends BaseService {
       });
     } catch (error) {
       console.error('Error cancelling workflow:', error);
+      if (error instanceof ApiError) throw error;
       throw new ApiError(
         ErrorCode.DATABASE_ERROR,
         'Failed to cancel workflow',

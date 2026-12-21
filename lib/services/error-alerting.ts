@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Error Alerting Service
  * 
@@ -8,6 +7,7 @@
 
 import { createClient } from '@/lib/supabase';
 import { ErrorSeverity } from './error-categorizer';
+import { safeOutboundFetch } from '@/lib/utils/outbound-url';
 
 export type AlertChannel = 'EMAIL' | 'SMS' | 'SLACK' | 'WEBHOOK';
 
@@ -39,6 +39,27 @@ export interface AlertPayload {
   occurrenceCount?: number;
 }
 
+export type AlertDeliveryStatus = 'SENT' | 'FAILED' | 'SKIPPED';
+
+export interface AlertDeliveryResult {
+  channel: AlertChannel;
+  status: AlertDeliveryStatus;
+  recipient: string;
+  error?: string;
+}
+
+/**
+ * Outcome of an alert fan-out. Callers can now tell whether an alert actually
+ * reached anybody instead of assuming success.
+ */
+export interface AlertDeliveryReport {
+  delivered: number;
+  failed: number;
+  skipped: number;
+  results: AlertDeliveryResult[];
+  suppressed?: 'disabled' | 'throttled';
+}
+
 export class ErrorAlertingService {
   private static instance: ErrorAlertingService;
   private supabase = createClient();
@@ -56,50 +77,112 @@ export class ErrorAlertingService {
   /**
    * Send alert for critical error
    */
-  async sendAlert(payload: AlertPayload, config?: AlertConfig): Promise<void> {
+  async sendAlert(
+    payload: AlertPayload,
+    config?: AlertConfig
+  ): Promise<AlertDeliveryReport> {
     // Get default config if not provided
     const alertConfig = config || await this.getAlertConfig();
     
     if (!alertConfig.enabled) {
       console.log('Alerting is disabled');
-      return;
+      return { delivered: 0, failed: 0, skipped: 0, results: [], suppressed: 'disabled' };
     }
 
     // Check throttling
     if (alertConfig.throttle?.enabled && !this.shouldSendAlert(payload.errorHash || '', alertConfig.throttle)) {
       console.log('Alert throttled');
-      return;
+      return { delivered: 0, failed: 0, skipped: 0, results: [], suppressed: 'throttled' };
     }
 
-    // Send alerts through configured channels
-    const promises: Promise<void>[] = [];
+    // Build the channel list. A channel that is enabled but has no usable
+    // recipient is recorded as SKIPPED rather than silently dropped and then
+    // logged as sent.
+    const attempts: Array<{ channel: AlertChannel; run: () => Promise<void>; recipient: string }> = []
+    const skipped: AlertDeliveryResult[] = []
 
-    if (alertConfig.channels.includes('EMAIL') && alertConfig.recipients.email) {
-      promises.push(this.sendEmailAlert(payload, alertConfig.recipients.email));
+    const addChannel = (
+      channel: AlertChannel,
+      hasRecipient: boolean,
+      recipient: string,
+      run: () => Promise<void>
+    ) => {
+      if (!alertConfig.channels.includes(channel)) return
+      if (!hasRecipient) {
+        skipped.push({
+          channel,
+          status: 'SKIPPED',
+          recipient,
+          error: 'No recipient configured',
+        })
+        return
+      }
+      attempts.push({ channel, run, recipient })
     }
 
-    if (alertConfig.channels.includes('SMS') && alertConfig.recipients.phone) {
-      promises.push(this.sendSMSAlert(payload, alertConfig.recipients.phone));
-    }
+    const emailRecipients = alertConfig.recipients.email || []
+    addChannel('EMAIL', emailRecipients.length > 0, emailRecipients.join(','), () =>
+      this.sendEmailAlert(payload, emailRecipients)
+    )
 
-    if (alertConfig.channels.includes('SLACK') && alertConfig.recipients.slackWebhook) {
-      promises.push(this.sendSlackAlert(payload, alertConfig.recipients.slackWebhook));
-    }
+    const phoneRecipients = alertConfig.recipients.phone || []
+    addChannel('SMS', phoneRecipients.length > 0, phoneRecipients.join(','), () =>
+      this.sendSMSAlert(payload, phoneRecipients)
+    )
 
-    if (alertConfig.channels.includes('WEBHOOK') && alertConfig.recipients.webhookUrl) {
-      promises.push(this.sendWebhookAlert(payload, alertConfig.recipients.webhookUrl));
-    }
+    addChannel(
+      'SLACK',
+      Boolean(alertConfig.recipients.slackWebhook),
+      'slack-webhook',
+      () => this.sendSlackAlert(payload, alertConfig.recipients.slackWebhook!)
+    )
 
-    // Send all alerts in parallel
-    await Promise.allSettled(promises);
+    addChannel(
+      'WEBHOOK',
+      Boolean(alertConfig.recipients.webhookUrl),
+      'webhook',
+      () => this.sendWebhookAlert(payload, alertConfig.recipients.webhookUrl!)
+    )
 
-    // Log alert
-    await this.logAlert(payload, alertConfig.channels);
+    // Send all alerts in parallel, then INSPECT the outcomes. Previously the
+    // settled results were discarded, so a total delivery failure was invisible.
+    const settled = await Promise.allSettled(attempts.map(a => a.run()))
+
+    const results: AlertDeliveryResult[] = attempts.map((attempt, index) => {
+      const outcome = settled[index]
+      if (outcome.status === 'fulfilled') {
+        return { channel: attempt.channel, status: 'SENT', recipient: attempt.recipient }
+      }
+      return {
+        channel: attempt.channel,
+        status: 'FAILED',
+        recipient: attempt.recipient,
+        error: outcome.reason instanceof Error ? outcome.reason.message : 'Unknown error',
+      }
+    })
+
+    const allResults = [...results, ...skipped]
+
+    // Log the real per-channel outcome.
+    await this.logAlert(payload, allResults);
 
     // Update throttle counts
     if (payload.errorHash) {
       this.incrementAlertCount(payload.errorHash);
     }
+
+    const report: AlertDeliveryReport = {
+      delivered: allResults.filter(r => r.status === 'SENT').length,
+      failed: allResults.filter(r => r.status === 'FAILED').length,
+      skipped: allResults.filter(r => r.status === 'SKIPPED').length,
+      results: allResults,
+    }
+
+    if (report.delivered === 0) {
+      console.error('[Alerting] No alert channel delivered successfully', report.results)
+    }
+
+    return report
   }
 
   /**
@@ -158,7 +241,8 @@ export class ErrorAlertingService {
    */
   private async sendSlackAlert(payload: AlertPayload, webhookUrl: string): Promise<void> {
     try {
-      const response = await fetch(webhookUrl, {
+      // SSRF-safe: validated URL, no redirects, 10 s timeout.
+      const response = await safeOutboundFetch(webhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -226,7 +310,8 @@ export class ErrorAlertingService {
    */
   private async sendWebhookAlert(payload: AlertPayload, webhookUrl: string): Promise<void> {
     try {
-      const response = await fetch(webhookUrl, {
+      // SSRF-safe: validated URL, no redirects, 10 s timeout.
+      const response = await safeOutboundFetch(webhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -288,18 +373,27 @@ export class ErrorAlertingService {
   /**
    * Log alert to database
    */
-  private async logAlert(payload: AlertPayload, channels: AlertChannel[]): Promise<void> {
+  private async logAlert(
+    payload: AlertPayload,
+    results: AlertDeliveryResult[]
+  ): Promise<void> {
+    if (results.length === 0) return;
+
     try {
       const { error } = await this.supabase
         .from('error_alerts')
         .insert(
-          channels.map(channel => ({
+          // Records the actual outcome per channel. This table previously stored
+          // status 'SENT' unconditionally, so the audit trail asserted delivery
+          // even when every provider call failed.
+          results.map(result => ({
             error_hash: payload.errorHash,
             severity: payload.severity,
-            alert_type: channel,
-            recipient: 'system', // Could be more specific
-            sent_at: new Date().toISOString(),
-            status: 'SENT',
+            alert_type: result.channel,
+            recipient: result.recipient,
+            sent_at: result.status === 'SENT' ? new Date().toISOString() : null,
+            status: result.status,
+            error_message: result.error ?? null,
           }))
         );
 

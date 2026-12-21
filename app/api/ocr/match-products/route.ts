@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Product Matching API
  * 
@@ -45,7 +44,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('Product matching error:', error);
     return NextResponse.json(
-      { error: 'Failed to match products', details: error instanceof Error ? error.message : 'Unknown error' },
+      { error: 'Failed to match products', details: undefined },
       { status: 500 }
     );
   }
@@ -75,7 +74,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Product matching error:', error);
     return NextResponse.json(
-      { error: 'Failed to match product', details: error instanceof Error ? error.message : 'Unknown error' },
+      { error: 'Failed to match product', details: undefined },
       { status: 500 }
     );
   }

@@ -1,4 +1,4 @@
-// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Purchase Order Service
  * 
@@ -11,6 +11,7 @@
 import { createClient } from '@/lib/api/client';
 import { BaseService } from './base';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 const supabase = createClient();
 
@@ -153,7 +154,7 @@ export class PurchaseOrderService extends BaseService {
       }
 
       if (filters?.search) {
-        query = query.or(`po_number.ilike.%${filters.search}%,notes.ilike.%${filters.search}%`);
+        query = query.or(`po_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,notes.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
 
       const { data, error } = await query;
@@ -270,9 +271,19 @@ export class PurchaseOrderService extends BaseService {
       const { error: itemsError } = await supabase
         .from('purchase_order_items')
         .insert(items);
-
-      if (itemsError) throw itemsError;
-
+      if (itemsError) {
+        // No transactional erp_* command exists for purchase orders: remove the header so
+        // a failed save does not leave an empty draft PO behind. (The allocated number is
+        // not reused; numbering is gap-tolerant.)
+        const { error: rollbackError } = await supabase
+          .from(this.tableName)
+          .delete()
+          .eq('id', po.id);
+        if (rollbackError) {
+          console.error('Error rolling back purchase order header:', rollbackError);
+        }
+        throw itemsError;
+      }
       return po as PurchaseOrder;
     } catch (error) {
       console.error('Error creating purchase order:', error);
@@ -521,21 +532,9 @@ export class PurchaseOrderService extends BaseService {
    * Requirement 4.2: Generate unique PO number automatically
    */
   private async generatePONumber(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from(this.tableName)
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId);
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      const year = new Date().getFullYear();
-      return `PO${year}${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating PO number:', error);
-      return `PO${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'purchase_order', 'PO');
   }
 
   /**

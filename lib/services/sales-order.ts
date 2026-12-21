@@ -1,12 +1,22 @@
 // @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { SalesOrder, SalesOrderItem, SalesOrderStatus, Customer } from '@/types/erp'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { Database } from '@/types/database'
 import { InventoryService } from './inventory'
+import { callErpCommand } from './erp-rpc'
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 type SalesOrderRow = Database['public']['Tables']['sales_orders']['Row']
+
+/** Pagination bounds. Unbounded list queries are a tenant-wide data pull. */
+const DEFAULT_PAGE_SIZE = 50
+const MAX_PAGE_SIZE = 200
+
+/** Guard against a single request carrying an unreasonable number of lines. */
+const MAX_ORDER_LINES = 200
 type SalesOrderInsert = Database['public']['Tables']['sales_orders']['Insert']
 type SalesOrderUpdate = Database['public']['Tables']['sales_orders']['Update']
 type SalesOrderItemRow = Database['public']['Tables']['sales_order_items']['Row']
@@ -67,49 +77,9 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
    * Generate next sales order number
    */
   private async generateSONumber(companyId: string): Promise<string> {
-    try {
-      const { data, error } = await this.supabase
-        .from('sales_orders')
-        .select('so_number')
-        .eq('company_id', companyId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .single()
-
-      if (error && error.code !== 'PGRST116') {
-        throw new ApiError(
-          ErrorCode.DATABASE_ERROR,
-          'Failed to generate SO number',
-          { originalError: error }
-        )
-      }
-
-      if (data?.so_number) {
-        // Extract number from format SO-YYYYMMDD-XXXX
-        const parts = data.so_number.split('-')
-        if (parts.length === 3) {
-          const lastNumber = parseInt(parts[2], 10)
-          const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-          const dateFromLast = parts[1]
-
-          if (dateFromLast === today) {
-            // Same day, increment
-            return `SO-${today}-${String(lastNumber + 1).padStart(4, '0')}`
-          }
-        }
-      }
-
-      // First order of the day or new day
-      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-      return `SO-${today}-0001`
-    } catch (error) {
-      if (error instanceof ApiError) throw error
-      throw new ApiError(
-        ErrorCode.INTERNAL_ERROR,
-        'Unexpected error generating SO number',
-        { originalError: error }
-      )
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(this.supabase, companyId, 'sales_order', 'SO');
   }
 
   /**
@@ -202,33 +172,73 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
     items: Array<{ product_id: string; quantity: number }>
   ): Promise<void> {
     try {
-      for (const item of items) {
-        const available = await this.inventoryService.getAvailableQuantity(
-          companyId,
-          item.product_id,
-          warehouseId
+      if (items.length === 0) return
+
+      // Fetch availability for every line in ONE query. This previously issued a
+      // separate query per line, so a 100-line order cost 100 round trips before
+      // the order was even created.
+      const productIds = [...new Set(items.map(item => item.product_id))]
+
+      const { data: inventoryRows, error: inventoryError } = await this.supabase
+        .from('current_inventory')
+        .select('product_id, available_quantity')
+        .eq('company_id', companyId)
+        .eq('warehouse_id', warehouseId)
+        .in('product_id', productIds)
+
+      if (inventoryError) {
+        throw new ApiError(
+          ErrorCode.DATABASE_ERROR,
+          'Failed to fetch inventory availability',
+          { originalError: inventoryError }
         )
+      }
 
-        if (available < item.quantity) {
-          // Get product name for better error message
-          const { data: product } = await this.supabase
-            .from('erp_products')
-            .select('name, sku')
-            .eq('id', item.product_id)
-            .single()
+      const availabilityByProduct = new Map<string, number>()
+      for (const row of inventoryRows || []) {
+        availabilityByProduct.set(row.product_id, row.available_quantity || 0)
+      }
 
-          throw new ApiError(
-            ErrorCode.VALIDATION_ERROR,
-            `Insufficient inventory for product ${product?.name || item.product_id}`,
-            {
-              product_id: item.product_id,
-              product_name: product?.name,
-              sku: product?.sku,
-              available,
-              requested: item.quantity,
-            }
-          )
+      // Aggregate requested quantity per product so the same product appearing on
+      // several lines is validated against the total, not each line separately.
+      const requestedByProduct = new Map<string, number>()
+      for (const item of items) {
+        requestedByProduct.set(
+          item.product_id,
+          (requestedByProduct.get(item.product_id) || 0) + item.quantity
+        )
+      }
+
+      const shortages: Array<{ product_id: string; available: number; requested: number }> = []
+      for (const [productId, requested] of requestedByProduct) {
+        const available = availabilityByProduct.get(productId) || 0
+        if (available < requested) {
+          shortages.push({ product_id: productId, available, requested })
         }
+      }
+
+      if (shortages.length > 0) {
+        // One query for all short products, for a readable error message.
+        const { data: products } = await this.supabase
+          .from('erp_products')
+          .select('id, name, sku')
+          .in('id', shortages.map(s => s.product_id))
+
+        const productById = new Map((products || []).map((p: any) => [p.id, p]))
+        const first = shortages[0]
+        const firstProduct = productById.get(first.product_id)
+
+        throw new ApiError(
+          ErrorCode.VALIDATION_ERROR,
+          `Insufficient inventory for product ${firstProduct?.name || first.product_id}`,
+          {
+            shortages: shortages.map(s => ({
+              ...s,
+              product_name: productById.get(s.product_id)?.name,
+              sku: productById.get(s.product_id)?.sku,
+            })),
+          }
+        )
       }
     } catch (error) {
       if (error instanceof ApiError) throw error
@@ -348,6 +358,30 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
         )
       }
 
+      if (orderData.items.length > MAX_ORDER_LINES) {
+        throw new ApiError(
+          ErrorCode.VALIDATION_ERROR,
+          `A sales order cannot contain more than ${MAX_ORDER_LINES} lines`
+        )
+      }
+
+      // Reject non-finite/negative numbers before they reach pricing maths, where
+      // they would silently produce NaN or negative totals.
+      for (const item of orderData.items) {
+        if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
+          throw new ApiError(
+            ErrorCode.VALIDATION_ERROR,
+            'Each order line must have a positive quantity'
+          )
+        }
+        if (!Number.isFinite(item.unit_price) || item.unit_price < 0) {
+          throw new ApiError(
+            ErrorCode.VALIDATION_ERROR,
+            'Each order line must have a valid unit price'
+          )
+        }
+      }
+
       // Calculate totals
       const totals = this.calculateOrderTotals(orderData.items)
 
@@ -463,6 +497,23 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
     userId: string
   ): Promise<SalesOrder> {
     try {
+      // Preferred path: reserve stock for the (shared marketplace) order in one
+      // locked transaction. Two concurrent confirmations cannot both reserve.
+      const rpc = await callErpCommand(this.supabase, 'erp_reserve_order', {
+        p_seller_id: companyId,
+        p_order_id: orderId,
+        p_user_id: userId,
+      })
+
+      if (rpc.available) {
+        const confirmed = await this.getSalesOrderById(companyId, orderId)
+        if (!confirmed) {
+          throw new ApiError(ErrorCode.NOT_FOUND, 'Sales order not found')
+        }
+        return confirmed
+      }
+
+      // Fallback when the transactional migration is not applied.
       // Get sales order with items
       const salesOrder = await this.getSalesOrderById(companyId, orderId)
 
@@ -550,6 +601,23 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
     userId: string
   ): Promise<SalesOrder> {
     try {
+      // Preferred path: release the reservation and cancel fulfilment in one
+      // transaction. Does not change the customer-facing orders.status.
+      const rpc = await callErpCommand(this.supabase, 'erp_cancel_order_fulfillment', {
+        p_seller_id: companyId,
+        p_order_id: orderId,
+        p_user_id: userId,
+      })
+
+      if (rpc.available) {
+        const cancelled = await this.getSalesOrderById(companyId, orderId)
+        if (!cancelled) {
+          throw new ApiError(ErrorCode.NOT_FOUND, 'Sales order not found')
+        }
+        return cancelled
+      }
+
+      // Fallback when the transactional migration is not applied.
       // Get sales order with items
       const salesOrder = await this.getSalesOrderById(companyId, orderId)
 
@@ -717,21 +785,21 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
       }
 
       if (filters?.search) {
-        query = query.or(`so_number.ilike.%${filters.search}%`)
+        query = query.or(`so_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
       }
 
       query = query.order('created_at', { ascending: false })
 
-      if (options?.limit) {
-        query = query.limit(options.limit)
-      }
+      // Always paginate with a server-enforced ceiling. Previously a caller that
+      // omitted `limit` received every order for the company, and a caller that
+      // supplied a huge limit was granted it.
+      const limit = Math.min(
+        Math.max(1, options?.limit ?? DEFAULT_PAGE_SIZE),
+        MAX_PAGE_SIZE
+      )
+      const offset = Math.max(0, options?.offset ?? 0)
 
-      if (options?.offset) {
-        query = query.range(
-          options.offset,
-          options.offset + (options.limit || 10) - 1
-        )
-      }
+      query = query.range(offset, offset + limit - 1)
 
       const { data, error, count } = await query
 
@@ -743,20 +811,42 @@ export class SalesOrderService extends BaseService<SalesOrderRow> {
         )
       }
 
-      // Get items for each order
-      const ordersWithItems = await Promise.all(
-        (data || []).map(async (order: any) => {
-          const { data: items } = await this.supabase
-            .from('sales_order_items')
-            .select('*')
-            .eq('sales_order_id', order.id)
+      // Load all line items in ONE query keyed by the returned order ids.
+      // This previously issued a separate query per order (classic N+1), so a
+      // 50-row page cost 51 round trips.
+      const orders = data || []
+      const orderIds = orders.map((order: any) => order.id)
 
-          return {
-            ...order,
-            items: items || [],
+      let itemsByOrderId = new Map<string, SalesOrderItem[]>()
+
+      if (orderIds.length > 0) {
+        const { data: items, error: itemsError } = await this.supabase
+          .from('sales_order_items')
+          .select('*')
+          .in('sales_order_id', orderIds)
+
+        if (itemsError) {
+          throw new ApiError(
+            ErrorCode.DATABASE_ERROR,
+            'Failed to fetch sales order items',
+            { originalError: itemsError }
+          )
+        }
+
+        for (const item of items || []) {
+          const existing = itemsByOrderId.get(item.sales_order_id)
+          if (existing) {
+            existing.push(item as SalesOrderItem)
+          } else {
+            itemsByOrderId.set(item.sales_order_id, [item as SalesOrderItem])
           }
-        })
-      )
+        }
+      }
+
+      const ordersWithItems = orders.map((order: any) => ({
+        ...order,
+        items: itemsByOrderId.get(order.id) || [],
+      }))
 
       return {
         orders: ordersWithItems as SalesOrder[],

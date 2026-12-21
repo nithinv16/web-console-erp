@@ -4,6 +4,7 @@
  * Provides utilities to prevent SQL injection attacks when building queries
  * Note: Always prefer using Supabase's built-in query builders and parameterized queries
  */
+import { escapeOrValue } from './postgrest'
 
 /**
  * Validate table name to prevent SQL injection
@@ -65,6 +66,29 @@ export function escapeLikePattern(pattern: string): string {
     .replace(/\\/g, '\\\\')
     .replace(/%/g, '\\%')
     .replace(/_/g, '\\_')
+}
+
+/**
+ * Sanitize a value that will be interpolated into a PostgREST filter
+ * expression, e.g. a Supabase `.or()` / `.filter()` string such as
+ * `name.ilike.%value%,code.eq.value`.
+ *
+ * The value portion of a PostgREST filter is delimited by the grammar
+ * characters `,` `(` `)` (and values may be double-quoted). A user-supplied
+ * value that contains any of these can "break out" of the intended filter and
+ * inject additional OR conditions (e.g. searching for `x,is_deleted.eq.false`).
+ * This strips those structural characters plus quotes/backslashes and control
+ * characters, so the input can only ever be matched as data — never parsed as
+ * filter syntax. LIKE wildcards (`%` `_`) are intentionally left intact because
+ * callers place them around the value on purpose.
+ *
+ * NOTE: This is a defense-in-depth helper for the cases where an `.or()` string
+ * must be composed by hand. Prefer the dedicated builder methods
+ * (`.eq()`, `.ilike()`, ...) which parameterize the value for you.
+ */
+export function sanitizePostgRestFilterValue(value: unknown): string {
+  // Single implementation shared with lib/utils/postgrest.ts.
+  return escapeOrValue(value)
 }
 
 /**

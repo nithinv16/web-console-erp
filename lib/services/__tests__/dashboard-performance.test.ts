@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Dashboard Performance Tests
  * 
@@ -12,14 +11,25 @@
 
 import { DashboardDataService } from '../dashboard-data';
 import { DashboardQueries } from '../dashboard-queries';
-import { createClient } from '@supabase/supabase-js';
+import type { SupabaseMock } from '@/lib/__tests__/helpers/supabase-mock';
 
-// Mock Supabase client
-jest.mock('@supabase/supabase-js');
+// DashboardDataService gets its client from lib/supabase createClient().
+jest.mock('@/lib/supabase', () => {
+  const { createSupabaseMock } = jest.requireActual('@/lib/__tests__/helpers/supabase-mock');
+  const client = createSupabaseMock();
+  return { createClient: () => client, supabase: client, __client: client };
+});
+
+const db: SupabaseMock = (jest.requireMock('@/lib/supabase') as any).__client;
+
+/** Rows returned for the Quick Add catalogue (master_products) query. */
+const givenProducts = (data: any[], count: number) => db.setTable('master_products', { data, count, error: null });
+/** Rows returned for every other table query (orders, profiles). */
+const givenOrders = (data: any[]) => db.setTable('orders', { data, error: null });
 
 describe('Dashboard Performance Tests', () => {
   let dashboardService: DashboardDataService;
-  let mockSupabaseClient: any;
+  let mockSupabaseClient: SupabaseMock;
   
   // Performance thresholds (in milliseconds)
   const PERFORMANCE_TARGETS = {
@@ -30,24 +40,18 @@ describe('Dashboard Performance Tests', () => {
   };
 
   beforeEach(() => {
-    // Create mock Supabase client
-    mockSupabaseClient = {
-      from: jest.fn().mockReturnThis(),
-      select: jest.fn().mockReturnThis(),
-      eq: jest.fn().mockReturnThis(),
-      order: jest.fn().mockReturnThis(),
-      limit: jest.fn().mockReturnThis(),
-      range: jest.fn().mockReturnThis(),
-      or: jest.fn().mockReturnThis(),
-      rpc: jest.fn(),
-    };
-
-    (createClient as jest.Mock).mockReturnValue(mockSupabaseClient);
+    db.reset();
+    // Keep the services' diagnostic logging out of the test output.
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    // Alias so the assertions below read naturally.
+    mockSupabaseClient = db;
     dashboardService = new DashboardDataService();
   });
 
   afterEach(() => {
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
     dashboardService.clearCache();
   });
 
@@ -89,7 +93,7 @@ describe('Dashboard Performance Tests', () => {
       ];
 
       // Mock RPC calls for stats
-      mockSupabaseClient.rpc.mockImplementation((funcName: string) => {
+      mockSupabaseClient.rpc.mockImplementation((funcName: string): any => {
         if (funcName === 'get_order_stats') {
           return Promise.resolve({
             data: {
@@ -118,10 +122,7 @@ describe('Dashboard Performance Tests', () => {
       });
 
       // Mock orders query
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockOrders,
-        error: null,
-      });
+      givenOrders(mockOrders);
 
       const startTime = performance.now();
       
@@ -138,14 +139,14 @@ describe('Dashboard Performance Tests', () => {
     it('should execute stats and orders queries in parallel', async () => {
       const callOrder: string[] = [];
 
-      mockSupabaseClient.rpc.mockImplementation((funcName: string) => {
+      mockSupabaseClient.rpc.mockImplementation((funcName: string): any => {
         callOrder.push(`rpc:${funcName}`);
         return Promise.resolve({ data: {}, error: null });
       });
 
-      mockSupabaseClient.select.mockImplementation(() => {
+      db.setTable('orders', () => {
         callOrder.push('select:orders');
-        return Promise.resolve({ data: [], error: null });
+        return { data: [], error: null };
       });
 
       await dashboardService.fetchEssentialData('test-user-id');
@@ -167,11 +168,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 10000,
-        error: null,
-      });
+      givenProducts(mockProducts, 10000);
 
       // Prefetch products
       await dashboardService.prefetchQuickAddProducts('test-user-id');
@@ -201,11 +198,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 1000,
-        error: null,
-      });
+      givenProducts(mockProducts, 1000);
 
       // First call - should fetch from database
       await dashboardService.prefetchQuickAddProducts('test-user-id');
@@ -235,11 +228,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 10000,
-        error: null,
-      });
+      givenProducts(mockProducts, 10000);
 
       const startTime = performance.now();
       
@@ -265,11 +254,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 10000,
-        error: null,
-      });
+      givenProducts(mockProducts, 10000);
 
       const startTime = performance.now();
       
@@ -305,10 +290,7 @@ describe('Dashboard Performance Tests', () => {
         error: null,
       });
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: [],
-        error: null,
-      });
+      givenOrders([]);
 
       let cacheHits = 0;
       let totalRequests = 0;
@@ -347,10 +329,7 @@ describe('Dashboard Performance Tests', () => {
         error: null,
       });
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: [],
-        error: null,
-      });
+      givenOrders([]);
 
       // First call - should fetch from database
       await dashboardService.fetchEssentialData('test-user-id');
@@ -386,11 +365,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 15000, // Total products in database
-        error: null,
-      });
+      givenProducts(mockProducts, 15000);
 
       const startTime = performance.now();
       
@@ -421,11 +396,7 @@ describe('Dashboard Performance Tests', () => {
           unit: 'pcs',
         }));
 
-        mockSupabaseClient.select.mockResolvedValue({
-          data: mockProducts,
-          count: 10000,
-          error: null,
-        });
+        givenProducts(mockProducts, 10000);
 
         const startTime = performance.now();
         
@@ -457,11 +428,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 500, // Filtered count
-        error: null,
-      });
+      givenProducts(mockProducts, 500);
 
       const startTime = performance.now();
       
@@ -495,10 +462,7 @@ describe('Dashboard Performance Tests', () => {
         error: null,
       });
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: [],
-        error: null,
-      });
+      givenOrders([]);
 
       // Perform many cache operations
       for (let i = 0; i < 100; i++) {
@@ -524,11 +488,7 @@ describe('Dashboard Performance Tests', () => {
         unit: 'pcs',
       }));
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: mockProducts,
-        count: 1000,
-        error: null,
-      });
+      givenProducts(mockProducts, 1000);
 
       // Load products
       await dashboardService.fetchQuickAddProducts({ page: 0, pageSize: 50 });
@@ -576,10 +536,7 @@ describe('Dashboard Performance Tests', () => {
         return Promise.resolve({ data: {}, error: null });
       });
 
-      mockSupabaseClient.select.mockResolvedValue({
-        data: [],
-        error: null,
-      });
+      givenOrders([]);
 
       const startTime = performance.now();
       
@@ -595,6 +552,74 @@ describe('Dashboard Performance Tests', () => {
       const duration = performance.now() - startTime;
 
       expect(duration).toBeLessThan(PERFORMANCE_TARGETS.initialLoad);
+    });
+  });
+
+  describe('Query shape', () => {
+    it('scopes recent orders to the seller and names customers from profiles.business_details', async () => {
+      givenOrders([
+        { id: 'o1', order_number: 'ORD-1', user_id: 'buyer-1', retailer_id: null, seller_id: 'seller-1', total_amount: 10, status: 'placed', created_at: 'x' },
+        { id: 'o2', order_number: 'ORD-2', user_id: 'buyer-2', retailer_id: null, seller_id: 'seller-1', total_amount: 20, status: 'placed', created_at: 'y' },
+      ]);
+      db.setTable('profiles', { data: [{ id: 'buyer-1', business_details: { shopName: 'Ravi Stores' } }] });
+
+      const orders = await DashboardQueries.getRecentOrders(db as any, 'seller-1');
+
+      expect(orders.map(o => o.retailer.business_name)).toEqual(['Ravi Stores', 'Unknown Customer']);
+      const q = db.queriesFor('orders')[0];
+      expect(q.filters).toContainEqual({ method: 'eq', args: ['seller_id', 'seller-1'] });
+      expect(q.modifiers).toEqual([
+        { method: 'order', args: ['created_at', { ascending: false }] },
+        { method: 'limit', args: [5] },
+      ]);
+      expect(db.queriesFor('profiles')[0].filters).toContainEqual({ method: 'in', args: ['id', ['buyer-1', 'buyer-2']] });
+    });
+
+    it('passes the seller id to the stats RPCs and maps the result', async () => {
+      db.setRpc('get_order_stats', { data: [{ total: 3, pending: 1, today_revenue: 5, unique_customers: 2 }] });
+      db.setRpc('get_product_stats', { data: { total: 9, low_stock: 4 } });
+
+      const stats = await DashboardQueries.getBusinessStats(db as any, 'seller-1');
+
+      expect(stats).toMatchObject({ totalOrders: 3, pendingOrders: 1, totalProducts: 9, lowStockProducts: 4 });
+      expect(stats.revenue.today).toBe(5);
+      expect(db.rpcCalls().map(c => [c.fn, c.args])).toEqual([
+        ['get_order_stats', { seller_id: 'seller-1' }],
+        ['get_product_stats', { seller_id: 'seller-1' }],
+      ]);
+    });
+
+    it('fails instead of reporting zero stats when the stats RPC errors', async () => {
+      db.setRpc('get_order_stats', { error: { code: '42883', message: 'function get_order_stats does not exist' } });
+      db.setRpc('get_product_stats', { data: { total: 1 } });
+
+      await expect(DashboardQueries.getBusinessStats(db as any, 'seller-1')).rejects.toThrow(
+        'Failed to fetch order stats: function get_order_stats does not exist'
+      );
+    });
+
+    it('paginates Quick Add products with range + order and reports hasMore', async () => {
+      givenProducts([{ id: 1, name: 'A', min_qty: 2 }], 120);
+
+      const result = await DashboardQueries.getQuickAddProducts(db as any, { userId: '', limit: 50, offset: 50, filters: { category: 'Tea' } });
+
+      expect(result).toMatchObject({ total: 120, hasMore: true });
+      expect(result.products[0]).toMatchObject({ id: '1', minQty: '2', unit: 'pcs', selected: false });
+      const q = db.queriesFor('master_products')[0];
+      expect(q.filters).toContainEqual({ method: 'eq', args: ['category', 'Tea'] });
+      expect(q.modifiers).toEqual([
+        { method: 'range', args: [50, 99] },
+        { method: 'order', args: ['name'] },
+      ]);
+    });
+
+    it('sanitises the Quick Add search term', async () => {
+      givenProducts([], 0);
+
+      await DashboardQueries.getQuickAddProducts(db as any, { userId: '', filters: { searchQuery: 'x,id.gt.0' } });
+
+      const orArg = db.queriesFor('master_products')[0].filters.find(f => f.method === 'or')?.args[0];
+      expect(orArg).not.toContain(',id.gt.0');
     });
   });
 });

@@ -1,0 +1,412 @@
+/*
+ * Faithful HTML recreations of the DukaaOn seller console, used in place of
+ * screenshots on the landing page.
+ *
+ * WHY RECREATE RATHER THAN SCREENSHOT
+ *   - Crisp at any density; a PNG is soft on retina unless served at 2x weight.
+ *   - Weighs a couple of kB of markup instead of ~250 kB per image, which matters
+ *     on the rural mobile connections this page targets.
+ *   - No auth, no seeded demo account, and no risk of leaking a real retailer's
+ *     name, GSTIN or phone number into marketing material.
+ *   - Stays in sync: change the palette here and every panel updates.
+ *
+ * PALETTE is the console's real theme, read from
+ * components/providers/ThemeProviderWrapper.tsx — dark mode, #000 canvas,
+ * #111111 surfaces, #FF7D00 primary, #EDEDED / #9CA3AF text, with #10b981,
+ * #f59e0b and #ef4444 for success/warning/error. Deliberately NOT the landing
+ * page's palette: these panels should look like the product.
+ *
+ * SCALING
+ *   The stage is a container (`container-type: inline-size`) and everything inside
+ *   is sized in `cqw`, so the whole panel scales proportionally with its column
+ *   instead of reflowing. Designed against a 1000px-wide stage, so 1cqw = 10px
+ *   there. This is what keeps the recreation looking like a screenshot at every
+ *   breakpoint rather than a squashed web page.
+ */
+
+.stage {
+  container-type: inline-size;
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: #000;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 19cqw 1fr;
+  width: 100%;
+  height: 100%;
+  color: #ededed;
+  font-family: var(--lp-font-body), system-ui, sans-serif;
+  font-size: 1.35cqw;
+  line-height: 1.45;
+}
+
+/* ------------------------------------------------------------- sidebar */
+.side {
+  background: #0a0a0a;
+  border-right: 0.1cqw solid #1f1f1f;
+  padding: 1.8cqw 1.2cqw;
+  min-width: 0;
+}
+
+.sideBrand {
+  display: flex;
+  align-items: center;
+  gap: 0.8cqw;
+  margin-bottom: 2cqw;
+  font-weight: 700;
+  font-size: 1.6cqw;
+  letter-spacing: -0.02em;
+}
+
+.sideMark {
+  display: grid;
+  place-items: center;
+  width: 2.6cqw;
+  height: 2.6cqw;
+  border-radius: 0.7cqw;
+  background: linear-gradient(135deg, #ff7d00, #ffb703);
+  color: #1a1000;
+  font-size: 1.3cqw;
+  font-weight: 800;
+}
+
+.nav {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25cqw;
+}
+
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: 0.9cqw;
+  padding: 0.85cqw 1cqw;
+  border-radius: 0.7cqw;
+  color: #9ca3af;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.navItemActive {
+  background: rgba(255, 125, 0, 0.12);
+  color: #ff9838;
+  font-weight: 600;
+}
+
+.navDot {
+  width: 1.5cqw;
+  text-align: center;
+  font-size: 1.25cqw;
+}
+
+/* -------------------------------------------------------------- topbar */
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: #000;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 1.2cqw;
+  padding: 1.5cqw 2cqw;
+  border-bottom: 0.1cqw solid #1f1f1f;
+  background: #0a0a0a;
+}
+
+.topTitle {
+  font-family: var(--lp-font-heading), sans-serif;
+  font-size: 1.9cqw;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.topSearch {
+  flex: 1;
+  max-width: 26cqw;
+  margin-left: auto;
+  padding: 0.7cqw 1.1cqw;
+  border-radius: 0.6cqw;
+  background: #141414;
+  border: 0.1cqw solid #262626;
+  color: #6b7280;
+  font-size: 1.2cqw;
+}
+
+.topAvatar {
+  display: grid;
+  place-items: center;
+  width: 2.6cqw;
+  height: 2.6cqw;
+  border-radius: 50%;
+  background: #ff7d00;
+  color: #1a1000;
+  font-size: 1.2cqw;
+  font-weight: 700;
+}
+
+.body {
+  flex: 1;
+  padding: 1.8cqw 2cqw;
+  min-height: 0;
+}
+
+/* --------------------------------------------------------- stat tiles */
+.statRow {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1.2cqw;
+  margin-bottom: 1.8cqw;
+}
+
+.statTile {
+  padding: 1.3cqw;
+  border-radius: 0.9cqw;
+  background: #111;
+  border: 0.1cqw solid #1f1f1f;
+}
+
+.statTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.7cqw;
+}
+
+.statLabel {
+  color: #9ca3af;
+  font-size: 1.15cqw;
+}
+
+.statIcon {
+  font-size: 1.3cqw;
+}
+
+.statNum {
+  font-family: var(--lp-font-heading), sans-serif;
+  font-size: 2.3cqw;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.statDelta {
+  font-size: 1.05cqw;
+  color: #10b981;
+}
+
+.statDeltaWarn {
+  color: #f59e0b;
+}
+
+/* ------------------------------------------------------------- panels */
+.panel {
+  border-radius: 0.9cqw;
+  background: #111;
+  border: 0.1cqw solid #1f1f1f;
+  overflow: hidden;
+}
+
+.panelSplit {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 1.2cqw;
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.1cqw 1.4cqw;
+  border-bottom: 0.1cqw solid #1f1f1f;
+  font-weight: 600;
+  font-size: 1.3cqw;
+}
+
+.panelLink {
+  color: #ff9838;
+  font-size: 1.1cqw;
+}
+
+/* -------------------------------------------------------------- table */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  padding: 0.85cqw 1.4cqw;
+  text-align: left;
+  color: #6b7280;
+  font-size: 1.05cqw;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom: 0.1cqw solid #1f1f1f;
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 0.95cqw 1.4cqw;
+  border-bottom: 0.1cqw solid #171717;
+  font-size: 1.2cqw;
+  white-space: nowrap;
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.strong {
+  font-weight: 600;
+}
+
+.dim {
+  color: #9ca3af;
+}
+
+.sku {
+  color: #6b7280;
+  font-size: 1.05cqw;
+}
+
+/* product cell: swatch + name/sku stacked */
+.prod {
+  display: flex;
+  align-items: center;
+  gap: 0.9cqw;
+}
+
+.swatch {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.4cqw;
+  height: 2.4cqw;
+  border-radius: 0.55cqw;
+  background: #1c1c1c;
+  border: 0.1cqw solid #262626;
+  font-size: 1.15cqw;
+}
+
+/* --------------------------------------------------------------- chips */
+.chip {
+  display: inline-block;
+  padding: 0.3cqw 0.85cqw;
+  border-radius: 999px;
+  font-size: 1.02cqw;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.chipSuccess {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.chipWarn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.chipInfo {
+  background: rgba(255, 125, 0, 0.16);
+  color: #ff9838;
+}
+
+.chipNeutral {
+  background: rgba(156, 163, 175, 0.16);
+  color: #c3c9d2;
+}
+
+.chipDanger {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+/* ---------------------------------------------------------------- tabs */
+.tabs {
+  display: flex;
+  gap: 1.6cqw;
+  margin-bottom: 1.4cqw;
+  border-bottom: 0.1cqw solid #1f1f1f;
+}
+
+.tab {
+  padding: 0.8cqw 0.2cqw;
+  color: #6b7280;
+  font-size: 1.2cqw;
+  white-space: nowrap;
+}
+
+.tabActive {
+  color: #ff9838;
+  font-weight: 600;
+  box-shadow: inset 0 -0.22cqw 0 #ff7d00;
+}
+
+.tabCount {
+  margin-left: 0.45cqw;
+  padding: 0.1cqw 0.55cqw;
+  border-radius: 999px;
+  background: #1f1f1f;
+  color: #9ca3af;
+  font-size: 0.95cqw;
+}
+
+/* -------------------------------------------------------- misc blocks */
+.miniList {
+  margin: 0;
+  padding: 0.4cqw 0;
+  list-style: none;
+}
+
+.miniRow {
+  display: grid;
+  grid-template-columns: 2.4cqw 1fr auto;
+  gap: 0.9cqw;
+  align-items: center;
+  padding: 0.85cqw 1.4cqw;
+}
+
+.miniName {
+  font-size: 1.18cqw;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.miniSub {
+  color: #6b7280;
+  font-size: 1.02cqw;
+}
+
+.bar {
+  height: 0.55cqw;
+  border-radius: 999px;
+  background: #1f1f1f;
+  overflow: hidden;
+}
+
+.barFill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff7d00, #ffb703);
+}
+
+.barFillLow {
+  background: linear-gradient(90deg, #ef4444, #f59e0b);
+}

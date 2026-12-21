@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Credit Risk AI Service
  * 
@@ -621,7 +620,7 @@ export class CreditRiskAI extends BaseAIService {
     const orderValueScore = Math.min(100, (avgOrderValue / 50000) * 100);
 
     // 4. Delay Pattern Score (20% weight)
-    const avgDelay = paidInvoices.reduce((sum, p) => sum + Math.max(0, p.daysDelayed), 0) / paidInvoices.length;
+    const avgDelay = this.delayStats(paymentHistory).averageDelay;
     const delayPatternScore = Math.max(0, 100 - (avgDelay * 2));
 
     // 5. Relationship Duration Score (10% weight)
@@ -635,6 +634,23 @@ export class CreditRiskAI extends BaseAIService {
       delayPatternScore,
       relationshipDurationScore,
     };
+  }
+
+  /**
+   * Average delay (days past due, >= 0) and share of late invoices.
+   *
+   * Uses paid invoices when there are any. A customer with history but nothing paid yet
+   * is judged on the unpaid invoices that are already past due (their delay so far);
+   * unpaid invoices not yet due carry no delay information. With no sample at all both
+   * values are 0 instead of NaN (0 / 0).
+   */
+  private delayStats(paymentHistory: PaymentHistory[]): { averageDelay: number; lateRate: number } {
+    const paid = paymentHistory.filter(p => p.isPaid);
+    const sample = paid.length > 0 ? paid : paymentHistory.filter(p => !p.isPaid && p.daysDelayed > 0);
+    if (sample.length === 0) return { averageDelay: 0, lateRate: 0 };
+    const averageDelay = sample.reduce((sum, p) => sum + Math.max(0, p.daysDelayed), 0) / sample.length;
+    const lateRate = sample.filter(p => p.daysDelayed > 0).length / sample.length;
+    return { averageDelay, lateRate };
   }
 
   private determineRiskLevel(score: number): 'low' | 'medium' | 'high' | 'critical' {
@@ -753,8 +769,7 @@ export class CreditRiskAI extends BaseAIService {
 
     // Calculate expected delay
     const paidInvoices = paymentHistory.filter(p => p.isPaid);
-    const avgDelay = paidInvoices.reduce((sum, p) => sum + Math.max(0, p.daysDelayed), 0) / paidInvoices.length;
-    
+    const { averageDelay: avgDelay, lateRate: latePaymentRate } = this.delayStats(paymentHistory);
     // Adjust for invoice amount (larger invoices tend to be paid later)
     const avgInvoiceAmount = paymentHistory.reduce((sum, p) => sum + p.amount, 0) / paymentHistory.length;
     const amountFactor = invoice.total_amount > avgInvoiceAmount ? 1.2 : 0.8;
@@ -762,7 +777,6 @@ export class CreditRiskAI extends BaseAIService {
     const expectedDelay = Math.round(avgDelay * amountFactor);
 
     // Calculate delay probability
-    const latePaymentRate = paidInvoices.filter(p => p.daysDelayed > 0).length / paidInvoices.length;
     const delayProbability = Math.min(0.95, Math.max(0.05, latePaymentRate));
 
     // Calculate predicted payment date
@@ -829,14 +843,11 @@ export class CreditRiskAI extends BaseAIService {
     invoice: any,
     paymentHistory: PaymentHistory[]
   ): PaymentPredictionFactors {
-    const paidInvoices = paymentHistory.filter(p => p.isPaid);
-
+    const stats = this.delayStats(paymentHistory);
     // Historical delay pattern
-    const avgDelay = paidInvoices.reduce((sum, p) => sum + Math.max(0, p.daysDelayed), 0) / paidInvoices.length;
-    const historicalDelayPattern = Math.max(0, 100 - (avgDelay * 2));
-
+    const historicalDelayPattern = Math.max(0, 100 - (stats.averageDelay * 2));
     // Customer payment behavior
-    const onTimeRate = paidInvoices.filter(p => p.daysDelayed <= 0).length / paidInvoices.length;
+    const onTimeRate = 1 - stats.lateRate;
     const customerPaymentBehavior = onTimeRate * 100;
 
     // Invoice amount factor

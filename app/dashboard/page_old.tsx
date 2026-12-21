@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -529,7 +528,7 @@ export default function DashboardPage() {
           Welcome back, {sellerDetails?.owner_name || user?.email}
         </Typography>
         <Typography variant="body1" color="text.secondary">
-          Here's what's happening with your business today
+          Here&apos;s what&apos;s happening with your business today
         </Typography>
       </Box>
 
@@ -780,7 +779,7 @@ export default function DashboardPage() {
               
               {quickAddProducts.filter(p => p.selected).length === 0 && (
                 <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>
-                  No products selected. Click "Browse Products" to get started.
+                  No products selected. Click &quot;Browse Products&quot; to get started.
                 </Typography>
               )}
             </CardContent>

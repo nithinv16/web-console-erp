@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Change Subscription Plan
  * Upgrade or downgrade subscription with prorated billing
@@ -10,10 +9,10 @@ import { subscriptionBillingService } from '@/lib/services/subscription-billing'
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
     const body = await request.json();
 
     const { new_plan_id, effective_date } = body;
@@ -43,7 +42,7 @@ export async function POST(
     return NextResponse.json(
       {
         error: 'Failed to change subscription plan',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

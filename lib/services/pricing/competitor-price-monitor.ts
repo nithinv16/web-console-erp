@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Competitor Price Monitor
  * 

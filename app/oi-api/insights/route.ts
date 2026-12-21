@@ -1,17 +1,43 @@
-// @ts-nocheck
 import { NextRequest } from 'next/server'
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime'
+import { requireCompanyContext } from '@/lib/api/route-guard'
 
 export const dynamic = 'force-dynamic'
 
 // POST /oi-api/insights (kept off the /api prefix so it reaches Next.js in all environments)
+/** Reject oversized prompts so an anonymous caller cannot drive Bedrock spend. */
+const MAX_BODY_BYTES = 128 * 1024
+const MAX_RULE_INSIGHTS = 50
+
 export async function POST(req: NextRequest) {
+  // SECURITY: this route had no authentication, so anyone could invoke a paid
+  // Bedrock model with arbitrary input. It now requires a company member.
+  const auth = await requireCompanyContext()
+  if (!auth.ok) return auth.response
+
+  const rawBody = await req.text()
+
+  if (rawBody.length > MAX_BODY_BYTES) {
+    return Response.json(
+      { error: 'Request body too large' },
+      { status: 413 }
+    )
+  }
+
   let body: { metrics?: unknown; ruleInsights?: string[] }
   try {
-    body = await req.json()
+    body = JSON.parse(rawBody)
   } catch {
     return Response.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
+
+  if (!body || typeof body !== 'object' || body.metrics === undefined) {
+    return Response.json({ error: 'metrics is required' }, { status: 400 })
+  }
+
+  const ruleInsights = Array.isArray(body.ruleInsights)
+    ? body.ruleInsights.filter((i): i is string => typeof i === 'string').slice(0, MAX_RULE_INSIGHTS)
+    : []
 
   const accessKeyId = process.env.AWS_ACCESS_KEY_ID
   const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY
@@ -27,9 +53,10 @@ export async function POST(req: NextRequest) {
 
   const instructions = [
     'You are a senior operations analyst for an FMCG distributor in India.',
-    'You review cross-module metrics (sales, credit, collections, field force, stock, schemes, market signals)',
+    'You review the seller\'s own metrics (sales, credit and collections, customer visits, stock)',
     'and write a crisp morning briefing for the distributor owner.',
-    'Only refer to numbers present in the input. Use Indian currency shorthand (L = lakh, K = thousand).',
+    'Only refer to numbers present in the input; if a metric is zero or null, say there is no data rather than guessing.',
+    'Never invent schemes, competitors, staff names or market events. Use Indian currency shorthand (L = lakh, K = thousand).',
     'Structure: 2-3 sentence situation summary, then the 3 highest-impact actions for today.',
     'Be direct and specific. No fluff, no disclaimers.'
   ].join(' ')
@@ -54,7 +81,7 @@ export async function POST(req: NextRequest) {
       messages: [
         {
           role: 'user',
-          content: `Business metrics JSON:\n${JSON.stringify(body.metrics)}\n\nSystem-detected signals:\n${(body.ruleInsights || []).join('\n')}`
+          content: `Business metrics JSON:\n${JSON.stringify(body.metrics)}\n\nSystem-detected signals:\n${ruleInsights.join('\n')}`
         }
       ]
     }
@@ -77,6 +104,10 @@ export async function POST(req: NextRequest) {
     return Response.json({ aiAvailable: true, narrative })
   } catch (err: any) {
     console.error('[OI Insights] Bedrock error:', err?.message || err)
-    return Response.json({ aiAvailable: true, narrative: null, error: `AWS Bedrock AI failed: ${err?.message || err}` }, { status: 502 })
+    // Do not echo provider/internal error details to the caller.
+    return Response.json(
+      { aiAvailable: true, narrative: null, error: 'AI narrative generation failed' },
+      { status: 502 }
+    )
   }
 }

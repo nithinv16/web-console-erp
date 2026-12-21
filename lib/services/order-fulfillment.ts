@@ -1,9 +1,9 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { Database } from '@/types/database'
 import { InventoryService } from './inventory'
+import { callErpCommand } from './erp-rpc'
 import { PickedItem } from '@/components/sales/PickingList'
 import { PackingData } from '@/components/sales/PackingSlip'
 
@@ -252,6 +252,27 @@ export class OrderFulfillmentService extends BaseService<SalesOrderRow> {
     userId: string
   ): Promise<void> {
     try {
+      // Preferred path: consume the reservation, write the outbound ledger entries
+      // and advance the status in one transaction. This also removes the ordering
+      // hazard where shipping was rejected against the order's own reservation.
+      const rpc = await callErpCommand(this.supabase, 'erp_ship_order', {
+        p_seller_id: companyId,
+        p_order_id: orderId,
+        p_user_id: userId,
+        p_carrier: shipmentData.carrier ?? null,
+        p_tracking_number: shipmentData.tracking_number ?? null,
+      })
+
+      if (rpc.available) {
+        await this.logAudit(companyId, userId, 'create_shipment', 'sales_order', orderId, {
+          shipment_number: shipmentData.shipment_number,
+          carrier: shipmentData.carrier,
+          tracking_number: shipmentData.tracking_number,
+        })
+        return
+      }
+
+      // Fallback when the transactional migration is not applied.
       // Get order with items
       const { data: order, error: orderError } = await this.supabase
         .from('sales_orders')
@@ -282,28 +303,52 @@ export class OrderFulfillmentService extends BaseService<SalesOrderRow> {
       const items = order.sales_order_items as any[]
       for (const item of items) {
         if (item.shipped_quantity > 0) {
-          // Create outbound inventory transaction
-          await this.inventoryService.recordTransaction(
-            companyId,
-            {
-              product_id: item.product_id,
-              warehouse_id: order.warehouse_id,
-              transaction_type: 'out',
-              quantity: item.shipped_quantity,
-              reference_type: 'sales_order',
-              reference_id: orderId,
-              notes: `Shipped via ${shipmentData.carrier} - Tracking: ${shipmentData.tracking_number}`,
-            },
-            userId
-          )
-
-          // Release reserved inventory
+          // ORDER MATTERS: the reservation is released BEFORE the outbound movement.
+          //
+          // recordTransaction('out') checks `available_quantity`, which excludes
+          // this order's own reservation. Recording first therefore made a fully
+          // reserved order fail its own shipment with "Insufficient inventory"
+          // whenever the reserved stock was the only stock on hand.
           await this.inventoryService.releaseReservedInventory(
             companyId,
             item.product_id,
             order.warehouse_id,
             item.shipped_quantity
           )
+
+          try {
+            // Create outbound inventory transaction
+            await this.inventoryService.recordTransaction(
+              companyId,
+              {
+                product_id: item.product_id,
+                warehouse_id: order.warehouse_id,
+                transaction_type: 'out',
+                quantity: item.shipped_quantity,
+                reference_type: 'sales_order',
+                reference_id: orderId,
+                notes: `Shipped via ${shipmentData.carrier} - Tracking: ${shipmentData.tracking_number}`,
+              },
+              userId
+            )
+          } catch (movementError) {
+            // Re-apply the reservation so a failed movement does not silently free
+            // stock that is still committed to this order.
+            try {
+              await this.inventoryService.reserveInventory(
+                companyId,
+                item.product_id,
+                order.warehouse_id,
+                item.shipped_quantity
+              )
+            } catch (reReserveError) {
+              console.error(
+                '[Fulfillment] Failed to restore reservation after shipment error',
+                { orderId, productId: item.product_id, reReserveError }
+              )
+            }
+            throw movementError
+          }
         }
       }
 
@@ -470,24 +515,15 @@ export class OrderFulfillmentService extends BaseService<SalesOrderRow> {
     orderId: string
   ): Promise<any> {
     try {
-      // This would integrate with carrier APIs (FedEx, UPS, DHL, etc.)
-      // For now, return mock data
+      // No carrier tracking integration exists. Previously this returned an
+      // invented "in transit" timeline for every order.
       return {
-        status: 'in_transit',
-        current_location: 'Distribution Center',
-        estimated_delivery: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
-        tracking_events: [
-          {
-            timestamp: new Date().toISOString(),
-            location: 'Origin Facility',
-            status: 'Picked up',
-          },
-          {
-            timestamp: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
-            location: 'Distribution Center',
-            status: 'In transit',
-          },
-        ],
+        status: 'unknown',
+        current_location: null,
+        estimated_delivery: null,
+        tracking_events: [],
+        insufficientData: true,
+        message: 'Carrier tracking is not integrated; check the carrier website with the AWB number',
       }
     } catch (error) {
       throw new ApiError(

@@ -25,6 +25,7 @@ import {
 } from '@mui/icons-material'
 import { SalesOrder, Product, Customer, Company } from '@/types/erp'
 import { formatDate, formatCurrency } from '@/lib/utils/formatting'
+import { useDocumentNumber, documentNumberErrorMessage } from '@/hooks/useDocumentNumber'
 
 interface DeliveryNoteProps {
   salesOrder: SalesOrder
@@ -57,8 +58,13 @@ export default function DeliveryNote({
   onComplete,
   onCancel,
 }: DeliveryNoteProps) {
-  const [deliveryData, setDeliveryData] = useState<DeliveryNoteData>({
-    delivery_note_number: generateDeliveryNoteNumber(),
+  // Allocated from erp_next_document_number on first print/save; never random.
+  const {
+    documentNumber: deliveryNoteNumber,
+    allocating: allocatingNumber,
+    ensureDocumentNumber,
+  } = useDocumentNumber('delivery_note', 'DN')
+  const [deliveryData, setDeliveryData] = useState<Omit<DeliveryNoteData, 'delivery_note_number'>>({
     delivered_by: '',
     delivery_date: new Date().toISOString().split('T')[0],
     received_by: '',
@@ -67,19 +73,18 @@ export default function DeliveryNote({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
-  function generateDeliveryNoteNumber(): string {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-    const random = Math.floor(Math.random() * 10000)
-      .toString()
-      .padStart(4, '0')
-    return `DN-${today}-${random}`
-  }
-
   const getProduct = (productId: string) => {
     return products.find((p) => p.id === productId)
   }
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    try {
+      setError(null)
+      await ensureDocumentNumber()
+    } catch (err) {
+      setError(documentNumberErrorMessage('delivery note', err))
+      return
+    }
     window.print()
   }
 
@@ -94,7 +99,15 @@ export default function DeliveryNote({
         return
       }
 
-      await onComplete(deliveryData)
+      let delivery_note_number: string
+      try {
+        delivery_note_number = await ensureDocumentNumber()
+      } catch (err) {
+        setError(documentNumberErrorMessage('delivery note', err))
+        return
+      }
+
+      await onComplete({ ...deliveryData, delivery_note_number })
     } catch (err: any) {
       setError(err.message || 'Failed to complete delivery')
     } finally {
@@ -181,7 +194,7 @@ export default function DeliveryNote({
           <Grid item xs={12} md={6}>
             <Box>
               <Typography variant="body2">
-                <strong>Delivery Note #:</strong> {deliveryData.delivery_note_number}
+                <strong>Delivery Note #:</strong> {deliveryNoteNumber || 'Assigned when printed or saved'}
               </Typography>
               <Typography variant="body2">
                 <strong>Sales Order #:</strong> {salesOrder.so_number}
@@ -421,6 +434,7 @@ export default function DeliveryNote({
         <Button
           variant="outlined"
           onClick={handlePrint}
+          disabled={allocatingNumber}
           startIcon={<PrintIcon />}
         >
           Print Delivery Note
@@ -428,7 +442,7 @@ export default function DeliveryNote({
         <Button
           variant="contained"
           onClick={handleSubmit}
-          disabled={submitting}
+          disabled={submitting || allocatingNumber}
           startIcon={
             submitting ? <CircularProgress size={20} /> : <CheckIcon />
           }

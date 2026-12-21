@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Unit tests for Warehouse Service
  * These tests verify warehouse management, capacity calculations, and selection logic
@@ -7,37 +6,28 @@
 import { WarehouseService } from '../warehouse'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import type { Database } from '@/types/database'
+import { queue, type SupabaseMock } from '@/lib/__tests__/helpers/supabase-mock'
 
-type Warehouse = Database['public']['Tables']['warehouses']['Row']
+type Warehouse = Database['public']['Tables']['warehouses']['Row'] & Record<string, any>
 
-// Mock Supabase client
-const mockSupabase = {
-  from: jest.fn(),
-}
+jest.mock('@/lib/supabase', () => {
+  const { createSupabaseMock } = jest.requireActual('@/lib/__tests__/helpers/supabase-mock')
+  const client = createSupabaseMock()
+  return { createClient: () => client, supabase: client, __client: client }
+})
+
+const db: SupabaseMock = (jest.requireMock('@/lib/supabase') as any).__client
+
+/** All recorded calls of a filter/modifier method across the warehouse queries. */
+const callsOf = (method: string) =>
+  db.queriesFor('warehouses').flatMap(q => [...q.filters, ...q.modifiers]).filter(f => f.method === method).map(f => f.args)
 
 describe('WarehouseService', () => {
   let warehouseService: WarehouseService
-  let mockQuery: any
 
   beforeEach(() => {
-    // Reset mocks
-    jest.clearAllMocks()
-    
-    // Create mock query chain
-    mockQuery = {
-      select: jest.fn().mockReturnThis(),
-      insert: jest.fn().mockReturnThis(),
-      update: jest.fn().mockReturnThis(),
-      eq: jest.fn().mockReturnThis(),
-      order: jest.fn().mockReturnThis(),
-      single: jest.fn().mockReturnThis(),
-    }
-
-    mockSupabase.from.mockReturnValue(mockQuery)
-    
-    // Create service instance with mocked supabase
+    db.reset()
     warehouseService = new WarehouseService()
-    ;(warehouseService as any).supabase = mockSupabase
   })
 
   describe('Warehouse Capacity Calculations', () => {
@@ -67,7 +57,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const result = await warehouseService.getByCompany('company-1')
 
@@ -91,7 +81,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const result = await warehouseService.getByCompany('company-1')
 
@@ -125,7 +115,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const result = await warehouseService.getByCompany('company-1')
 
@@ -146,7 +136,7 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single.mockResolvedValue({ data: mockWarehouse, error: null })
+      db.setTable('warehouses', { data: mockWarehouse, error: null })
 
       const hasCapacity = await warehouseService.hasCapacity('1', 200)
       expect(hasCapacity).toBe(true)
@@ -168,7 +158,7 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single.mockResolvedValue({ data: mockWarehouse, error: null })
+      db.setTable('warehouses', { data: mockWarehouse, error: null })
 
       const hasCapacity = await warehouseService.hasCapacity('1', 10000)
       expect(hasCapacity).toBe(true)
@@ -204,7 +194,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const alerts = await warehouseService.getCapacityAlerts('company-1')
 
@@ -228,7 +218,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const alerts = await warehouseService.getCapacityAlerts('company-1')
 
@@ -252,7 +242,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const alerts = await warehouseService.getCapacityAlerts('company-1')
 
@@ -296,7 +286,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const alerts = await warehouseService.getCapacityAlerts('company-1')
 
@@ -334,12 +324,12 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const result = await warehouseService.getByCompany('company-1')
 
       expect(result).toHaveLength(2)
-      expect(mockQuery.eq).toHaveBeenCalledWith('company_id', 'company-1')
+      expect(callsOf('eq')).toContainEqual(['company_id', 'company-1'])
     })
 
     it('should get only active warehouses', async () => {
@@ -357,13 +347,13 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const result = await warehouseService.getActiveByCompany('company-1')
 
       expect(result).toHaveLength(1)
-      expect(mockQuery.eq).toHaveBeenCalledWith('company_id', 'company-1')
-      expect(mockQuery.eq).toHaveBeenCalledWith('status', 'active')
+      expect(callsOf('eq')).toContainEqual(['company_id', 'company-1'])
+      expect(callsOf('eq')).toContainEqual(['status', 'active'])
     })
 
     it('should get warehouse by code', async () => {
@@ -379,17 +369,17 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single.mockResolvedValue({ data: mockWarehouse, error: null })
+      db.setTable('warehouses', { data: mockWarehouse, error: null })
 
       const result = await warehouseService.getByCode('company-1', 'WH-001')
 
       expect(result).toEqual(mockWarehouse)
-      expect(mockQuery.eq).toHaveBeenCalledWith('company_id', 'company-1')
-      expect(mockQuery.eq).toHaveBeenCalledWith('code', 'WH-001')
+      expect(callsOf('eq')).toContainEqual(['company_id', 'company-1'])
+      expect(callsOf('eq')).toContainEqual(['code', 'WH-001'])
     })
 
     it('should return null when warehouse code not found', async () => {
-      mockQuery.single.mockResolvedValue({ 
+      db.setTable('warehouses', { 
         data: null, 
         error: { code: 'PGRST116' } 
       })
@@ -400,11 +390,11 @@ describe('WarehouseService', () => {
     })
 
     it('should order warehouses by name', async () => {
-      mockQuery.select.mockResolvedValue({ data: [], error: null })
+      db.setTable('warehouses', { data: [], error: null })
 
       await warehouseService.getByCompany('company-1')
 
-      expect(mockQuery.order).toHaveBeenCalledWith('name')
+      expect(callsOf('order')).toContainEqual(['name'])
     })
   })
 
@@ -446,7 +436,7 @@ describe('WarehouseService', () => {
         },
       ]
 
-      mockQuery.select.mockResolvedValue({ data: mockWarehouses, error: null })
+      db.setTable('warehouses', { data: mockWarehouses, error: null })
 
       const stats = await warehouseService.getStatistics('company-1')
 
@@ -460,7 +450,7 @@ describe('WarehouseService', () => {
     })
 
     it('should handle empty warehouse list', async () => {
-      mockQuery.select.mockResolvedValue({ data: [], error: null })
+      db.setTable('warehouses', { data: [], error: null })
 
       const stats = await warehouseService.getStatistics('company-1')
 
@@ -510,7 +500,7 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single.mockResolvedValue({ data: existingWarehouse, error: null })
+      db.setTable('warehouses', { data: existingWarehouse, error: null })
 
       const newWarehouse = {
         company_id: 'company-1',
@@ -546,12 +536,12 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single
-        .mockResolvedValueOnce({ data: warehouse, error: null }) // getById
-        .mockResolvedValueOnce({ data: warehouse, error: null }) // getByCode
-
       const updatedWarehouse = { ...warehouse, name: 'Updated Name' }
-      mockQuery.single.mockResolvedValueOnce({ data: updatedWarehouse, error: null })
+      db.setTable('warehouses', queue(
+        { data: warehouse, error: null }, // getById
+        { data: warehouse, error: null }, // getByCode
+        { data: updatedWarehouse, error: null }, // update
+      ))
 
       const result = await warehouseService.updateWarehouse('1', { 
         code: 'WH-001',
@@ -559,6 +549,39 @@ describe('WarehouseService', () => {
       })
 
       expect(result.name).toBe('Updated Name')
+    })
+  })
+
+  describe('Error handling', () => {
+    it('wraps database errors when listing warehouses', async () => {
+      db.setTable('warehouses', { data: null, error: { message: 'permission denied' } })
+
+      await expect(warehouseService.getByCompany('company-1')).rejects.toMatchObject({
+        code: ErrorCode.DATABASE_ERROR,
+        message: 'Failed to fetch warehouses',
+      })
+    })
+
+    it('rejects a code change that collides with another warehouse', async () => {
+      const mine = { id: '1', company_id: 'company-1', code: 'WH-001' }
+      const other = { id: '2', company_id: 'company-1', code: 'WH-002' }
+      db.setTable('warehouses', queue({ data: mine }, { data: other }))
+
+      await expect(warehouseService.updateWarehouse('1', { code: 'WH-002' })).rejects.toMatchObject({
+        code: ErrorCode.CONFLICT,
+      })
+      expect(db.queriesFor('warehouses', 'update')).toHaveLength(0)
+    })
+
+    it('rejects a non-positive capacity on update', async () => {
+      await expect(warehouseService.updateWarehouse('1', { capacity: 0 })).rejects.toMatchObject({
+        code: ErrorCode.VALIDATION_ERROR,
+      })
+    })
+
+    it('throws NOT_FOUND from hasCapacity for a missing warehouse', async () => {
+      db.setTable('warehouses', { data: [] })
+      await expect(warehouseService.hasCapacity('missing', 1)).rejects.toMatchObject({ code: ErrorCode.NOT_FOUND })
     })
   })
 
@@ -576,13 +599,12 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single
-        .mockResolvedValueOnce({ data: warehouse, error: null })
-        .mockResolvedValueOnce({ data: { ...warehouse, status: 'inactive' }, error: null })
+      db.setTable('warehouses:update', ({ payload }) => ({ data: { ...warehouse, ...payload }, error: null }))
 
       const result = await warehouseService.deactivate('1')
 
       expect(result.status).toBe('inactive')
+      expect(db.queriesFor('warehouses', 'update')[0].payload).toEqual({ status: 'inactive' })
     })
 
     it('should activate warehouse', async () => {
@@ -598,13 +620,12 @@ describe('WarehouseService', () => {
         updated_at: new Date().toISOString(),
       }
 
-      mockQuery.single
-        .mockResolvedValueOnce({ data: warehouse, error: null })
-        .mockResolvedValueOnce({ data: { ...warehouse, status: 'active' }, error: null })
+      db.setTable('warehouses:update', ({ payload }) => ({ data: { ...warehouse, ...payload }, error: null }))
 
       const result = await warehouseService.activate('1')
 
       expect(result.status).toBe('active')
+      expect(db.queriesFor('warehouses', 'update')[0].payload).toEqual({ status: 'active' })
     })
   })
 })

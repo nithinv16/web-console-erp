@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Real AWS Voice Service
  * 

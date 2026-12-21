@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -45,11 +44,15 @@ import {
   Info as InfoIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { periodClosingService, type FiscalPeriod, type ClosingValidation, type PeriodSummary } from '@/lib/services/period-closing';
 import { toast } from 'react-hot-toast';
 
 export default function PeriodClosingPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [periods, setPeriods] = useState<FiscalPeriod[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
@@ -64,7 +67,7 @@ export default function PeriodClosingPage() {
   const [periodSummary, setPeriodSummary] = useState<PeriodSummary | null>(null);
   const [validating, setValidating] = useState(false);
 
-  const companyId = user?.company_id;
+  const companyId = sellerId;
 
   useEffect(() => {
     if (companyId) {

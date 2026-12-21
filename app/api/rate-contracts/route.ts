@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { rateContractService } from '@/lib/services/rate-contract';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(result);
   } catch (error: any) {
     return NextResponse.json(
-      { error: error.message || 'Failed to fetch rate contracts' },
+      { error: publicErrorMessage(error, 'Failed to fetch rate contracts') },
       { status: 500 }
     );
   }
@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(contract, { status: 201 });
   } catch (error: any) {
     return NextResponse.json(
-      { error: error.message || 'Failed to create rate contract' },
+      { error: publicErrorMessage(error, 'Failed to create rate contract') },
       { status: 500 }
     );
   }

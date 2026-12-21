@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Smart Pricing Engine Service
  * 
@@ -180,25 +179,33 @@ export class SmartPricingEngine extends RuleBasedAIService {
         : product.selling_price * 1.2;
       const maxPrice = avgCompetitorPrice * 1.15; // 15% above average competitor
 
-      // Calculate recommended price based on multiple factors
-      let recommendedPrice = product.selling_price;
+      // Calculate recommended price as a weighted average of per-factor price targets.
+      // Weights are normalised over the factors that have data, so the blend is always a
+      // price between the factor targets (it can no longer collapse to a fraction of one).
+      const currentPrice = Number(product.selling_price) || 0;
+      const factors: Array<{ price: number; weight: number }> = [];
       let reasoning = '';
-
-      // Factor 1: Competitor pricing (40% weight)
+      // Factor 1: Competitor pricing (weight 0.4)
       if (competitorPrices.length > 0) {
-        const competitorFactor = avgCompetitorPrice * 0.4;
-        recommendedPrice = competitorFactor;
+        factors.push({ price: avgCompetitorPrice, weight: 0.4 });
         reasoning += `Competitor avg: ₹${avgCompetitorPrice.toFixed(2)}. `;
       }
-
-      // Factor 2: Demand elasticity (30% weight)
+      // Factor 2: Demand elasticity (weight 0.3). Inelastic demand (|e| < 1) supports a
+      // higher price, elastic demand (|e| > 1) a lower one; capped at +/-10%.
+      let demandPrice = currentPrice;
       if (elasticity !== 0) {
-        const demandFactor = product.selling_price * (1 - elasticity * 0.1) * 0.3;
-        recommendedPrice += demandFactor;
+        const adjustment = Math.max(-0.1, Math.min(0.1, 0.05 * (1 + elasticity)));
+        demandPrice = currentPrice * (1 + adjustment);
         reasoning += `Demand elasticity: ${elasticity.toFixed(2)}. `;
       }
-
-      // Factor 3: Stock level (20% weight)
+      factors.push({ price: demandPrice, weight: 0.3 });
+      // Factor 4: Target margin (weight 0.1)
+      const targetMargin = channel === 'b2b' ? 0.20 : 0.30;
+      const marginBasedPrice = costPrice * (1 + targetMargin);
+      factors.push({ price: marginBasedPrice, weight: 0.1 });
+      const totalWeight = factors.reduce((sum, f) => sum + f.weight, 0);
+      let recommendedPrice = factors.reduce((sum, f) => sum + f.price * f.weight, 0) / totalWeight;
+      // Factor 3: Stock level (multiplier on the blended price)
       if (stockLevel === 'high') {
         recommendedPrice *= 0.95; // 5% discount for high stock
         reasoning += 'High stock - reduce price. ';
@@ -206,13 +213,7 @@ export class SmartPricingEngine extends RuleBasedAIService {
         recommendedPrice *= 1.05; // 5% premium for low stock
         reasoning += 'Low stock - increase price. ';
       }
-
-      // Factor 4: Target margin (10% weight)
-      const targetMargin = channel === 'b2b' ? 0.20 : 0.30;
-      const marginBasedPrice = costPrice * (1 + targetMargin);
-      recommendedPrice = recommendedPrice * 0.9 + marginBasedPrice * 0.1;
-
-      // Ensure price is within bounds
+      // Ensure price is within bounds (the minimum wins if cost + margin exceeds the ceiling)
       recommendedPrice = Math.max(minPrice, Math.min(maxPrice, recommendedPrice));
 
       const expectedMargin = ((recommendedPrice - costPrice) / recommendedPrice) * 100;

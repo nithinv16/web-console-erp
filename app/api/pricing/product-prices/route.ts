@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { PriceListManager } from '@/lib/services/pricing-engine';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/pricing/product-prices
@@ -86,7 +86,7 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json(
-      { error: error.message || 'Failed to create product price' },
+      { error: publicErrorMessage(error, 'Failed to create product price') },
       { status: 500 }
     );
   }

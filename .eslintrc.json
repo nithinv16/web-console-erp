@@ -29,7 +29,7 @@
     "react/no-unknown-property": [
       "error",
       {
-        "ignore": ["style"]
+        "ignore": ["style", "jsx", "global"]
       }
     ],
     "react/forbid-dom-props": [

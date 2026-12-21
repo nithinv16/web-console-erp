@@ -7,17 +7,17 @@
  * Requirements: 16.8
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { reportSchedulerService, type ReportSchedule } from '../report-scheduler';
-import { reportBuilderService } from './report-service';
+// reportBuilderService lives in ../report-builder. It was imported from
+// './report-service', which does not export it, so this module would have thrown
+// as soon as a schedule actually executed.
+import { reportBuilderService } from '../report-builder';
 import { reportExportService } from './report-export';
 import { reportEmailService } from './report-email';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export class ScheduleWorkerService {
   private isRunning = false;
@@ -63,24 +63,54 @@ export class ScheduleWorkerService {
   }
 
   /**
-   * Process all due schedules
+   * Process all due schedules exactly once and report what happened.
+   *
+   * Public so a cron endpoint can actually perform the work and return real
+   * counts. Previously the only entry point was the interval loop started by
+   * start(), which nothing called, so scheduled reports never ran.
+   */
+  async runOnce(): Promise<{
+    due: number;
+    succeeded: number;
+    failed: number;
+    errors: Array<{ scheduleId: string; error: string }>;
+  }> {
+    const summary = {
+      due: 0,
+      succeeded: 0,
+      failed: 0,
+      errors: [] as Array<{ scheduleId: string; error: string }>,
+    };
+
+    const dueSchedules = await this.getDueSchedules();
+    summary.due = dueSchedules.length;
+
+    console.log(`[ScheduleWorker] Found ${dueSchedules.length} due schedules`);
+
+    for (const schedule of dueSchedules) {
+      try {
+        await this.executeSchedule(schedule);
+        summary.succeeded += 1;
+      } catch (error) {
+        summary.failed += 1;
+        summary.errors.push({
+          scheduleId: schedule.id,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        });
+        console.error(`[ScheduleWorker] Error executing schedule ${schedule.id}:`, error);
+        // Continue with other schedules
+      }
+    }
+
+    return summary;
+  }
+
+  /**
+   * Process all due schedules (interval loop entry point)
    */
   private async processSchedules(): Promise<void> {
     try {
-      // Get all active schedules that are due
-      const dueSchedules = await this.getDueSchedules();
-
-      console.log(`Found ${dueSchedules.length} due schedules`);
-
-      // Process each schedule
-      for (const schedule of dueSchedules) {
-        try {
-          await this.executeSchedule(schedule);
-        } catch (error) {
-          console.error(`Error executing schedule ${schedule.id}:`, error);
-          // Continue with other schedules
-        }
-      }
+      await this.runOnce();
     } catch (error) {
       console.error('Error processing schedules:', error);
     }
@@ -97,13 +127,30 @@ export class ScheduleWorkerService {
         .eq('is_active', true)
         .lte('next_run_at', new Date().toISOString());
 
+      // Propagate instead of returning [] — swallowing this made "0 due
+      // schedules" indistinguishable from "the query failed".
       if (error) throw error;
 
-      return data as ReportSchedule[];
+      return (data || []) as ReportSchedule[];
     } catch (error) {
       console.error('Error fetching due schedules:', error);
-      return [];
+      throw error;
     }
+  }
+
+  /**
+   * Count schedules currently due. Used by the status endpoint so it reports
+   * observed state instead of a hardcoded "ready".
+   */
+  async countDueSchedules(): Promise<number> {
+    const { count, error } = await supabase
+      .from('report_schedules')
+      .select('id', { count: 'exact', head: true })
+      .eq('is_active', true)
+      .lte('next_run_at', new Date().toISOString());
+
+    if (error) throw error;
+    return count || 0;
   }
 
 
@@ -133,13 +180,13 @@ export class ScheduleWorkerService {
         processing_started_at: new Date().toISOString(),
       });
 
-      // Generate the report
+      // Generate the report.
+      // executeReport takes the report definition plus execution options, not
+      // (reportId, companyId, parameters) as previously passed.
       const report = await reportBuilderService.getReport(schedule.report_id);
-      const reportData = await reportBuilderService.executeReport(
-        schedule.report_id,
-        schedule.company_id,
-        schedule.parameters
-      );
+      const reportData = await reportBuilderService.executeReport(report, {
+        parameters: schedule.parameters,
+      } as any);
 
       // Export the report
       let fileUrl: string;

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Google Cloud Document AI Provider
  * 

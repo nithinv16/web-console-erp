@@ -1,4 +1,5 @@
-// @ts-nocheck - Supabase types not fully defined for all tables
+// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Unified ERP Data Service
  * 
@@ -370,7 +371,7 @@ export class UnifiedERPDataService {
                 .eq('seller_id', sellerId)
 
             if (options?.search) {
-                query = query.or(`name.ilike.%${options.search}%,category.ilike.%${options.search}%,brand.ilike.%${options.search}%`)
+                query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(options.search)}%,category.ilike.%${sanitizePostgRestFilterValue(options.search)}%,brand.ilike.%${sanitizePostgRestFilterValue(options.search)}%`)
             }
 
             if (options?.category) {
@@ -436,7 +437,7 @@ export class UnifiedERPDataService {
                 .eq('seller_id', sellerId)
 
             if (options?.search) {
-                query = query.or(`order_number.ilike.%${options.search}%`)
+                query = query.or(`order_number.ilike.%${sanitizePostgRestFilterValue(options.search)}%`)
             }
 
             if (options?.status && options.status !== 'all') {
@@ -503,7 +504,7 @@ export class UnifiedERPDataService {
                 .in('id', uniqueRetailerIds)
 
             if (options?.search) {
-                query = query.or(`phone_number.ilike.%${options.search}%,business_name.ilike.%${options.search}%,email.ilike.%${options.search}%`)
+                query = query.or(`phone_number.ilike.%${sanitizePostgRestFilterValue(options.search)}%,business_name.ilike.%${sanitizePostgRestFilterValue(options.search)}%,email.ilike.%${sanitizePostgRestFilterValue(options.search)}%`)
             }
 
             const limit = options?.limit || 50

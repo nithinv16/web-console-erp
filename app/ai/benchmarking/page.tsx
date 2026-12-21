@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -14,12 +13,14 @@
  */
 
 import { useState, useEffect } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   businessIntelligenceService,
   type BenchmarkData
 } from '@/lib/services/ai/business-intelligence';
 
 export default function PerformanceBenchmarkingPage() {
+  const { user } = useAuth();
   const [benchmarks, setBenchmarks] = useState<BenchmarkData[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,15 +53,20 @@ export default function PerformanceBenchmarkingPage() {
 
   useEffect(() => {
     loadBenchmarks();
-  }, [selectedCategory]);
+  }, [selectedCategory, user?.id]);
 
   const loadBenchmarks = async () => {
+    if (!user?.id) return;
+
     try {
       setLoading(true);
       setError(null);
 
-      // In real implementation, get companyId from auth context
-      const companyId = 'company-123';
+      // businessIntelligenceService names this parameter `companyId`, but every query
+      // it feeds uses it as `orders.seller_id`, so the signed-in seller's id is the
+      // correct value. It was hardcoded to the placeholder 'company-123', which failed
+      // with `22P02 invalid input syntax for type uuid`.
+      const companyId = user.id;
 
       // Get metrics based on selected category
       let metrics: string[];

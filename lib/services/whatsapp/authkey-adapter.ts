@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Authkey.io WhatsApp API Adapter
  * 

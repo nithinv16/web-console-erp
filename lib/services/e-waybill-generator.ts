@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * E-Waybill Generator Service
  * 
@@ -314,43 +313,16 @@ export class EWaybillGeneratorService {
       // Convert to Part-A format
       const partAData = this.convertToPartAFormat(invoice as any);
 
-      // In production, call actual GSP API for e-waybill generation
-      // For now, simulate generation
-      const ewaybillNo = this.generateEWaybillNumber();
-      const ewaybillDate = new Date();
-      const validUpto = this.calculateValidity(partAData.transDistance);
-
-      // Update invoice with e-waybill details
-      const { error: updateError } = await this.supabase
-        .from('invoices')
-        .update({
-          ewaybill_no: ewaybillNo,
-          ewaybill_date: ewaybillDate.toISOString(),
-          ewaybill_valid_upto: validUpto.toISOString(),
-          ewaybill_vehicle_no: partAData.vehicleNo,
-          ewaybill_transporter_id: partAData.transporterId,
-          ewaybill_transporter_name: partAData.transporterName,
-          ewaybill_distance: partAData.transDistance,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', invoiceId);
-
-      if (updateError) {
-        console.error('Failed to update invoice with e-waybill details:', updateError);
-      }
-
-      const timeTaken = Date.now() - startTime;
-
-      // Log generation for audit
-      await this.logEWaybillGeneration(invoiceId, ewaybillNo, timeTaken);
-
+      // No e-way bill (NIC/GSP) API integration exists. Never fabricate an
+      // EWB number or validity; the user must generate it on the portal.
+      void partAData;
       return {
-        success: true,
-        ewaybillNo,
-        ewaybillDate: ewaybillDate.toISOString(),
-        validUpto: validUpto.toISOString(),
-        generatedAt: new Date(),
-        timeTaken,
+        success: false,
+        error: {
+          code: 'NOT_CONFIGURED',
+          message: 'E-way bill integration not configured; generate the e-way bill on ewaybillgst.gov.in',
+        },
+        timeTaken: Date.now() - startTime,
       };
     } catch (error) {
       console.error('E-waybill generation error:', error);
@@ -423,46 +395,15 @@ export class EWaybillGeneratorService {
         };
       }
 
-      // Update invoice with new vehicle details
-      const { error: updateError } = await this.supabase
-        .from('invoices')
-        .update({
-          ewaybill_vehicle_no: partBData.vehicleNo,
-          ewaybill_transporter_id: partBData.transporterId,
-          ewaybill_transporter_name: partBData.transporterName,
-          ewaybill_part_b_updated_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', invoiceId);
-
-      if (updateError) {
-        console.error('Failed to update Part-B:', updateError);
-        return {
-          success: false,
-          error: {
-            code: 'UPDATE_FAILED',
-            message: 'Failed to update Part-B details',
-          },
-        };
-      }
-
-      // Log Part-B update
-      await this.supabase.from('ewaybill_part_b_updates').insert({
-        invoice_id: invoiceId,
-        ewaybill_no: invoice.ewaybill_no,
-        vehicle_no: partBData.vehicleNo,
-        transporter_id: partBData.transporterId,
-        transporter_name: partBData.transporterName,
-        update_reason: partBData.reasonRem,
-        gps_location: gpsLocation,
-        updated_by: updatedBy,
-        created_at: new Date().toISOString(),
-      });
-
+      // Part-B must be updated on the e-way bill portal; changing only the
+      // local record would diverge from the legal document.
+      void partBData; void gpsLocation; void updatedBy;
       return {
-        success: true,
-        ewaybillNo: invoice.ewaybill_no,
-        generatedAt: new Date(),
+        success: false,
+        error: {
+          code: 'NOT_CONFIGURED',
+          message: 'E-way bill integration not configured; update Part-B on ewaybillgst.gov.in',
+        },
       };
     } catch (error) {
       console.error('Part-B update error:', error);
@@ -529,30 +470,14 @@ export class EWaybillGeneratorService {
         };
       }
 
-      // Update invoice
-      const { error: updateError } = await this.supabase
-        .from('invoices')
-        .update({
-          ewaybill_cancelled_at: new Date().toISOString(),
-          ewaybill_cancel_reason: reason,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', invoiceId);
-
-      if (updateError) {
-        return {
-          success: false,
-          error: {
-            code: 'CANCELLATION_FAILED',
-            message: 'Failed to cancel e-waybill',
-          },
-        };
-      }
-
+      // Cancellation must happen on the e-way bill portal (within 24h).
+      void reason;
       return {
-        success: true,
-        ewaybillNo: invoice.ewaybill_no,
-        generatedAt: new Date(),
+        success: false,
+        error: {
+          code: 'NOT_CONFIGURED',
+          message: 'E-way bill integration not configured; cancel the e-way bill on ewaybillgst.gov.in',
+        },
       };
     } catch (error) {
       console.error('E-waybill cancellation error:', error);
@@ -611,16 +536,6 @@ export class EWaybillGeneratorService {
       console.error('Error fetching e-waybill details:', error);
       return { status: 'none' };
     }
-  }
-
-  /**
-   * Generate e-waybill number (simulation)
-   * In production, this would come from GSP API
-   */
-  private generateEWaybillNumber(): string {
-    const timestamp = Date.now().toString();
-    const random = Math.floor(Math.random() * 1000000).toString().padStart(6, '0');
-    return `EWB${timestamp.slice(-6)}${random}`;
   }
 
   /**

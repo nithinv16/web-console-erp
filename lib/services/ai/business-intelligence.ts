@@ -47,7 +47,8 @@ export interface DashboardMetrics {
 
   // Inventory metrics
   inventoryValue: number;
-  stockTurnover: number;
+  /** null when it cannot be computed from available data */
+  stockTurnover: number | null;
   slowMovingItems: number;
 
   // Cash flow metrics
@@ -471,7 +472,12 @@ export class BusinessIntelligenceService extends BaseAIService {
         cashFlow: [] as number[]
       };
 
-      for (let i = 0; i < iterations; i++) {
+      // The scenario model is a deterministic projection: there is no
+      // calibrated uncertainty model, so random noise would only invent a
+      // spread. One run; `iterations` is kept for API compatibility.
+      void iterations;
+      const runs = 1;
+      for (let i = 0; i < runs; i++) {
         const simulated = this.simulateScenario(baseline, scenario);
         outcomes.revenue.push(simulated.revenue);
         outcomes.profit.push(simulated.profit);
@@ -487,9 +493,9 @@ export class BusinessIntelligenceService extends BaseAIService {
           cashFlow: this.calculateStatistics(outcomes.cashFlow)
         },
         probability: {
-          profitIncrease: outcomes.profit.filter(p => p > baseline.profit).length / iterations,
-          breakEven: outcomes.profit.filter(p => Math.abs(p) < baseline.profit * 0.05).length / iterations,
-          loss: outcomes.profit.filter(p => p < 0).length / iterations
+          profitIncrease: outcomes.profit.filter(p => p > baseline.profit).length / runs,
+          breakEven: outcomes.profit.filter(p => Math.abs(p) < baseline.profit * 0.05).length / runs,
+          loss: outcomes.profit.filter(p => p < 0).length / runs
         },
         recommendations: this.generateScenarioRecommendations(scenario, outcomes, baseline)
       };
@@ -639,7 +645,8 @@ export class BusinessIntelligenceService extends BaseAIService {
       }).length;
 
       // Stock turnover (simplified - would need sales velocity data for accurate calc)
-      const stockTurnover = 6.0; // Default value
+      // Not computable without sales-velocity data; do not show a made-up 6.0.
+      const stockTurnover: number | null = null;
 
       return {
         inventoryValue,
@@ -1438,15 +1445,13 @@ export class BusinessIntelligenceService extends BaseAIService {
     baseline: any,
     scenario: WhatIfScenario
   ): { revenue: number; profit: number; cashFlow: number } {
-    // Apply scenario parameters with random variation
+    // Apply scenario parameters deterministically
     const revenueChange = (scenario.parameters.revenueChange || 0) / 100;
     const costChange = (scenario.parameters.costChange || 0) / 100;
 
-    // Add random variation (±10%)
-    const randomFactor = 0.9 + Math.random() * 0.2;
 
-    const revenue = baseline.revenue * (1 + revenueChange) * randomFactor;
-    const costs = baseline.costs * (1 + costChange) * randomFactor;
+    const revenue = baseline.revenue * (1 + revenueChange);
+    const costs = baseline.costs * (1 + costChange);
     const profit = revenue - costs;
     const cashFlow = profit * 0.7; // Simplified cash flow
 

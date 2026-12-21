@@ -11,6 +11,7 @@
 
 import { createClient } from '@/lib/supabase';
 import { whatsappAPI } from './whatsapp/whatsapp-business-api';
+import { sendEmail } from './email-sender';
 import { addDays, format, differenceInDays } from 'date-fns';
 
 export type SubscriptionReminderType = 'seven_days_before' | 'on_billing_date';
@@ -190,7 +191,14 @@ export class SubscriptionPaymentRemindersService {
         
         // Also send email if available
         if (subscription.customer_email) {
-          await this.sendEmailReminder(subscription, reminderType, amount, billingDate, cycle, paymentLink);
+          try {
+            await this.sendEmailReminder(subscription, reminderType, amount, billingDate, cycle, paymentLink);
+          } catch (emailError) {
+            console.warn(
+              `Subscription reminder email not sent for ${subscription.id}:`,
+              emailError instanceof Error ? emailError.message : emailError
+            );
+          }
         }
         
         return true;
@@ -260,8 +268,20 @@ export class SubscriptionPaymentRemindersService {
     cycle: string,
     paymentLink: string
   ): Promise<void> {
-    // TODO: Integrate with email service
-    console.log(`Email reminder sent to ${subscription.customer_email}`);
+    // Throws NotConfiguredError when no email provider is configured.
+    const message = this.createReminderMessage(
+      subscription,
+      reminderType,
+      amount,
+      billingDate,
+      cycle,
+      paymentLink
+    );
+    await sendEmail({
+      to: subscription.customer_email,
+      subject: `Subscription payment reminder (${cycle})`,
+      text: message,
+    });
   }
 
   /**

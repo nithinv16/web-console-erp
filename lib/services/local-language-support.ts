@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Local Language Support Service
  * Hindi and regional languages for product names, categories, customer names
@@ -7,6 +6,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 
 export type SupportedLanguage = 'en' | 'hi' | 'mr' | 'gu' | 'ta' | 'te' | 'bn';
 
@@ -127,6 +127,7 @@ export class LocalLanguageSupportService {
 
     try {
       // Search in English first
+      const safeQuery = sanitizePostgRestFilterValue(query);
       const { data: products, error } = await this.supabase
         .from('products')
         .select(`
@@ -135,7 +136,7 @@ export class LocalLanguageSupportService {
           category,
           product_localizations (localized_name, localized_category)
         `)
-        .or(`name.ilike.%${query}%,category.ilike.%${query}%`)
+        .or(`name.ilike.%${safeQuery}%,category.ilike.%${safeQuery}%`)
         .limit(20);
 
       if (error) {

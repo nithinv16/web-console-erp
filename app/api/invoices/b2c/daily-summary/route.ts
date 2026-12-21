@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2C Daily Sales Summary API Routes
  * 
@@ -9,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { b2cInvoiceWorkflowService } from '@/lib/services/b2c-invoice-workflow';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/invoices/b2c/daily-summary
@@ -51,7 +51,7 @@ export async function GET(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: 500 }
       );
     }

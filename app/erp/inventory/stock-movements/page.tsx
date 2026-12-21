@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -16,7 +15,6 @@ import {
   TableRow,
   Paper,
   Chip,
-  IconButton,
   TextField,
   InputAdornment,
   Grid,
@@ -31,8 +29,6 @@ import {
   Add,
   Search,
   Edit,
-  Delete,
-  Visibility,
   TrendingUp,
   TrendingDown,
   SwapHoriz,
@@ -113,12 +109,51 @@ export default function StockMovementsPage() {
   const fetchMovements = async () => {
     try {
       setLoading(true)
+      // The stock ledger is inventory_transactions (written by erp_apply_stock_movement
+      // for every POS bill, invoice, shipment and adjustment). `stock_movements` does not
+      // exist, so this page was always empty.
       const { data, error } = await supabase
-        .from('stock_movements')
-        .select('*')
-        .order('date', { ascending: false })
+        .from('inventory_transactions')
+        .select('id, transaction_type, quantity, unit_cost, reference_type, reference_id, notes, created_at, product:products(name, barcode, unit), warehouse:warehouses(name)')
+        .eq('seller_id', user!.id)
+        .order('created_at', { ascending: false })
+        .limit(500)
       if (error) throw error
-      setMovements(data || [])
+      const refType = (t: string | null): StockMovement['reference_type'] => {
+        if (!t) return 'adjustment'
+        // Purchase and return first: 'purchase_order' and 'credit_note' also match the sale pattern.
+        if (/purchase|grn/.test(t)) return 'purchase'
+        if (/return|credit/.test(t)) return 'return'
+        if (/transfer/.test(t)) return 'transfer'
+        if (/invoice|pos|sale|order|shipment/.test(t)) return 'sale'
+        return 'adjustment'
+      }
+      setMovements(
+        (data || []).map((row: any) => {
+          const at = new Date(row.created_at)
+          // The ledger stores every quantity as positive; the direction is transaction_type.
+          const qty = (row.transaction_type === 'out' ? -1 : 1) * Math.abs(Number(row.quantity) || 0)
+          return {
+            id: row.id,
+            product_name: row.product?.name || 'Unknown product',
+            product_code: row.product?.barcode || '',
+            movement_type: row.transaction_type,
+            quantity: qty,
+            unit: row.product?.unit || '',
+            from_warehouse: row.transaction_type === 'in' ? undefined : row.warehouse?.name,
+            to_warehouse: row.transaction_type === 'in' ? row.warehouse?.name : undefined,
+            reference_number: row.notes || '',
+            reference_type: refType(row.reference_type),
+            date: at.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
+            time: at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+            user: '',
+            // Stock adjustments are ledger rows with reference_type 'stock_adjustment'.
+            is_adjustment: row.reference_type === 'stock_adjustment',
+            notes: row.notes || undefined,
+            total_value: row.unit_cost != null ? qty * Number(row.unit_cost) : null,
+          } as any
+        })
+      )
     } catch (error: any) {
       console.error('Error fetching stock movements:', error)
       toast.error('Failed to load stock movements')
@@ -140,14 +175,14 @@ export default function StockMovementsPage() {
   })
 
   const handleCreateMovement = () => {
-    router.push('/erp/inventory/stock-movements/new')
+    router.push('/erp/inventory/adjustments/new') // stock-movements/new does not exist; adjustments post to the same ledger
   }
 
   // Calculate summary statistics
   const totalInbound = movements.filter(m => m.movement_type === 'in').reduce((sum, m) => sum + m.quantity, 0)
   const totalOutbound = movements.filter(m => m.movement_type === 'out').reduce((sum, m) => sum + Math.abs(m.quantity), 0)
   const totalTransfers = movements.filter(m => m.movement_type === 'transfer').length
-  const totalAdjustments = movements.filter(m => m.movement_type === 'adjustment').length
+  const totalAdjustments = movements.filter(m => (m as any).is_adjustment).length
 
   return (
     <Box sx={{ p: 3 }}>
@@ -284,9 +319,7 @@ export default function StockMovementsPage() {
                   <TableCell>Warehouse</TableCell>
                   <TableCell>Reference</TableCell>
                   <TableCell>Date & Time</TableCell>
-                  <TableCell>User</TableCell>
                   <TableCell>Value</TableCell>
-                  <TableCell>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -352,9 +385,8 @@ export default function StockMovementsPage() {
                         </Typography>
                       </Box>
                     </TableCell>
-                    <TableCell>{movement.user}</TableCell>
                     <TableCell>
-                      {movement.total_value && (
+                      {movement.total_value != null && (
                         <Typography 
                           variant="body2" 
                           color={movement.total_value >= 0 ? 'success.main' : 'error.main'}
@@ -363,17 +395,6 @@ export default function StockMovementsPage() {
                           ₹{Math.abs(movement.total_value).toLocaleString()}
                         </Typography>
                       )}
-                    </TableCell>
-                    <TableCell>
-                      <IconButton size="small" title="View">
-                        <Visibility />
-                      </IconButton>
-                      <IconButton size="small" title="Edit">
-                        <Edit />
-                      </IconButton>
-                      <IconButton size="small" title="Delete">
-                        <Delete />
-                      </IconButton>
                     </TableCell>
                   </TableRow>
                 ))}

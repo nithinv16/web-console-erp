@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server'
 import { asyncReportGenerator } from '@/lib/services/reports/async-report-generator'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/reports/async/cancel/[jobId]
@@ -9,11 +9,10 @@ import { asyncReportGenerator } from '@/lib/services/reports/async-report-genera
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { jobId: string } }
+  { params }: { params: Promise<{ jobId: string }> }
 ) {
   try {
-    const { jobId } = params
-
+    const { jobId } = await params
     if (!jobId) {
       return NextResponse.json(
         { error: 'Job ID is required' },
@@ -30,7 +29,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Error cancelling report:', error)
     return NextResponse.json(
-      { error: error.message || 'Failed to cancel report' },
+      { error: publicErrorMessage(error, 'Failed to cancel report') },
       { status: 500 }
     )
   }

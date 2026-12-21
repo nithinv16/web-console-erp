@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * GST Mismatch Categorization API
  * 
@@ -12,7 +11,8 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { requireUser } from '@/lib/api/route-guard';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { 
   GSTMismatchCategorizer,
   type CategorizedMismatch,
@@ -26,10 +26,7 @@ import {
   type PurchaseInvoice,
 } from '@/lib/services/reconciliation/gst-reconciliation';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 /**
  * GET /api/gst-reconciliation/mismatches
@@ -38,7 +35,17 @@ const supabase = createClient(
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const companyId = searchParams.get('companyId');
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    // Tenant = the authenticated seller; a companyId in the URL must be the caller's own.
+    const requestedCompanyId = searchParams.get('companyId');
+    if (requestedCompanyId && requestedCompanyId !== auth.context.userId) {
+      return NextResponse.json(
+        { error: 'Requested company does not belong to the current user', code: 'AUTHORIZATION_ERROR' },
+        { status: 403 }
+      );
+    }
+    const companyId = auth.context.userId;
     const taxPeriod = searchParams.get('taxPeriod');
     const reconciliationId = searchParams.get('reconciliationId');
     const category = searchParams.get('category') as MismatchCategory | null;
@@ -135,18 +142,28 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
     const body = await request.json();
     const { 
-      companyId, 
+      companyId: requestedCompanyId, 
       taxPeriod, 
       gstrType = 'GSTR2B',
       reconciliationId,
       config,
     } = body;
 
-    if (!companyId || !taxPeriod) {
+    if (requestedCompanyId && requestedCompanyId !== auth.context.userId) {
       return NextResponse.json(
-        { error: 'Company ID and tax period are required' },
+        { error: 'Requested company does not belong to the current user', code: 'AUTHORIZATION_ERROR' },
+        { status: 403 }
+      );
+    }
+    const companyId = auth.context.userId;
+
+    if (!taxPeriod || !/^\d{4}-(0[1-9]|1[0-2])-01$/.test(taxPeriod)) {
+      return NextResponse.json(
+        { error: 'taxPeriod is required (format: YYYY-MM-01)' },
         { status: 400 }
       );
     }
@@ -228,8 +245,12 @@ export async function POST(request: NextRequest) {
  */
 export async function PATCH(request: NextRequest) {
   try {
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
     const body = await request.json();
-    const { mismatchId, status, notes, userId } = body;
+    // resolved_by is the caller, never a body value.
+    const { mismatchId, status, notes } = body;
+    const userId = auth.context.userId;
 
     if (!mismatchId || !status) {
       return NextResponse.json(
@@ -262,7 +283,8 @@ export async function PATCH(request: NextRequest) {
         resolved_at: status === 'resolved' ? new Date().toISOString() : null,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', mismatchId);
+      .eq('id', mismatchId)
+      .eq('company_id', userId);
 
     if (error) {
       console.error('Error updating mismatch status:', error);

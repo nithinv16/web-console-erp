@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import { useState, useEffect } from 'react';
@@ -301,6 +300,7 @@ export default function CutoverPage() {
                     {getStatusIcon(check.status)}
                   </ListItemIcon>
                   <ListItemText
+                    secondaryTypographyProps={{ component: 'div' }}
                     primary={check.name}
                     secondary={
                       <>

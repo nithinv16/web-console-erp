@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * WhatsApp Conversations Service
  * 
@@ -7,6 +6,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 
 // Conversation record
 export interface Conversation {
@@ -301,11 +301,12 @@ class WhatsAppConversationsService {
      */
     async searchConversations(query: string): Promise<Conversation[]> {
         const supabase = createClient();
+        const safeQuery = sanitizePostgRestFilterValue(query);
 
         const { data, error } = await supabase
             .from('whatsapp_conversations')
             .select('*')
-            .or(`phone_number.ilike.%${query}%,last_message_content.ilike.%${query}%`)
+            .or(`phone_number.ilike.%${safeQuery}%,last_message_content.ilike.%${safeQuery}%`)
             .order('last_message_at', { ascending: false })
             .limit(50);
 

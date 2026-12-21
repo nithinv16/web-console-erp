@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Detect Duplicate Transactions
  * 
@@ -63,7 +62,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Failed to detect duplicates',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );
@@ -92,7 +91,7 @@ export async function GET() {
     return NextResponse.json(
       { 
         error: 'Failed to get configuration',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

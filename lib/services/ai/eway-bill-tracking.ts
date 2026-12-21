@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * E-Way Bill Vehicle Tracking Service
  * 
@@ -14,6 +13,7 @@
 
 import { RuleBasedAIService, AIPredictionInput, AIPredictionOutput } from './base-ai-service';
 import { EWayBillResponse, TransportMode } from './eway-bill-generator';
+import { NotConfiguredError } from '@/lib/utils/errors';
 
 // ============================================================================
 // Types and Interfaces
@@ -484,32 +484,13 @@ export class EWayBillTracking extends RuleBasedAIService {
         return record;
       });
 
-      // Calculate total value and distance
-      const totalValue = 0; // Would be calculated from actual invoice values
-      const totalDistance = Math.max(...trackingRecords.map((r) => r.distance));
-
-      // Calculate validity
-      const validityHours = Math.ceil(totalDistance / 100) * this.VALIDITY_PER_100KM;
-      const startDate = new Date();
-      const validUpto = new Date(startDate.getTime() + validityHours * 60 * 60 * 1000);
-
-      const consolidatedEWBNumber = `CEWB${Date.now()}`;
-
-      const consolidatedShipment: ConsolidatedShipment = {
-        consolidatedEWBNumber,
-        mainVehicleNumber,
-        transportMode,
-        ewayBills,
-        totalValue,
-        totalDistance,
-        startDate,
-        validUpto,
-        status: 'active',
-      };
-
-      this.consolidatedShipments.set(consolidatedEWBNumber, consolidatedShipment);
-
-      return consolidatedShipment;
+      // A consolidated EWB number is issued only by the e-way bill portal;
+      // never fabricate one.
+      void trackingRecords; void mainVehicleNumber; void transportMode;
+      throw new NotConfiguredError(
+        'E-way bill integration not configured; generate the consolidated e-way bill on ewaybillgst.gov.in',
+        { integration: 'ewaybill', ewayBills }
+      );
     } catch (error) {
       throw error;
     }

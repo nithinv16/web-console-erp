@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Auto-Match API Route
  * 
@@ -16,6 +15,7 @@ import {
   AutoMatchResult 
 } from '@/lib/services/reconciliation/auto-matcher';
 import { BankTransaction, BookEntry } from '@/lib/services/reconciliation/fuzzy-matcher';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export interface AutoMatchRequest {
   bankTransactions: BankTransaction[];
@@ -79,7 +79,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<AutoMatch
     console.error('Auto-match error:', error);
     return NextResponse.json({
       success: false,
-      error: error instanceof Error ? error.message : 'Internal server error',
+      error: publicErrorMessage(error, 'Internal server error')
     }, { status: 500 });
   }
 }

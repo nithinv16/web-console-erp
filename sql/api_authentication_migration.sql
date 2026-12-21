@@ -213,6 +213,7 @@ CREATE POLICY api_request_logs_select_policy ON api_request_logs
 -- Service role can insert logs
 CREATE POLICY api_request_logs_insert_policy ON api_request_logs
   FOR INSERT
+  TO service_role
   WITH CHECK (true);
 
 -- IP Whitelist policies

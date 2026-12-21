@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tax Validation API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxCalculationEngine } from '@/lib/services/tax-calculation-engine';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -98,7 +98,7 @@ export async function POST(request: NextRequest) {
           line_item_id: item.id || item.line_number,
           hsn_code: item.hsn_code,
           is_valid: false,
-          error: error instanceof Error ? error.message : 'Validation failed'
+          error: publicErrorMessage(error, 'Validation failed')
         });
       }
     }
@@ -129,7 +129,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message, code: error.code },
+        { success: false, error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.VALIDATION_ERROR ? 400 : 500 }
       );
     }

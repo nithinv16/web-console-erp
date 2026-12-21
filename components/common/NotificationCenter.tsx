@@ -36,6 +36,7 @@ import {
 } from '@mui/icons-material';
 import { notificationService, Notification, NotificationPriority } from '@/lib/services/notification';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { formatDistanceToNow } from 'date-fns';
 
 interface NotificationCenterProps {
@@ -44,6 +45,9 @@ interface NotificationCenterProps {
 
 export default function NotificationCenter({ onNotificationClick }: NotificationCenterProps) {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -52,7 +56,7 @@ export default function NotificationCenter({ onNotificationClick }: Notification
   const open = Boolean(anchorEl);
 
   useEffect(() => {
-    if (user?.id && user?.company_id) {
+    if (user?.id && sellerId) {
       loadNotifications();
       loadUnreadCount();
 
@@ -63,7 +67,7 @@ export default function NotificationCenter({ onNotificationClick }: Notification
         subscription?.unsubscribe();
       };
     }
-  }, [user?.id, user?.company_id, filter]);
+  }, [user?.id, sellerId, filter]);
 
   const setupRealtimeSubscription = () => {
     if (!user?.id) return null;
@@ -108,13 +112,13 @@ export default function NotificationCenter({ onNotificationClick }: Notification
   };
 
   const loadNotifications = async () => {
-    if (!user?.id || !user?.company_id) return;
+    if (!user?.id || !sellerId) return;
 
     setLoading(true);
     try {
       const data = await notificationService.getUserNotifications(
         user.id,
-        user.company_id,
+        sellerId,
         {
           unreadOnly: filter === 'unread',
           limit: 50,
@@ -129,10 +133,10 @@ export default function NotificationCenter({ onNotificationClick }: Notification
   };
 
   const loadUnreadCount = async () => {
-    if (!user?.id || !user?.company_id) return;
+    if (!user?.id || !sellerId) return;
 
     try {
-      const count = await notificationService.getUnreadCount(user.id, user.company_id);
+      const count = await notificationService.getUnreadCount(user.id, sellerId);
       setUnreadCount(count);
     } catch (error) {
       console.error('Error loading unread count:', error);
@@ -168,10 +172,10 @@ export default function NotificationCenter({ onNotificationClick }: Notification
   };
 
   const handleMarkAllAsRead = async () => {
-    if (!user?.id || !user?.company_id) return;
+    if (!user?.id || !sellerId) return;
 
     try {
-      await notificationService.markAllAsRead(user.id, user.company_id);
+      await notificationService.markAllAsRead(user.id, sellerId);
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
       setUnreadCount(0);
     } catch (error) {

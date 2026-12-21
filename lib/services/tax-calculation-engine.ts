@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tax Calculation Engine
  * 
@@ -15,13 +14,10 @@
  * - State-specific cess calculation (e.g., Kerala Flood Cess)
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // ============================================================================
 // Type Definitions
@@ -258,50 +254,80 @@ export class TaxCalculationEngine {
   /**
    * Load state tax rules into cache
    */
+  /**
+   * Load state-specific cess rules, if any are configured.
+   *
+   * NOT fatal when absent. `state_tax_rules` is declared in sql/ but was never deployed, so
+   * this threw and took initialize() — and therefore the entire engine — down with it.
+   *
+   * A state-specific cess on top of GST is the exception, not the rule. No configured rules
+   * correctly means no additional cess, which getStateTaxRules() below now returns.
+   */
   private async loadStateTaxRules(): Promise<void> {
-    const { data, error } = await supabase
-      .from('state_tax_rules')
-      .select('*')
-      .eq('is_active', true);
-
-    if (error) {
-      throw new ApiError(
-        ErrorCode.DATABASE_ERROR,
-        'Failed to load state tax rules',
-        { error: error.message }
-      );
-    }
-
     this.stateTaxRulesCache.clear();
-    data?.forEach((rule: StateTaxRule) => {
-      this.stateTaxRulesCache.set(rule.state_code, rule);
-    });
+
+    try {
+      const { data, error } = await supabase
+        .from('state_tax_rules')
+        .select('*')
+        .eq('is_active', true);
+
+      if (error) {
+        console.warn(
+          '[tax] state_tax_rules is unavailable; proceeding with no state-specific cess.',
+          error.message
+        );
+        return;
+      }
+
+      data?.forEach((rule: StateTaxRule) => {
+        this.stateTaxRulesCache.set(rule.state_code, rule);
+      });
+    } catch (error) {
+      console.warn('[tax] Could not load state tax rules:', error);
+    }
   }
 
   /**
    * Load HSN tax rates into cache
    */
+  /**
+   * Load HSN rates from erp_hsn_codes.
+   *
+   * Repointed from `hsn_tax_rates`, which is declared in sql/tax_management_migration.sql
+   * but was never deployed — so this query failed on every call. The master now lives in
+   * erp_hsn_codes (migration 20260916000007) as a single total rate per code, which this
+   * splits into CGST/SGST halves for the intrastate case.
+   */
   private async loadHSNTaxRates(): Promise<void> {
     const { data, error } = await supabase
-      .from('hsn_tax_rates')
-      .select('*')
-      .eq('is_active', true)
-      .order('effective_from', { ascending: false });
+      .from('erp_hsn_codes')
+      .select('code, description, tax_rate, effective_from');
 
     if (error) {
       throw new ApiError(
         ErrorCode.DATABASE_ERROR,
-        'Failed to load HSN tax rates',
+        'Failed to load HSN tax rates from erp_hsn_codes',
         { error: error.message }
       );
     }
 
     this.hsnTaxRatesCache.clear();
-    data?.forEach((rate: HSNTaxRate) => {
-      // Store the most recent rate for each HSN code
-      if (!this.hsnTaxRatesCache.has(rate.hsn_code)) {
-        this.hsnTaxRatesCache.set(rate.hsn_code, rate);
-      }
+    data?.forEach((row: any) => {
+      const total = Number(row.tax_rate);
+      this.hsnTaxRatesCache.set(row.code, {
+        id: row.code,
+        hsn_code: row.code,
+        description: row.description,
+        // A single total is stored; the halves are derived. Keeping them consistent here
+        // is what stops a caller seeing cgst + sgst that does not equal igst.
+        cgst_rate: total / 2,
+        sgst_rate: total / 2,
+        igst_rate: total,
+        cess_rate: 0,
+        effective_from: row.effective_from,
+        is_active: true,
+      } as HSNTaxRate);
     });
   }
 
@@ -364,32 +390,44 @@ export class TaxCalculationEngine {
     // Query database for specific HSN code
     const txnDate = transactionDate || new Date().toISOString().split('T')[0];
     const { data, error } = await supabase
-      .from('hsn_tax_rates')
-      .select('*')
-      .eq('hsn_code', hsnCode)
-      .eq('is_active', true)
+      .from('erp_hsn_codes')
+      .select('code, description, tax_rate, effective_from')
+      .eq('code', hsnCode)
       .lte('effective_from', txnDate)
-      .or(`effective_to.is.null,effective_to.gte.${txnDate}`)
-      .order('effective_from', { ascending: false })
-      .limit(1)
-      .single();
+      .maybeSingle();
 
     if (error || !data) {
-      // Return default rate if HSN not found
-      return {
-        id: 'default',
-        hsn_code: hsnCode,
-        description: 'Default rate (HSN not found)',
-        cgst_rate: 9, // Default 18% GST
-        sgst_rate: 9,
-        igst_rate: 18,
-        cess_rate: 0,
-        effective_from: txnDate,
-        is_active: true
-      };
+      // NO hardcoded fallback.
+      //
+      // This previously returned cgst 9 / sgst 9 / igst 18 for any unknown code. Because
+      // `hsn_tax_rates` did not exist, `error` was ALWAYS set — so this engine answered 18%
+      // for every HSN code ever passed to it, and /api/tax/calculate,
+      // /api/tax/calculate-bulk and /api/tax/validate all inherited that. Post-GST-2.0 most
+      // of a grocery catalogue is 5%, so it was silently wrong nearly everywhere.
+      //
+      // Failing loudly is the correct behaviour: a missing rate that blocks a calculation
+      // is recoverable, a wrong rate that reaches an issued invoice is not.
+      throw new ApiError(
+        ErrorCode.VALIDATION_ERROR,
+        `No GST rate is configured for HSN ${hsnCode}. Add it to erp_hsn_codes, or pass an ` +
+          'explicit rate on the line.',
+        { hsn_code: hsnCode, transaction_date: txnDate }
+      );
     }
 
-    return data as HSNTaxRate;
+    const total = Number(data.tax_rate);
+
+    return {
+      id: data.code,
+      hsn_code: data.code,
+      description: data.description,
+      cgst_rate: total / 2,
+      sgst_rate: total / 2,
+      igst_rate: total,
+      cess_rate: 0,
+      effective_from: data.effective_from,
+      is_active: true,
+    } as HSNTaxRate;
   }
 
   /**
@@ -408,13 +446,25 @@ export class TaxCalculationEngine {
       .select('*')
       .eq('state_code', stateCode)
       .eq('is_active', true)
-      .single();
+      .maybeSingle();
 
     if (error || !data) {
-      throw new ApiError(
-        ErrorCode.NOT_FOUND,
-        `State tax rules not found for state: ${stateCode}`
-      );
+      // A neutral rule, not a throw. Previously this raised NOT_FOUND for every state,
+      // because the table does not exist — so no tax calculation could complete at all.
+      //
+      // `cess_applicable: false` is the correct default: only a handful of states have ever
+      // levied a cess on top of GST, and calculateIntrastateTax() adds nothing when this is
+      // false. The state name falls back to the code so the invoice note stays readable.
+      const neutral: StateTaxRule = {
+        state_code: stateCode,
+        state_name: stateCode,
+        cess_applicable: false,
+        cess_rate: 0,
+        is_active: true,
+      } as StateTaxRule;
+
+      this.stateTaxRulesCache.set(stateCode, neutral);
+      return neutral;
     }
 
     return data as StateTaxRule;

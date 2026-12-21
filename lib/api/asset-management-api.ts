@@ -1,5 +1,7 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import type { Database } from '../../types/database';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 const supabase = createClientComponentClient<Database>();
 
@@ -225,7 +227,7 @@ export class AssetManagementApi {
       query = query.eq('condition', filters.condition);
     }
     if (filters?.search) {
-      query = query.or(`name.ilike.%${filters.search}%,asset_code.ilike.%${filters.search}%,serial_number.ilike.%${filters.search}%`);
+      query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,asset_code.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,serial_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
     }
     if (filters?.date_from) {
       query = query.gte('purchase_date', filters.date_from);
@@ -259,16 +261,8 @@ export class AssetManagementApi {
   static async createAsset(companyId: string, assetData: CreateAssetData) {
     // Generate asset code if not provided
     if (!assetData.asset_code) {
-      const { data: lastAsset } = await supabase
-        .from('assets')
-        .select('asset_code')
-        .eq('company_id', companyId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .single();
-
-      const lastNumber = lastAsset?.asset_code ? parseInt(lastAsset.asset_code.split('-').pop() || '0') : 0;
-      assetData.asset_code = `AST-${String(lastNumber + 1).padStart(6, '0')}`;
+      // Atomic sequence; companyId resolves to the seller (auth user) id.
+      assetData.asset_code = await nextDocumentNumber(supabase, companyId, 'asset', 'AST');
     }
 
     const { data, error } = await supabase

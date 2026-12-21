@@ -2,6 +2,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Database } from '../types/database';
 import { createBarcodeSearchQuery, logBarcodeScan, generateTestBarcode } from '../utils/barcode';
+import { sanitizePostgRestFilterValue } from '../lib/utils/sql-injection-prevention';
 
 type SupabaseClient = ReturnType<typeof createClient<Database>>;
 
@@ -38,11 +39,12 @@ export const generateBarcode = async (
       }
 
       // Check if barcode already exists
+      const safeBarcode = sanitizePostgRestFilterValue(barcode);
       const { data: existing } = await supabase
         .from('erp_products')
         .select('id')
         .eq('company_id', companyId)
-        .or(`barcode.eq.${barcode},ean_code.eq.${barcode},upc_code.eq.${barcode},gtin.eq.${barcode}`)
+        .or(`barcode.eq.${safeBarcode},ean_code.eq.${safeBarcode},upc_code.eq.${safeBarcode},gtin.eq.${safeBarcode}`)
         .single();
 
       if (!existing) {
@@ -129,63 +131,57 @@ export const parseProductQRData = (qrString: string) => {
 /**
  * Search products by barcode across ERP products
  */
+/**
+ * Search a seller's catalogue for a product by barcode.
+ *
+ * REWRITTEN FOR THE DEPLOYED SCHEMA. The previous version queried a non-existent
+ * `erp_products` table, filtered by a `company_id` column that does not exist, joined
+ * `erp_inventory`/`erp_warehouses` (also absent) and selected ean_code/upc_code/gtin/
+ * cost_price/selling_price/unit_of_measure — none of which are real columns. Postgres
+ * rejected the whole statement, surfacing as the empty `{}` error seen when scanning.
+ *
+ * The deployed `products` table is keyed on seller_id and carries a single `barcode`
+ * column (unique per seller; see 20260916000000). There are no separate EAN/UPC/GTIN
+ * columns, so a scanned EAN/UPC is matched against `barcode`. `sku` is matched too when
+ * present, since a scanner may read an internal SKU code.
+ *
+ * @param sellerId the current seller (auth.uid()), NOT a company id.
+ */
 export const searchProductByBarcode = async (
   supabase: SupabaseClient,
   barcode: string,
-  companyId: string
+  sellerId: string
 ) => {
   try {
-    // Search in ERP products
-    const { data: erpProducts, error: erpError } = await supabase
-      .from('erp_products')
-      .select(`
-        id,
-        company_id,
-        sku,
-        name,
-        description,
-        brand,
-        barcode,
-        ean_code,
-        upc_code,
-        gtin,
-        unit_of_measure,
-        cost_price,
-        selling_price,
-        mrp,
-        status,
-        images,
-        erp_inventory!inner(
-          id,
-          quantity,
-          available_quantity,
-          warehouse_id,
-          erp_warehouses(
-            id,
-            name,
-            code
-          )
-        )
-      `)
-      .eq('company_id', companyId)
-      .or(`barcode.eq.${barcode},ean_code.eq.${barcode},upc_code.eq.${barcode},gtin.eq.${barcode},sku.eq.${barcode}`)
-      .eq('status', 'active');
+    // barcode originates from a scanner/manual entry, so strip PostgREST
+    // filter-grammar characters before interpolating it into `.or()` below.
+    const safeBarcode = sanitizePostgRestFilterValue(barcode);
 
-    if (erpError) {
-      console.error('Error searching ERP products:', erpError);
-      return { products: [], error: erpError };
+    const { data: products, error: searchError } = await (supabase as any)
+      .from('products')
+      .select('*')
+      .eq('seller_id', sellerId)
+      .or(`barcode.eq.${safeBarcode},sku.eq.${safeBarcode}`);
+
+    if (searchError) {
+      console.error('Error searching products by barcode:', searchError);
+      return { products: [], error: searchError };
     }
 
-    // Log the scan
-    await logBarcodeScan(supabase, {
-      companyId,
-      barcode,
-      scanType: 'product_lookup',
-      productId: erpProducts?.[0]?.id,
-      scanResult: erpProducts && erpProducts.length > 0 ? 'success' : 'not_found'
-    });
+    // Best-effort scan log; never let a logging failure fail the lookup.
+    try {
+      await logBarcodeScan(supabase, {
+        companyId: sellerId,
+        barcode,
+        scanType: 'product_lookup',
+        productId: products?.[0]?.id,
+        scanResult: products && products.length > 0 ? 'success' : 'not_found'
+      });
+    } catch {
+      /* logging is non-critical */
+    }
 
-    return { products: erpProducts || [], error: null };
+    return { products: products || [], error: null };
   } catch (error) {
     console.error('Error in searchProductByBarcode:', error);
     return { products: [], error };
@@ -200,10 +196,11 @@ export const searchMasterProductByBarcode = async (
   barcode: string
 ) => {
   try {
+    const safeBarcode = sanitizePostgRestFilterValue(barcode);
     const { data: masterProducts, error } = await supabase
       .from('master_products')
       .select('*')
-      .or(`barcode.eq.${barcode},ean_code.eq.${barcode},upc_code.eq.${barcode},gtin.eq.${barcode}`)
+      .or(`barcode.eq.${safeBarcode},ean_code.eq.${safeBarcode},upc_code.eq.${safeBarcode},gtin.eq.${safeBarcode}`)
       .eq('status', 'active');
 
     if (error) {

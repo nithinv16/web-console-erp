@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Bank Statement Parsing API
  * 
@@ -10,19 +9,29 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { bankStatementParser } from '@/lib/services/migration/bank-statement-parser';
+import { requireUser } from '@/lib/api/route-guard';
+import { enforceRateLimit } from '@/lib/middleware/rate-limit';
+import { UPLOAD_MAX_FILE_BYTES, checkDeclaredBodySize, checkFiles } from '@/lib/middleware/upload-limits';
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    const limited = await enforceRateLimit('bank-statement-parse', auth.context.userId, {
+      capacity: 10,
+      refillPerMinute: 10,
+      supabase: auth.context.supabase,
+    });
+    if (limited) return limited;
+    // One statement file: reject an oversized body before buffering it.
+    const sizeError = checkDeclaredBodySize(request, UPLOAD_MAX_FILE_BYTES + 1024 * 1024);
+    if (sizeError) return sizeError;
     const formData = await request.formData();
-    const file = formData.get('file') as File | null;
-    const bankName = formData.get('bankName') as string | null;
-
-    if (!file) {
-      return NextResponse.json(
-        { error: 'No file provided' },
-        { status: 400 }
-      );
-    }
+    const checked = checkFiles(formData.getAll('file'), { maxFiles: 1 });
+    if (!checked.ok) return checked.response;
+    const file = checked.files[0];
+    const rawBankName = formData.get('bankName');
+    const bankName = typeof rawBankName === 'string' ? rawBankName.slice(0, 100) : null;
 
     // Get file buffer
     const arrayBuffer = await file.arrayBuffer();
@@ -72,7 +81,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Failed to parse bank statement',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

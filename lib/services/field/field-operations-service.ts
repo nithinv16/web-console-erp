@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Comprehensive Field Operations Service
  * 
@@ -265,9 +264,12 @@ export class FieldOperationsService {
 
         const { data: products } = await supabase
             .from('products')
-            .select('id, name, stock_quantity')
+            // stock_quantity is NULL in every row, so `.gt(..., 0)` below matched
+            // nothing and field reps saw an empty catalogue. stock_available is the
+            // rollup the inventory trigger maintains.
+            .select('id, name, stock_available')
             .eq('organization_id', organizationId)
-            .gt('stock_quantity', 0)
+            .gt('stock_available', 0)
             .limit(10);
 
         return { products: products || [] };

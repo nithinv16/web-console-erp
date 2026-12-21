@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * OCR Feedback Loop System
  * 
@@ -269,37 +268,21 @@ export class FeedbackLoopService {
     try {
       console.log(`Starting retraining with ${feedbackData.totalCorrections} corrections`);
 
-      // Generate new model version
-      const modelVersion = `v${Date.now()}`;
-
-      // In production, this would trigger actual ML training
-      // For now, we'll simulate the process
-      const result: RetrainingResult = {
-        success: true,
-        modelVersion,
+      // No training pipeline exists. Previously this recorded a new model
+      // version with invented accuracy figures (0.85 -> 0.87). Report that
+      // nothing was trained and record nothing.
+      return {
+        success: false,
+        modelVersion: '',
         improvementMetrics: {
-          accuracyBefore: 0.85,
-          accuracyAfter: 0.87,
-          improvement: 0.02,
+          accuracyBefore: 0,
+          accuracyAfter: 0,
+          improvement: 0,
         },
-        trainedOn: feedbackData.totalCorrections,
+        trainedOn: 0,
         timestamp: new Date(),
+        errors: ['NOT_IMPLEMENTED: OCR model retraining is not implemented'],
       };
-
-      // Record the retraining
-      await this.supabase
-        .from('ocr_model_versions')
-        .insert({
-          version: modelVersion,
-          accuracy_before: result.improvementMetrics.accuracyBefore,
-          accuracy_after: result.improvementMetrics.accuracyAfter,
-          improvement: result.improvementMetrics.improvement,
-          trained_on_corrections: result.trainedOn,
-          trained_at: result.timestamp.toISOString(),
-          status: 'trained',
-        });
-
-      return result;
     } catch (error) {
       console.error('Error retraining models:', error);
       return {
@@ -322,21 +305,13 @@ export class FeedbackLoopService {
    */
   async validateImprovements(testData: any): Promise<ValidationResult> {
     try {
-      // In production, this would run the model on test data
-      // and calculate actual metrics
-      
-      // Simulated validation
-      const metrics = {
-        accuracy: 0.87,
-        precision: 0.85,
-        recall: 0.89,
-        f1Score: 0.87,
-      };
-
+      // No evaluation pipeline exists; never report invented metrics.
+      void testData;
       return {
-        passed: metrics.accuracy > 0.85,
-        metrics,
-        testSamples: testData?.length || 100,
+        passed: false,
+        metrics: { accuracy: 0, precision: 0, recall: 0, f1Score: 0 },
+        testSamples: 0,
+        errors: ['NOT_IMPLEMENTED: model validation is not implemented'],
       };
     } catch (error) {
       console.error('Error validating improvements:', error);

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Payment Reminder Statistics
  * 
@@ -9,6 +8,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { paymentRemindersService } from '@/lib/services/whatsapp/payment-reminders';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Error getting reminder stats:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
+      { error: publicErrorMessage(error, 'Unknown error') },
       { status: 500 }
     );
   }

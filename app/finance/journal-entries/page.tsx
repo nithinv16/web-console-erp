@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -37,10 +36,14 @@ import { JournalEntry, journalService } from '@/lib/services/journal';
 import JournalEntryForm from '@/components/finance/JournalEntryForm';
 import { formatCurrency, formatDate } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 export default function JournalEntriesPage() {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -50,19 +53,19 @@ export default function JournalEntriesPage() {
   const [menuEntry, setMenuEntry] = useState<JournalEntry | null>(null);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadEntries();
     }
   }, [user]);
 
   const loadEntries = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       setError(null);
 
-      const data = await journalService.getJournalEntries(user.company_id);
+      const data = await journalService.getJournalEntries(sellerId);
       setEntries(data);
     } catch (err) {
       console.error('Error loading journal entries:', err);

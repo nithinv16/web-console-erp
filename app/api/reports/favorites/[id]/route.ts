@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Favorite Detail API Routes
  * 
@@ -9,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export const dynamic = 'force-dynamic'
 
@@ -18,7 +18,7 @@ export const dynamic = 'force-dynamic'
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient()
@@ -35,7 +35,7 @@ export async function GET(
     const { data, error } = await supabase
       .from('user_favorite_reports')
       .select('*')
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .single()
 
     if (error) {
@@ -63,7 +63,7 @@ export async function GET(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }
@@ -81,7 +81,7 @@ export async function GET(
  */
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient()
@@ -110,7 +110,7 @@ export async function PATCH(
     const { data, error } = await supabase
       .from('user_favorite_reports')
       .update(updates)
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .eq('user_id', user.id) // Ensure user owns this favorite
       .select()
       .single()
@@ -140,7 +140,7 @@ export async function PATCH(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }
@@ -158,7 +158,7 @@ export async function PATCH(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient()
@@ -176,7 +176,7 @@ export async function DELETE(
     const { error } = await supabase
       .from('user_favorite_reports')
       .delete()
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .eq('user_id', user.id) // Ensure user owns this favorite
 
     if (error) {
@@ -197,7 +197,7 @@ export async function DELETE(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }

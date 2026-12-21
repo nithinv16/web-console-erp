@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Production Order Management Service
  * 
@@ -9,6 +8,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 export interface ProductionOrder {
   id: string;
@@ -148,7 +148,7 @@ export class ProductionService {
 
       if (filters?.search) {
         query = query.or(
-          `work_order_number.ilike.%${filters.search}%,notes.ilike.%${filters.search}%`
+          `work_order_number.ilike.%${escapeOrValue(filters.search)}%,notes.ilike.%${escapeOrValue(filters.search)}%`
         );
       }
 

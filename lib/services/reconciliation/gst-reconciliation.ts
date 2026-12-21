@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * GST Reconciliation Service
  * 
@@ -18,14 +17,11 @@
  * - ITC (Input Tax Credit) tracking and validation
  */
 
-import { createClient } from '@supabase/supabase-js';
-import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { createClient as createSessionClient } from '@/lib/supabase';
+import { ApiError, ErrorCode, NotConfiguredError } from '@/lib/utils/errors';
 import { FuzzyMatcher, type MatchFactor } from './fuzzy-matcher';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // =====================================================
 // TYPE DEFINITIONS
@@ -53,6 +49,8 @@ export interface GSTR2Entry {
   filingStatus?: 'filed' | 'pending';
   filingDate?: string;
   returnPeriod: string;
+  /** Absent on legacy cached rows, which only held invoices. Credit notes carry negative values. */
+  documentType?: 'invoice' | 'credit_note' | 'debit_note';
 }
 
 export interface GSTR2Item {
@@ -236,76 +234,56 @@ export class GSTReconciliationService {
   }
 
   /**
-   * Fetch GSTR-2A/2B data from GST portal
-   * Requirement 23.5: Fetch GSTR-2A/2B from GST portal
+   * GSTR-2A/2B entries for the period.
+   *
+   * There is no GSP integration, so the source is what the seller uploaded from gst.gov.in
+   * (POST /api/gst-reconciliation/gstr-upload → gstr_cache). `companyId` is the seller id
+   * (= auth user id); `taxPeriod` is YYYY-MM-01.
    */
   async fetchGSTRData(
     companyId: string,
     taxPeriod: string,
     gstrType: GSTRType = 'GSTR2B'
   ): Promise<GSTR2Entry[]> {
+    let cached: GSTR2Entry[] | null;
     try {
-      // Get company GSTIN
-      const { data: company, error: companyError } = await supabase
-        .from('companies')
-        .select('gstin, gst_username, gst_credentials_encrypted')
-        .eq('id', companyId)
-        .single();
-
-      if (companyError || !company) {
-        throw new ApiError(ErrorCode.NOT_FOUND, 'Company not found');
-      }
-
-      if (!company.gstin) {
-        throw new ApiError(ErrorCode.VALIDATION_ERROR, 'Company GSTIN not configured');
-      }
-
-      // In production, this would call the GST portal API via GSP
-      // For now, we'll check if we have cached data or return mock structure
-      const cachedData = await this.getCachedGSTRData(companyId, taxPeriod, gstrType);
-      
-      if (cachedData && cachedData.length > 0) {
-        return cachedData;
-      }
-
-      // TODO: Implement actual GSP API call
-      // const gspResponse = await this.callGSPApi(company.gstin, taxPeriod, gstrType);
-      // return this.parseGSPResponse(gspResponse);
-
-      // Return empty array if no cached data (API integration pending)
-      console.log(`GST Portal API integration pending for ${gstrType}. Using cached/mock data.`);
-      return [];
+      cached = await this.getCachedGSTRData(companyId, taxPeriod, gstrType);
     } catch (error) {
-      console.error('Error fetching GSTR data:', error);
-      throw new ApiError(
-        ErrorCode.EXTERNAL_API_ERROR, 
-        `Failed to fetch ${gstrType} from GST portal`, 
-        { error }
-      );
+      console.error('Error reading uploaded GSTR data:', error);
+      throw new ApiError(ErrorCode.DATABASE_ERROR, `Failed to read uploaded ${gstrType} data`, { error });
     }
+
+    if (cached !== null) return cached;
+
+    // Returning [] would read as "the portal has no invoices" and flag every purchase as
+    // missing, so say what is needed instead.
+    const label = gstrType === 'GSTR2A' ? 'GSTR-2A' : 'GSTR-2B';
+    throw new NotConfiguredError(
+      `No ${label} data for ${taxPeriod.slice(0, 7)}. Download the ${label} JSON for this period from gst.gov.in (Returns → ${label} → Download) and upload it here.`,
+      { taxPeriod, gstrType, integration: 'gstr_upload' }
+    );
   }
 
   /**
-   * Get cached GSTR data from database
+   * Uploaded GSTR data for the period, or null when nothing was uploaded. An uploaded file
+   * with zero documents is a real answer ([]), not "missing".
    */
-  private async getCachedGSTRData(
+  async getCachedGSTRData(
     companyId: string,
     taxPeriod: string,
     gstrType: GSTRType
-  ): Promise<GSTR2Entry[]> {
+  ): Promise<GSTR2Entry[] | null> {
     const { data, error } = await supabase
       .from('gstr_cache')
-      .select('*')
+      .select('entries')
       .eq('company_id', companyId)
       .eq('tax_period', taxPeriod)
       .eq('gstr_type', gstrType)
-      .single();
+      .maybeSingle();
 
-    if (error || !data) {
-      return [];
-    }
-
-    return data.entries as GSTR2Entry[];
+    if (error) throw error;
+    if (!data) return null;
+    return Array.isArray(data.entries) ? (data.entries as GSTR2Entry[]) : [];
   }
 
 
@@ -319,44 +297,44 @@ export class GSTReconciliationService {
     const startDate = taxPeriod;
     const endDate = this.getNextMonth(taxPeriod);
 
+    // Purchase bills are invoices with invoice_type 'purchase' (erp_create_invoice), keyed on
+    // seller_id. purchase_orders carries no GST split and no company_id.
     const { data: invoices, error } = await supabase
-      .from('purchase_orders')
+      .from('invoices')
       .select(`
         id,
-        order_number,
-        order_date,
+        invoice_number,
+        invoice_date,
         total_amount,
+        taxable_amount,
         subtotal,
         cgst_amount,
         sgst_amount,
         igst_amount,
         cess_amount,
         status,
-        suppliers!inner(
+        buyer_gstin,
+        suppliers:supplier_id(id, name, gst_number),
+        invoice_items(
           id,
-          gstin,
-          name
-        ),
-        purchase_order_items(
-          id,
+          description,
+          hsn_code,
           quantity,
           unit_price,
-          total_price,
+          taxable_amount,
           tax_rate,
           cgst_amount,
           sgst_amount,
           igst_amount,
-          cess_amount,
-          products(
-            hsn_code,
-            name
-          )
+          cess_amount
         )
       `)
-      .eq('company_id', companyId)
-      .gte('order_date', startDate)
-      .lt('order_date', endDate)
-      .in('status', ['received', 'completed', 'posted']);
+      .eq('seller_id', companyId)
+      .eq('invoice_type', 'purchase')
+      .is('reverses_invoice_id', null)
+      .gte('invoice_date', startDate)
+      .lt('invoice_date', endDate)
+      .not('status', 'in', '(draft,cancelled)');
 
     if (error) {
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to fetch purchase invoices', { error });
@@ -371,29 +349,29 @@ export class GSTReconciliationService {
   private mapToPurchaseInvoice(record: any): PurchaseInvoice {
     return {
       id: record.id,
-      invoiceNumber: record.order_number,
-      invoiceDate: record.order_date,
-      supplierGstin: record.suppliers?.gstin || '',
+      invoiceNumber: record.invoice_number,
+      invoiceDate: record.invoice_date,
+      supplierGstin: String(record.suppliers?.gst_number || '').toUpperCase(),
       supplierName: record.suppliers?.name || '',
-      totalAmount: record.total_amount || 0,
-      taxableAmount: record.subtotal || 0,
-      igstAmount: record.igst_amount || 0,
-      cgstAmount: record.cgst_amount || 0,
-      sgstAmount: record.sgst_amount || 0,
-      cessAmount: record.cess_amount || 0,
-      items: (record.purchase_order_items || []).map((item: any) => ({
-        hsnCode: item.products?.hsn_code || '',
-        description: item.products?.name || '',
-        quantity: item.quantity || 0,
-        rate: item.unit_price || 0,
-        taxableValue: item.total_price || 0,
-        taxRate: item.tax_rate || 0,
-        igstAmount: item.igst_amount || 0,
-        cgstAmount: item.cgst_amount || 0,
-        sgstAmount: item.sgst_amount || 0,
-        cessAmount: item.cess_amount || 0,
+      totalAmount: Number(record.total_amount || 0),
+      taxableAmount: Number(record.taxable_amount ?? record.subtotal ?? 0),
+      igstAmount: Number(record.igst_amount || 0),
+      cgstAmount: Number(record.cgst_amount || 0),
+      sgstAmount: Number(record.sgst_amount || 0),
+      cessAmount: Number(record.cess_amount || 0),
+      items: (record.invoice_items || []).map((item: any) => ({
+        hsnCode: item.hsn_code || '',
+        description: item.description || '',
+        quantity: Number(item.quantity || 0),
+        rate: Number(item.unit_price || 0),
+        taxableValue: Number(item.taxable_amount || 0),
+        taxRate: Number(item.tax_rate || 0),
+        igstAmount: Number(item.igst_amount || 0),
+        cgstAmount: Number(item.cgst_amount || 0),
+        sgstAmount: Number(item.sgst_amount || 0),
+        cessAmount: Number(item.cess_amount || 0),
       })),
-      status: record.status === 'received' || record.status === 'completed' ? 'posted' : record.status,
+      status: 'posted',
     };
   }
 
@@ -470,8 +448,12 @@ export class GSTReconciliationService {
 
     const matchedPurchaseIds = new Set<string>();
 
+    // Only invoices are matched against purchase bills. Credit/debit notes from suppliers
+    // still count in the ITC totals (credit notes negatively) but have no bill to match.
+    const matchable = gstrEntries.filter(e => !e.documentType || e.documentType === 'invoice');
+
     // Process each GSTR entry
-    for (const gstrEntry of gstrEntries) {
+    for (const gstrEntry of matchable) {
       const matchResult = this.findBestMatch(gstrEntry, purchaseByGstinInvoice, purchaseByGstin, matchedPurchaseIds);
       
       if (matchResult.match) {
@@ -1125,9 +1107,10 @@ export class GSTReconciliationService {
    * Get next month date string
    */
   private getNextMonth(taxPeriod: string): string {
-    const date = new Date(taxPeriod);
-    date.setMonth(date.getMonth() + 1);
-    return date.toISOString().split('T')[0];
+    // String arithmetic: Date parsing/formatting would shift by the server's timezone.
+    const [y, m] = taxPeriod.slice(0, 7).split('-').map(Number);
+    const next = m === 12 ? { y: y + 1, m: 1 } : { y, m: m + 1 };
+    return `${next.y}-${String(next.m).padStart(2, '0')}-01`;
   }
 
   /**

@@ -1,4 +1,3 @@
-#!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
-
+# Block commits that add credentials (service_role JWTs, live keys, filled-in .env examples).
+node scripts/check-secrets.mjs
 npx lint-staged

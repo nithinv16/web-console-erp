@@ -23,12 +23,18 @@ export const createClient = () => {
  * Create a server-side Supabase client
  * 
  * NOTE: This function is not available in this file to avoid importing next/headers.
- * For server usage, import createServerClient from '@/lib/api/server-client' instead.
+ * For API route handlers use `createRouteClient` from '@/lib/api/route-guard'
+ * (or the guards `requireUser` / `requireCompanyContext` / `requireCompanyAccess`).
+ * For server components use `createServerClient` from '@/lib/supabase-server'.
+ *
+ * This stub throws deliberately so that accidental server usage fails loudly at the
+ * call site instead of silently authenticating against a browser client.
  */
 export const createServerClient = () => {
   throw new Error(
-    'createServerClient cannot be used from this file. ' +
-    'Import it from @/lib/api/server-client for server-side usage.'
+    'createServerClient cannot be used from @/lib/api/client. ' +
+    'Use createRouteClient/requireCompanyContext from @/lib/api/route-guard in API routes, ' +
+    'or createServerClient from @/lib/supabase-server in server components.'
   )
 }
 

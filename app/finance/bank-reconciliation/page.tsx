@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -44,6 +43,7 @@ import {
   Assessment as AssessmentIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { bankReconciliationService, type BankAccount, type BankTransaction, type Reconciliation } from '@/lib/services/bank-reconciliation';
 import { formatCurrency, formatDate } from '@/lib/utils/formatting';
 
@@ -71,6 +71,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function BankReconciliationPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(true);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
   const [selectedAccount, setSelectedAccount] = useState<string>('');
@@ -101,12 +104,12 @@ export default function BankReconciliationPage() {
   }, [selectedAccount]);
 
   const loadBankAccounts = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       const { data, error } = await bankReconciliationService.getBankAccounts(
-        user.company_id,
+        sellerId,
         { status: 'active' }
       );
 
@@ -140,7 +143,7 @@ export default function BankReconciliationPage() {
       const dateFrom = new Date();
       dateFrom.setMonth(dateFrom.getMonth() - 3);
       const { data: bookTxns } = await bankReconciliationService.getUnmatchedBookTransactions(
-        user?.company_id || '',
+        sellerId || '',
         selectedAccount,
         dateFrom.toISOString().split('T')[0],
         new Date().toISOString().split('T')[0]
@@ -577,6 +580,7 @@ export default function BankReconciliationPage() {
               <React.Fragment key={index}>
                 <ListItem>
                   <ListItemText
+                    secondaryTypographyProps={{ component: 'div' }}
                     primary={suggestion.journal_entry.journal_number}
                     secondary={
                       <>

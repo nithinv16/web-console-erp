@@ -1,810 +1,307 @@
 /**
- * Integration Tests - Workflow Execution
- * 
- * Tests workflow engine execution including approval routing and notifications
+ * Workflow execution tests (lib/services/workflow-engine.ts): definition creation, starting
+ * instances, step completion and progression, cancellation, queries and notifications.
+ *
+ * The engine runs against an in-memory table store (supabase-mock `rows` mode), so a
+ * workflow can be driven end to end: inserts create rows, updates change them and later
+ * reads see the changes. No database is needed.
  * Requirements: 4.3, 15.2, 15.5, 20.1
  */
 
+import type { SupabaseMock } from '@/lib/__tests__/helpers/supabase-mock'
 import { WorkflowEngineService } from '@/lib/services/workflow-engine'
-import { SupabaseClient } from '@supabase/supabase-js'
+import { ErrorCode } from '@/lib/utils/errors'
 
-// Mock Supabase client
-const createMockSupabase = (): SupabaseClient => {
-  const mockQuery = {
-    select: jest.fn().mockReturnThis(),
-    insert: jest.fn().mockReturnThis(),
-    update: jest.fn().mockReturnThis(),
-    delete: jest.fn().mockReturnThis(),
-    eq: jest.fn().mockReturnThis(),
-    order: jest.fn().mockReturnThis(),
-    limit: jest.fn().mockReturnThis(),
-    single: jest.fn(),
-  }
+// The engine creates its client at import time via lib/api/client createClient().
+jest.mock('@/lib/api/client', () => {
+  const { createSupabaseMock } = jest.requireActual('@/lib/__tests__/helpers/supabase-mock')
+  const client = createSupabaseMock()
+  return { createClient: () => client, __client: client }
+})
 
-  return {
-    from: jest.fn(() => mockQuery),
-    rpc: jest.fn(),
-  } as any
+const db: SupabaseMock = (jest.requireMock('@/lib/api/client') as any).__client
+
+const COMPANY = 'company-123'
+
+const step = (n: number, overrides: Record<string, any> = {}) => ({
+  id: `step-${n}`,
+  workflow_definition_id: 'wf-def-1',
+  step_number: n,
+  step_name: `Approval ${n}`,
+  step_type: 'approval',
+  step_config: {},
+  assignee_type: 'user',
+  assignee_ids: [`approver-${n}`],
+  is_required: true,
+  parallel_execution: false,
+  ...overrides,
+})
+
+/** Seed an active two-step PO approval workflow and empty runtime tables. */
+const seedWorkflow = (steps = [step(1), step(2)]) => {
+  db.reset({
+    rows: {
+      workflow_definitions: [
+        { id: 'wf-def-1', company_id: COMPANY, workflow_code: 'PO_APPROVAL', workflow_name: 'PO Approval', is_active: true, version: 1, entity_type: 'purchase_order' },
+      ],
+      workflow_steps: steps,
+      workflow_instances: [],
+      workflow_step_instances: [],
+      workflow_history: [],
+      workflow_notifications: [],
+    },
+  })
 }
 
-describe('Workflow Execution Integration Tests', () => {
-  let mockSupabase: SupabaseClient
-  let workflowService: WorkflowEngineService
-
-  beforeEach(() => {
-    mockSupabase = createMockSupabase()
-    workflowService = new WorkflowEngineService()
-    jest.clearAllMocks()
+const start = (service: WorkflowEngineService, overrides: Record<string, any> = {}) =>
+  service.startWorkflow({
+    company_id: COMPANY,
+    workflow_code: 'PO_APPROVAL',
+    entity_type: 'purchase_order',
+    entity_id: 'po-123',
+    entity_reference: 'PO-2026-27-0001',
+    initiated_by: 'user-123',
+    context_data: { amount: 50000 },
+    ...overrides,
   })
 
+const stepInstance = (stepId: string) => db.rows.workflow_step_instances.find(s => s.workflow_step_id === stepId)!
+
+describe('Workflow Execution', () => {
+  let service: WorkflowEngineService
+
+  beforeEach(() => {
+    seedWorkflow()
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+    service = new WorkflowEngineService()
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
   describe('Workflow Definition Creation', () => {
-    it('should create workflow definition with steps', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      // Mock workflow definition creation
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-1',
-          workflow_code: 'PO_APPROVAL',
-          workflow_name: 'Purchase Order Approval',
-          company_id: 'company-123',
-        },
-        error: null,
-      })
+    it('should create a workflow definition with steps and transitions', async () => {
+      db.reset({ rows: { workflow_definitions: [], workflow_steps: [], workflow_transitions: [] } })
 
-      // Mock steps creation
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          {
-            id: 'step-1',
-            workflow_definition_id: 'wf-def-1',
-            step_number: 1,
-            step_name: 'Manager Approval',
-          },
-        ],
-        error: null,
-      })
-
-      const definition = await workflowService.createWorkflowDefinition({
-        company_id: 'company-123',
-        workflow_code: 'PO_APPROVAL',
-        workflow_name: 'Purchase Order Approval',
-        entity_type: 'purchase_order',
+      const definition = await service.createWorkflowDefinition({
+        company_id: COMPANY,
+        workflow_code: 'SO_APPROVAL',
+        workflow_name: 'Sales Order Approval',
+        entity_type: 'sales_order',
         workflow_type: 'approval',
         trigger_type: 'automatic',
+        trigger_conditions: { amount_gt: 100000 },
         steps: [
-          {
-            step_number: 1,
-            step_name: 'Manager Approval',
-            step_type: 'approval',
-            step_config: {},
-            is_required: true,
-            parallel_execution: false,
-          },
-        ],
+          { step_number: 1, step_name: 'Manager', step_type: 'approval', step_config: {}, is_required: true, parallel_execution: false },
+          { step_number: 2, step_name: 'Finance', step_type: 'approval', step_config: {}, is_required: true, parallel_execution: false, timeout_hours: 24, escalation_config: { escalate_to: 'cfo' } },
+        ] as any,
+        transitions: [{ priority: 1, condition_type: 'always' }] as any,
       })
 
-      expect(definition).toBeDefined()
-      expect(definition.workflow_code).toBe('PO_APPROVAL')
+      expect(definition).toMatchObject({ workflow_code: 'SO_APPROVAL', is_active: true, version: 1 })
+      expect(db.rows.workflow_steps.map(s => [s.step_name, s.workflow_definition_id])).toEqual([
+        ['Manager', definition.id],
+        ['Finance', definition.id],
+      ])
+      expect(db.rows.workflow_steps[1]).toMatchObject({ timeout_hours: 24, escalation_config: { escalate_to: 'cfo' } })
+      expect(db.rows.workflow_transitions).toEqual([expect.objectContaining({ workflow_definition_id: definition.id })])
     })
 
-    it('should create workflow with multiple approval steps', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-2',
-          workflow_code: 'MULTI_APPROVAL',
-        },
-        error: null,
-      })
+    it('should fail when the definition cannot be stored', async () => {
+      db.setTable('workflow_definitions:insert', { error: { message: 'duplicate key' } })
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          { id: 'step-1', step_number: 1 },
-          { id: 'step-2', step_number: 2 },
-          { id: 'step-3', step_number: 3 },
-        ],
-        error: null,
-      })
-
-      const definition = await workflowService.createWorkflowDefinition({
-        company_id: 'company-123',
-        workflow_code: 'MULTI_APPROVAL',
-        workflow_name: 'Multi-Level Approval',
-        entity_type: 'purchase_order',
-        workflow_type: 'approval',
-        trigger_type: 'automatic',
-        steps: [
-          {
-            step_number: 1,
-            step_name: 'Department Manager',
-            step_type: 'approval',
-            step_config: {},
-            is_required: true,
-            parallel_execution: false,
-          },
-          {
-            step_number: 2,
-            step_name: 'Finance Manager',
-            step_type: 'approval',
-            step_config: {},
-            is_required: true,
-            parallel_execution: false,
-          },
-          {
-            step_number: 3,
-            step_name: 'CEO Approval',
-            step_type: 'approval',
-            step_config: {},
-            is_required: true,
-            parallel_execution: false,
-          },
-        ],
-      })
-
-      expect(definition).toBeDefined()
+      await expect(
+        service.createWorkflowDefinition({ company_id: COMPANY, workflow_code: 'X', workflow_name: 'X', entity_type: 'x', workflow_type: 'approval', trigger_type: 'manual', steps: [] })
+      ).rejects.toMatchObject({ code: ErrorCode.DATABASE_ERROR, message: 'Failed to create workflow definition' })
     })
 
-    it('should create workflow with conditional steps', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-3',
-          workflow_code: 'CONDITIONAL_APPROVAL',
-        },
-        error: null,
-      })
+    it('should list active definitions for the company', async () => {
+      const definitions = await service.getWorkflowDefinitions(COMPANY, 'purchase_order')
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: [{ id: 'step-1' }],
-        error: null,
-      })
+      expect(definitions.map(d => d.workflow_code)).toEqual(['PO_APPROVAL'])
+      await expect(service.getWorkflowDefinitions('other-company')).resolves.toEqual([])
+    })
 
-      const definition = await workflowService.createWorkflowDefinition({
-        company_id: 'company-123',
-        workflow_code: 'CONDITIONAL_APPROVAL',
-        workflow_name: 'Conditional Approval',
-        entity_type: 'purchase_order',
-        workflow_type: 'conditional',
-        trigger_type: 'automatic',
-        trigger_conditions: {
-          amount_threshold: 10000,
-        },
-        steps: [
-          {
-            step_number: 1,
-            step_name: 'High Value Approval',
-            step_type: 'approval',
-            step_config: {
-              condition: 'amount > 10000',
-            },
-            is_required: true,
-            parallel_execution: false,
-          },
-        ],
-      })
+    it('should deactivate a definition so it can no longer be started', async () => {
+      await service.deactivateWorkflowDefinition('wf-def-1')
 
-      expect(definition).toBeDefined()
-      expect(definition.trigger_conditions).toBeDefined()
+      await expect(start(service)).rejects.toMatchObject({ code: ErrorCode.NOT_FOUND })
     })
   })
 
   describe('Workflow Instance Execution', () => {
-    it('should start workflow instance and create step instances', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      // Mock get workflow definition
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-1',
-          workflow_code: 'PO_APPROVAL',
-        },
-        error: null,
-      })
+    it('should start a workflow instance and create step instances', async () => {
+      const instance = await start(service)
 
-      // Mock get workflow steps
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          {
-            id: 'step-1',
-            step_number: 1,
-            step_name: 'Manager Approval',
-            assignee_ids: ['manager-123'],
-          },
-        ],
-        error: null,
+      expect(instance).toMatchObject({
+        company_id: COMPANY,
+        workflow_definition_id: 'wf-def-1',
+        status: 'in_progress',
+        current_step_id: 'step-1',
+        instance_name: 'PO Approval - PO-2026-27-0001',
       })
-
-      // Mock create workflow instance
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-inst-1',
-          workflow_definition_id: 'wf-def-1',
-          entity_id: 'po-123',
-          status: 'in_progress',
-        },
-        error: null,
-      })
-
-      // Mock create step instances
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // Mock log history
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // Mock notification
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      const instance = await workflowService.startWorkflow({
-        company_id: 'company-123',
-        workflow_code: 'PO_APPROVAL',
-        entity_type: 'purchase_order',
-        entity_id: 'po-123',
-        entity_reference: 'PO-001',
-        initiated_by: 'user-123',
-      })
-
-      expect(instance).toBeDefined()
-      expect(instance.status).toBe('in_progress')
+      expect(db.rows.workflow_step_instances.map(s => [s.step_number, s.status, s.assigned_to])).toEqual([
+        [1, 'pending', 'approver-1'],
+        [2, 'pending', 'approver-2'],
+      ])
+      expect(db.rows.workflow_history).toEqual([expect.objectContaining({ action_type: 'started', action_by: 'user-123' })])
     })
 
-    it('should fail to start workflow if definition not found', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: { code: 'PGRST116' },
-      })
+    it('should notify the first step assignee', async () => {
+      const instance = await start(service)
 
-      await expect(
-        workflowService.startWorkflow({
-          company_id: 'company-123',
-          workflow_code: 'NON_EXISTENT',
-          entity_type: 'purchase_order',
-          entity_id: 'po-123',
-          initiated_by: 'user-123',
-        })
-      ).rejects.toThrow('Workflow definition not found')
+      expect(db.rows.workflow_notifications).toEqual([
+        expect.objectContaining({
+          workflow_instance_id: instance.id,
+          recipient_id: 'approver-1',
+          notification_type: 'assignment',
+          channel: 'in_app',
+          subject: 'New task: Approval 1',
+        }),
+      ])
     })
 
-    it('should fail to start workflow with no steps', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-1',
-          workflow_code: 'EMPTY_WORKFLOW',
-        },
-        error: null,
+    it('should fail to start a workflow if the definition is not found', async () => {
+      await expect(start(service, { workflow_code: 'NOPE' })).rejects.toMatchObject({
+        code: ErrorCode.NOT_FOUND,
+        message: 'Workflow definition not found: NOPE',
       })
+      expect(db.rows.workflow_instances).toHaveLength(0)
+    })
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: [],
-        error: null,
-      })
+    it('should fail to start a workflow with no steps', async () => {
+      seedWorkflow([])
 
-      await expect(
-        workflowService.startWorkflow({
-          company_id: 'company-123',
-          workflow_code: 'EMPTY_WORKFLOW',
-          entity_type: 'purchase_order',
-          entity_id: 'po-123',
-          initiated_by: 'user-123',
-        })
-      ).rejects.toThrow('Workflow has no steps defined')
+      await expect(start(service)).rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR, message: 'Workflow has no steps defined' })
+      expect(db.rows.workflow_instances).toHaveLength(0)
     })
   })
 
   describe('Step Completion and Progression', () => {
-    it('should complete step and move to next step', async () => {
-      const mockQuery = mockSupabase.from('workflow_step_instances') as any
-      
-      // Mock get step instance
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'step-inst-1',
-          workflow_instance_id: 'wf-inst-1',
-          workflow_step_id: 'step-1',
-          step_number: 1,
-          status: 'pending',
-          workflow_instance: {
-            id: 'wf-inst-1',
-            workflow_definition_id: 'wf-def-1',
-          },
-        },
-        error: null,
-      })
+    it('should complete a step and move to the next step', async () => {
+      const instance = await start(service)
 
-      // Mock update step instance
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // Mock log history
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // Mock get all steps
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          { id: 'step-inst-1', status: 'completed' },
-          { id: 'step-inst-2', status: 'pending' },
-        ],
-        error: null,
-      })
-
-      // Mock get workflow definition steps
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          { id: 'step-1', step_number: 1 },
-          { id: 'step-2', step_number: 2 },
-        ],
-        error: null,
-      })
-
-      const result = await workflowService.completeStep({
-        step_instance_id: 'step-inst-1',
-        completed_by: 'manager-123',
+      const result = await service.completeStep({
+        step_instance_id: stepInstance('step-1').id,
+        completed_by: 'approver-1',
         action_taken: 'approved',
-        comments: 'Approved by manager',
+        comments: 'Looks good',
       })
 
-      expect(result.completed).toBe(true)
-      expect(result.workflowCompleted).toBe(false)
-      expect(result.nextStep).toBeDefined()
+      expect(result).toEqual({ completed: true, workflowCompleted: false, nextStep: expect.objectContaining({ id: 'step-2' }) })
+      expect(stepInstance('step-1')).toMatchObject({ status: 'completed', completed_by: 'approver-1', action_taken: 'approved' })
+      expect(db.rows.workflow_instances[0].current_step_id).toBe('step-2')
+      expect(db.rows.workflow_notifications.map(n => n.recipient_id)).toEqual(['approver-1', 'approver-2'])
+      expect(db.rows.workflow_instances[0].id).toBe(instance.id)
     })
 
-    it('should complete workflow when all steps are done', async () => {
-      const mockQuery = mockSupabase.from('workflow_step_instances') as any
-      
-      // Mock get step instance
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'step-inst-2',
-          workflow_instance_id: 'wf-inst-1',
-          workflow_step_id: 'step-2',
-          step_number: 2,
-          workflow_instance: {
-            id: 'wf-inst-1',
-            workflow_definition_id: 'wf-def-1',
-          },
-        },
-        error: null,
-      })
+    it('should complete the workflow when all steps are done', async () => {
+      await start(service)
+      await service.completeStep({ step_instance_id: stepInstance('step-1').id, completed_by: 'approver-1', action_taken: 'approved' })
 
-      // Mock update step instance
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
+      const result = await service.completeStep({ step_instance_id: stepInstance('step-2').id, completed_by: 'approver-2', action_taken: 'approved' })
 
-      // Mock log history
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // Mock get all steps - all completed
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          { id: 'step-inst-1', status: 'completed' },
-          { id: 'step-inst-2', status: 'completed' },
-        ],
-        error: null,
-      })
-
-      // Mock complete workflow
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // Mock log completion
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      const result = await workflowService.completeStep({
-        step_instance_id: 'step-inst-2',
-        completed_by: 'ceo-123',
-        action_taken: 'approved',
-      })
-
-      expect(result.completed).toBe(true)
-      expect(result.workflowCompleted).toBe(true)
+      expect(result).toEqual({ completed: true, workflowCompleted: true })
+      expect(db.rows.workflow_instances[0]).toMatchObject({ status: 'completed', completed_at: expect.any(String) })
+      expect(db.rows.workflow_history.map(h => h.action_type)).toEqual(['started', 'approved', 'approved', 'completed'])
     })
 
-    it('should handle step rejection', async () => {
-      const mockQuery = mockSupabase.from('workflow_step_instances') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'step-inst-1',
-          workflow_instance_id: 'wf-inst-1',
-          workflow_step_id: 'step-1',
-          workflow_instance: {
-            id: 'wf-inst-1',
-            workflow_definition_id: 'wf-def-1',
-          },
-        },
-        error: null,
-      })
+    it('should fail for an unknown step instance', async () => {
+      await expect(
+        service.completeStep({ step_instance_id: 'missing', completed_by: 'x', action_taken: 'approved' })
+      ).rejects.toMatchObject({ code: ErrorCode.DATABASE_ERROR, message: 'Failed to complete step' })
+    })
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
+    it('should stop the workflow when a step is rejected', async () => {
+      await start(service)
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: [{ id: 'step-inst-1', status: 'completed' }],
-        error: null,
-      })
-
-      const result = await workflowService.completeStep({
-        step_instance_id: 'step-inst-1',
-        completed_by: 'manager-123',
+      const result = await service.completeStep({
+        step_instance_id: stepInstance('step-1').id,
+        completed_by: 'approver-1',
         action_taken: 'rejected',
         comments: 'Budget exceeded',
       })
 
-      expect(result.completed).toBe(true)
+      expect(result.nextStep).toBeUndefined()
+      expect(result.rejected).toBe(true)
+      expect(db.rows.workflow_instances[0].status).toBe('rejected')
+      expect(db.rows.workflow_instances[0].current_step_id).toBe('step-1')
+      expect(stepInstance('step-2').status).toBe('skipped')
+      // the rejected workflow cannot be acted on any further
+      await expect(
+        service.completeStep({ step_instance_id: stepInstance('step-2').id, completed_by: 'approver-2', action_taken: 'approved' })
+      ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR })
     })
   })
 
   describe('Workflow Cancellation', () => {
-    it('should cancel workflow instance', async () => {
-      const mockQuery = mockSupabase.from('workflow_instances') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
+    it('should cancel a workflow instance and record why', async () => {
+      const instance = await start(service)
+
+      await service.cancelWorkflow(instance.id, 'user-123', 'Order cancelled')
+
+      expect(db.rows.workflow_instances[0]).toMatchObject({
+        status: 'cancelled',
+        cancelled_by: 'user-123',
+        cancellation_reason: 'Order cancelled',
       })
+      expect(db.rows.workflow_history.at(-1)).toMatchObject({ action_type: 'cancelled', comments: 'Order cancelled' })
+    })
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
+    it('should fail when the cancellation cannot be saved', async () => {
+      db.setTable('workflow_instances:update', { error: { code: '42501', message: 'permission denied' } })
+
+      await expect(service.cancelWorkflow('wf-inst-1', 'user-123', 'x')).rejects.toMatchObject({
+        code: ErrorCode.DATABASE_ERROR,
       })
-
-      await workflowService.cancelWorkflow(
-        'wf-inst-1',
-        'user-123',
-        'Purchase order cancelled'
-      )
-
-      expect(mockQuery.update).toHaveBeenCalled()
     })
   })
 
   describe('Workflow Queries', () => {
-    it('should retrieve workflow by entity', async () => {
-      const mockQuery = mockSupabase.from('workflow_instances') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'wf-inst-1',
-          entity_type: 'purchase_order',
-          entity_id: 'po-123',
-        },
-        error: null,
-      })
+    it('should retrieve the latest workflow for an entity', async () => {
+      const instance = await start(service)
 
-      const workflow = await workflowService.getWorkflowByEntity(
-        'purchase_order',
-        'po-123'
-      )
-
-      expect(workflow).toBeDefined()
-      expect(workflow?.entity_id).toBe('po-123')
+      await expect(service.getWorkflowByEntity('purchase_order', 'po-123')).resolves.toMatchObject({ id: instance.id })
     })
 
-    it('should return null if no workflow found for entity', async () => {
-      const mockQuery = mockSupabase.from('workflow_instances') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: { code: 'PGRST116' },
-      })
-
-      const workflow = await workflowService.getWorkflowByEntity(
-        'purchase_order',
-        'po-999'
-      )
-
-      expect(workflow).toBeNull()
+    it('should return null if no workflow is found for an entity', async () => {
+      await expect(service.getWorkflowByEntity('purchase_order', 'nope')).resolves.toBeNull()
     })
 
-    it('should retrieve pending tasks for user', async () => {
-      const mockRpc = mockSupabase.rpc as jest.Mock
-      mockRpc.mockResolvedValue({
-        data: [
-          {
-            id: 'task-1',
-            workflow_instance_id: 'wf-inst-1',
-            step_name: 'Manager Approval',
-            entity_reference: 'PO-001',
-          },
-          {
-            id: 'task-2',
-            workflow_instance_id: 'wf-inst-2',
-            step_name: 'Finance Review',
-            entity_reference: 'PO-002',
-          },
-        ],
-        error: null,
-      })
+    it('should retrieve pending tasks for a user through the RPC', async () => {
+      db.setRpc('get_user_pending_workflow_tasks', { data: [{ step_instance_id: 's1' }] })
 
-      const tasks = await workflowService.getUserPendingTasks('manager-123')
-
-      expect(Array.isArray(tasks)).toBe(true)
-      expect(tasks.length).toBe(2)
-      expect(mockRpc).toHaveBeenCalledWith('get_user_pending_workflow_tasks', {
-        user_id: 'manager-123',
-      })
+      await expect(service.getUserPendingTasks('approver-1')).resolves.toEqual([{ step_instance_id: 's1' }])
+      expect(db.rpcCalls('get_user_pending_workflow_tasks')[0].args).toEqual({ user_id: 'approver-1' })
     })
 
-    it('should retrieve workflow history', async () => {
-      const mockQuery = mockSupabase.from('workflow_history') as any
-      mockQuery.single.mockResolvedValue({
-        data: [
-          {
-            id: 'hist-1',
-            action_type: 'started',
-            action_by: 'user-123',
-          },
-          {
-            id: 'hist-2',
-            action_type: 'approved',
-            action_by: 'manager-123',
-          },
-        ],
-        error: null,
-      })
+    it('should fail (not return an empty task list) when the RPC errors', async () => {
+      db.setRpc('get_user_pending_workflow_tasks', { error: { message: 'boom' } })
 
-      const history = await workflowService.getWorkflowHistory('wf-inst-1')
+      await expect(service.getUserPendingTasks('approver-1')).rejects.toMatchObject({ code: ErrorCode.DATABASE_ERROR })
+    })
 
-      expect(Array.isArray(history)).toBe(true)
-      expect(mockQuery.order).toHaveBeenCalledWith('action_at', { ascending: false })
+    it('should retrieve workflow history newest first', async () => {
+      const instance = await start(service)
+
+      const history = await service.getWorkflowHistory(instance.id)
+
+      expect(history.map(h => h.action_type)).toEqual(['started'])
+      expect(db.queriesFor('workflow_history', 'select')[0].modifiers).toEqual([
+        { method: 'order', args: ['action_at', { ascending: false }] },
+      ])
     })
   })
 
   describe('Approval Routing', () => {
-    it('should route to correct approver based on threshold', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-1',
-          workflow_code: 'PO_APPROVAL',
-          trigger_conditions: {
-            amount_threshold: 10000,
-          },
-        },
-        error: null,
-      })
+    it('should assign each step to the first configured approver', async () => {
+      seedWorkflow([step(1, { assignee_ids: ['manager-1', 'manager-2'] }), step(2, { assignee_ids: [] })])
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          {
-            id: 'step-1',
-            step_number: 1,
-            step_name: 'Manager Approval',
-            assignee_ids: ['manager-123'],
-            step_config: {
-              max_amount: 10000,
-            },
-          },
-          {
-            id: 'step-2',
-            step_number: 2,
-            step_name: 'Director Approval',
-            assignee_ids: ['director-123'],
-            step_config: {
-              min_amount: 10000,
-            },
-          },
-        ],
-        error: null,
-      })
+      await start(service)
 
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-inst-1',
-          current_step_id: 'step-2', // Should route to director for high value
-        },
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      const instance = await workflowService.startWorkflow({
-        company_id: 'company-123',
-        workflow_code: 'PO_APPROVAL',
-        entity_type: 'purchase_order',
-        entity_id: 'po-123',
-        initiated_by: 'user-123',
-        context_data: {
-          amount: 15000, // High value order
-        },
-      })
-
-      expect(instance).toBeDefined()
-    })
-
-    it('should support parallel approval steps', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-1',
-          workflow_code: 'PARALLEL_APPROVAL',
-        },
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          {
-            id: 'step-1',
-            step_number: 1,
-            step_name: 'Finance & Legal Approval',
-            parallel_execution: true,
-            assignee_ids: ['finance-123', 'legal-123'],
-          },
-        ],
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-inst-1',
-        },
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      const instance = await workflowService.startWorkflow({
-        company_id: 'company-123',
-        workflow_code: 'PARALLEL_APPROVAL',
-        entity_type: 'contract',
-        entity_id: 'contract-123',
-        initiated_by: 'user-123',
-      })
-
-      expect(instance).toBeDefined()
-    })
-  })
-
-  describe('Notifications', () => {
-    it('should send notification when step is assigned', async () => {
-      const mockQuery = mockSupabase.from('workflow_step_instances') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          {
-            id: 'step-inst-1',
-            assigned_to: 'manager-123',
-            step_name: 'Manager Approval',
-          },
-        ],
-        error: null,
-      })
-
-      const instanceQuery = mockSupabase.from('workflow_instances') as any
-      instanceQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-inst-1',
-          entity_reference: 'PO-001',
-          entity_type: 'purchase_order',
-        },
-        error: null,
-      })
-
-      const notifQuery = mockSupabase.from('workflow_notifications') as any
-      notifQuery.single.mockResolvedValueOnce({
-        data: null,
-        error: null,
-      })
-
-      // This would be called internally by startWorkflow
-      // Testing the notification creation logic
-      expect(true).toBe(true)
-    })
-  })
-
-  describe('Escalation', () => {
-    it('should support timeout and escalation configuration', async () => {
-      const mockQuery = mockSupabase.from('workflow_definitions') as any
-      
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'wf-def-1',
-        },
-        error: null,
-      })
-
-      mockQuery.single.mockResolvedValueOnce({
-        data: [
-          {
-            id: 'step-1',
-            step_name: 'Manager Approval',
-            timeout_hours: 24,
-            escalation_config: {
-              escalate_to: 'director-123',
-              escalation_message: 'Approval overdue',
-            },
-          },
-        ],
-        error: null,
-      })
-
-      const definition = await workflowService.createWorkflowDefinition({
-        company_id: 'company-123',
-        workflow_code: 'ESCALATION_WORKFLOW',
-        workflow_name: 'Workflow with Escalation',
-        entity_type: 'purchase_order',
-        workflow_type: 'approval',
-        trigger_type: 'automatic',
-        steps: [
-          {
-            step_number: 1,
-            step_name: 'Manager Approval',
-            step_type: 'approval',
-            step_config: {},
-            timeout_hours: 24,
-            escalation_config: {
-              escalate_to: 'director-123',
-            },
-            is_required: true,
-            parallel_execution: false,
-          },
-        ],
-      })
-
-      expect(definition).toBeDefined()
+      expect(db.rows.workflow_step_instances.map(s => s.assigned_to)).toEqual(['manager-1', undefined])
+      // no assignee => no notification for that step
+      expect(db.rows.workflow_notifications.map(n => n.recipient_id)).toEqual(['manager-1'])
     })
   })
 })

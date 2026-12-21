@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Individual Tax Rate API Routes
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxRateManager } from '@/lib/services/tax-rate-manager';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/tax/rates/[hsnCode]
@@ -17,10 +17,10 @@ import { ApiError } from '@/lib/utils/errors';
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { hsnCode: string } }
+  { params }: { params: Promise<{ hsnCode: string }> }
 ) {
   try {
-    const hsnCode = params.hsnCode;
+    const hsnCode = (await params).hsnCode;
     const searchParams = request.nextUrl.searchParams;
     const asOfDate = searchParams.get('as_of_date') || undefined;
 
@@ -42,7 +42,7 @@ export async function GET(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }
@@ -60,10 +60,10 @@ export async function GET(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { hsnCode: string } }
+  { params }: { params: Promise<{ hsnCode: string }> }
 ) {
   try {
-    const hsnCode = params.hsnCode;
+    const hsnCode = (await params).hsnCode;
     const searchParams = request.nextUrl.searchParams;
     const effectiveDate = searchParams.get('effective_date') || undefined;
 
@@ -78,7 +78,7 @@ export async function DELETE(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }

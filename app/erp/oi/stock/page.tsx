@@ -1,155 +1,130 @@
-// @ts-nocheck
 'use client'
 
 import React, { useMemo, useState } from 'react'
 import {
   Box, Card, CardContent, Grid, Typography, Stack, Chip, Table, TableHead, TableRow,
-  TableCell, TableBody, Tabs, Tab, TextField, MenuItem
+  TableCell, TableBody, Tabs, Tab, TextField, TableContainer, Button
 } from '@mui/material'
-import { useOiData, PageHeader, LoadingGrid, KpiCard } from '@/components/oi/OiWidgets'
-import { stockIntelligence, fmtINR } from '@/lib/oi/scoring'
+import { useRouter } from 'next/navigation'
+import PageShell from '@/components/erp/PageShell'
+import { useOiData, OiLoading, OiEmpty, KpiCard } from '@/components/oi/OiWidgets'
+import { stockIntelligence, fmtINR, type StockRow, type StockStatus } from '@/lib/oi/scoring'
+
+const STATUS: Record<StockStatus, { label: string; color: 'error' | 'warning' | 'info' | 'success' | 'default' }> = {
+  out: { label: 'Out of stock', color: 'error' },
+  reorder: { label: 'Reorder', color: 'warning' },
+  dead: { label: 'No sale 60d', color: 'error' },
+  overstock: { label: 'Overstock', color: 'info' },
+  slow: { label: 'Slow', color: 'default' },
+  healthy: { label: 'Healthy', color: 'success' },
+}
+
+const qtyFmt = (n: number) => (Math.round(n * 100) / 100).toLocaleString('en-IN')
+const PAGE = 200
 
 export default function StockIntelligencePage() {
-  const data = useOiData()
+  const { data, error, reload } = useOiData()
+  const router = useRouter()
   const [tab, setTab] = useState(0)
-  const [warehouse, setWarehouse] = useState('all')
+  const [search, setSearch] = useState('')
+  const [limit, setLimit] = useState(PAGE)
 
   const si = useMemo(() => (data ? stockIntelligence(data) : null), [data])
-  if (!data || !si) return <LoadingGrid />
+  if (!data || !si) return <PageShell title="Stock Intelligence"><OiLoading error={error} onRetry={() => reload(true)} /></PageShell>
 
-  const stock = data.stock.filter(s => warehouse === 'all' || s.warehouse === warehouse)
-  const warehouses = [...new Set(data.stock.map(s => s.warehouse))]
-
-  const rowsByTab = [
-    // All stock
-    stock.map(s => ({ ...s, cover: s.avg_daily_sales > 0 ? Math.round((s.qty / s.avg_daily_sales) * 10) / 10 : Infinity })),
-    // Reorder now
+  const q = search.trim().toLowerCase()
+  const lists: StockRow[][] = [
+    [...si.rows].sort((a, b) => b.sold30 - a.sold30 || b.value - a.value),
     si.reorder,
-    // Dead stock
     si.dead_items,
-    // Overstocked
-    si.overstocked
+    si.overstocked,
   ]
+  const rows = lists[tab].filter(r => !q || r.name.toLowerCase().includes(q) || r.category.toLowerCase().includes(q))
+  const deadValue = si.dead_items.reduce((a, d) => a + d.value, 0)
 
   return (
-    <Box data-testid="oi-stock-page">
+    <PageShell title="Stock Intelligence"
+      subtitle="Stock on hand against what actually sold in the last 30 days (invoices and accepted DukaaOn app orders): days of cover, reorder signals and stock that is not moving.">
+      <Box data-testid="oi-stock-page">
+        <Grid container spacing={2} sx={{ mb: 3 }}>
+          <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-value" label="Stock value at cost" value={fmtINR(si.totalValue)} color="#3B82F6" sub={`${si.rows.length} products in stock or selling`} /></Grid>
+          <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-fast" label="Fast movers" value={String(si.fast)} color="#10B981" sub="1 unit a day or more" /></Grid>
+          <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-reorder" label="Reorder now" value={String(si.reorder.length)} color="#FF7D00" sub="under 7 days of cover, or out" /></Grid>
+          <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-dead" label="Not moving" value={fmtINR(deadValue)} color="#EF4444" sub={`${si.dead} products, no sale in 60 days`} /></Grid>
+        </Grid>
 
+        <Card>
+          <CardContent>
+            {si.rows.length === 0 ? (
+              <OiEmpty title="No stock recorded" text="Add opening stock or receive a purchase order and your products show up here with their sales velocity."
+                action={<Button size="small" onClick={() => router.push('/erp/inventory/products')}>Go to Products</Button>} />
+            ) : (
+              <>
+                <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                  <Tabs value={tab} onChange={(_, v) => { setTab(v); setLimit(PAGE) }} variant="scrollable" allowScrollButtonsMobile>
+                    <Tab label={`All (${si.rows.length})`} data-testid="stock-tab-all" />
+                    <Tab label={`Reorder (${si.reorder.length})`} data-testid="stock-tab-reorder" />
+                    <Tab label={`Not moving (${si.dead_items.length})`} data-testid="stock-tab-dead" />
+                    <Tab label={`Overstocked (${si.overstocked.length})`} data-testid="stock-tab-overstocked" />
+                  </Tabs>
+                  <TextField size="small" label="Search product or category" value={search} onChange={e => { setSearch(e.target.value); setLimit(PAGE) }} sx={{ minWidth: 220 }} />
+                </Stack>
 
-      <PageHeader
-        title="Stock Intelligence"
-        subtitle="Internal warehouse control — movement velocity, days of cover, dead capital and reorder signals"
-      />
-
-      <Grid container spacing={2} sx={{ mb: 3 }}>
-        <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-value" label="Stock value at cost" value={fmtINR(si.totalValue)} color="#3B82F6" sub={`${data.stock.length} SKUs · ${warehouses.length} warehouses`} /></Grid>
-        <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-fast" label="Fast movers" value={String(si.fast)} color="#10B981" sub="≥10 units/day velocity" /></Grid>
-        <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-reorder" label="Reorder now" value={String(si.reorder.length)} color="#FF7D00" sub="under 7 days of cover" /></Grid>
-        <Grid item xs={6} md={3}><KpiCard testId="stock-kpi-dead" label="Dead stock capital" value={fmtINR(si.dead_items.reduce((a, d) => a + d.value, 0))} color="#EF4444" sub={`${si.dead} SKUs not moving`} /></Grid>
-      </Grid>
-
-      <Card>
-        <CardContent>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
-            <Tabs value={tab} onChange={(_, v) => setTab(v)}>
-              <Tab label={`All SKUs (${stock.length})`} data-testid="stock-tab-all" />
-              <Tab label={`Reorder (${si.reorder.length})`} data-testid="stock-tab-reorder" />
-              <Tab label={`Dead stock (${si.dead_items.length})`} data-testid="stock-tab-dead" />
-              <Tab label={`Overstocked (${si.overstocked.length})`} data-testid="stock-tab-overstocked" />
-            </Tabs>
-            <TextField data-testid="warehouse-filter" size="small" select value={warehouse} onChange={e => setWarehouse(e.target.value)} sx={{ minWidth: 170 }}>
-              <MenuItem value="all">All warehouses</MenuItem>
-              {warehouses.map(w => <MenuItem key={w} value={w}>{w}</MenuItem>)}
-            </TextField>
-          </Stack>
-
-          {tab === 0 && (
-            <Table size="small" sx={{ mt: 1 }} data-testid="stock-table-all">
-              <TableHead>
-                <TableRow>
-                  <TableCell>SKU</TableCell><TableCell>Category</TableCell><TableCell>Warehouse</TableCell>
-                  <TableCell align="right">Qty</TableCell><TableCell align="right">Velocity/day</TableCell>
-                  <TableCell align="right">Days cover</TableCell><TableCell align="right">Value</TableCell><TableCell>Status</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {(rowsByTab[0] as any[]).sort((a, b) => b.avg_daily_sales - a.avg_daily_sales).map(s => (
-                  <TableRow key={s.sku} hover>
-                    <TableCell><Typography variant="body2" sx={{ fontWeight: 600 }}>{s.name}</Typography><Typography variant="caption" color="text.secondary">{s.sku}</Typography></TableCell>
-                    <TableCell>{s.category}</TableCell>
-                    <TableCell>{s.warehouse}</TableCell>
-                    <TableCell align="right">{s.qty}</TableCell>
-                    <TableCell align="right">{s.avg_daily_sales}</TableCell>
-                    <TableCell align="right">{s.cover === Infinity ? '∞' : s.cover}</TableCell>
-                    <TableCell align="right">{fmtINR(s.qty * s.unit_cost)}</TableCell>
-                    <TableCell>
-                      {s.avg_daily_sales < 1
-                        ? <Chip size="small" label="Dead" color="error" variant="outlined" />
-                        : s.cover < 7 ? <Chip size="small" label="Reorder" color="warning" />
-                          : s.cover > 45 ? <Chip size="small" label="Overstock" color="info" variant="outlined" />
-                            : <Chip size="small" label="Healthy" color="success" variant="outlined" />}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-
-          {tab === 1 && (
-            <Table size="small" sx={{ mt: 1 }} data-testid="stock-table-reorder">
-              <TableHead>
-                <TableRow><TableCell>SKU</TableCell><TableCell align="right">Qty left</TableCell><TableCell align="right">Days of cover</TableCell><TableCell align="right">Suggested reorder qty (14d)</TableCell></TableRow>
-              </TableHead>
-              <TableBody>
-                {si.reorder.map(r => (
-                  <TableRow key={r.sku} hover>
-                    <TableCell sx={{ fontWeight: 600 }}>{r.name}</TableCell>
-                    <TableCell align="right">{r.qty}</TableCell>
-                    <TableCell align="right" sx={{ color: r.coverDays < 3 ? 'error.main' : 'warning.main', fontWeight: 700 }}>{r.coverDays}</TableCell>
-                    <TableCell align="right"><Chip size="small" color="primary" label={`+${r.suggestion} units`} /></TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-
-          {tab === 2 && (
-            <Table size="small" sx={{ mt: 1 }} data-testid="stock-table-dead">
-              <TableHead>
-                <TableRow><TableCell>SKU</TableCell><TableCell align="right">Qty</TableCell><TableCell align="right">Locked capital</TableCell><TableCell align="right">Last sold</TableCell><TableCell>Suggestion</TableCell></TableRow>
-              </TableHead>
-              <TableBody>
-                {si.dead_items.map(d => (
-                  <TableRow key={d.sku} hover>
-                    <TableCell sx={{ fontWeight: 600 }}>{d.name}</TableCell>
-                    <TableCell align="right">{d.qty}</TableCell>
-                    <TableCell align="right" sx={{ color: 'error.main', fontWeight: 700 }}>{fmtINR(d.value)}</TableCell>
-                    <TableCell align="right">{d.lastSold} days ago</TableCell>
-                    <TableCell><Chip size="small" variant="outlined" label="Bundle into scheme / liquidate" /></TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-
-          {tab === 3 && (
-            <Table size="small" sx={{ mt: 1 }} data-testid="stock-table-overstocked">
-              <TableHead>
-                <TableRow><TableCell>SKU</TableCell><TableCell align="right">Days of cover</TableCell><TableCell align="right">Value held</TableCell><TableCell>Suggestion</TableCell></TableRow>
-              </TableHead>
-              <TableBody>
-                {si.overstocked.map(o => (
-                  <TableRow key={o.sku} hover>
-                    <TableCell sx={{ fontWeight: 600 }}>{o.name}</TableCell>
-                    <TableCell align="right">{o.coverDays}</TableCell>
-                    <TableCell align="right">{fmtINR(o.value)}</TableCell>
-                    <TableCell><Chip size="small" variant="outlined" label="Pause purchase / push on beats" /></TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-    </Box>
+                <TableContainer sx={{ overflowX: 'auto', mt: 1 }}>
+                  <Table size="small" data-testid={['stock-table-all', 'stock-table-reorder', 'stock-table-dead', 'stock-table-overstocked'][tab]}>
+                    <TableHead>
+                      <TableRow>
+                        <TableCell>Product</TableCell>
+                        <TableCell align="right">In stock</TableCell>
+                        <TableCell align="right">Sold (30d)</TableCell>
+                        <TableCell align="right">Per day</TableCell>
+                        <TableCell align="right">Days of cover</TableCell>
+                        <TableCell align="right">Last sold</TableCell>
+                        <TableCell align="right">Value at cost</TableCell>
+                        <TableCell>{tab === 1 ? 'Suggested order (14 days)' : 'Status'}</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {rows.slice(0, limit).map(s => (
+                        <TableRow key={s.product_id} hover>
+                          <TableCell>
+                            <Typography variant="body2" sx={{ fontWeight: 600 }}>{s.name}{!s.active && <Typography component="span" variant="caption" color="text.secondary"> (inactive)</Typography>}</Typography>
+                            <Typography variant="caption" color="text.secondary">{[s.category, s.warehouses > 1 ? `${s.warehouses} warehouses` : ''].filter(Boolean).join(' · ')}</Typography>
+                          </TableCell>
+                          <TableCell align="right">{qtyFmt(s.qty)} {s.unit}</TableCell>
+                          <TableCell align="right">{qtyFmt(s.sold30)}</TableCell>
+                          <TableCell align="right">{s.avg_daily_sales}</TableCell>
+                          <TableCell align="right" sx={{ color: s.cover != null && s.cover < 3 ? 'error.main' : undefined, fontWeight: s.cover != null && s.cover < 7 ? 700 : 400 }}>
+                            {s.cover == null ? '—' : s.cover}
+                          </TableCell>
+                          <TableCell align="right">{s.last_sold_days_ago == null ? 'None in 180d' : s.last_sold_days_ago === 0 ? 'Today' : `${s.last_sold_days_ago}d ago`}</TableCell>
+                          <TableCell align="right">{fmtINR(s.value)}</TableCell>
+                          <TableCell>
+                            {tab === 1
+                              ? <Chip size="small" color="primary" label={`+${s.suggestion} ${s.unit}`} />
+                              : <Chip size="small" label={STATUS[s.status].label} color={STATUS[s.status].color} variant={s.status === 'reorder' || s.status === 'out' ? 'filled' : 'outlined'} />}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {rows.length === 0 && (
+                        <TableRow><TableCell colSpan={8}><Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: 'center' }}>Nothing in this list.</Typography></TableCell></TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+                {rows.length > limit && (
+                  <Box sx={{ textAlign: 'center', mt: 1.5 }}>
+                    <Button size="small" onClick={() => setLimit(l => l + PAGE)}>Show more ({rows.length - limit} left)</Button>
+                  </Box>
+                )}
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
+                  Sales lines typed in without a product (custom lines on app orders) cannot be counted against stock.
+                </Typography>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </Box>
+    </PageShell>
   )
 }

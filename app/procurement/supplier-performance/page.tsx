@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -31,10 +30,14 @@ import { supplierService } from '@/lib/services/supplier';
 import { Supplier } from '@/types/erp';
 import { formatCurrency, formatNumber } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 export default function SupplierPerformancePage() {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -42,19 +45,19 @@ export default function SupplierPerformancePage() {
   const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadSuppliers();
     }
   }, [user]);
 
   const loadSuppliers = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       setError(null);
 
-      const data = await supplierService.getSuppliers(user.company_id, {
+      const data = await supplierService.getSuppliers(sellerId, {
         status: 'active',
       });
 

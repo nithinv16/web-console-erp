@@ -47,6 +47,7 @@ import {
   Inventory as InventoryIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { productionService, type ProductionOrder, type MaterialRequirement } from '@/lib/services/production';
 import { formatDate, formatCurrency } from '@/lib/utils/formatting';
 
@@ -67,6 +68,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function ProductionOrdersPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(true);
   const [orders, setOrders] = useState<ProductionOrder[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<ProductionOrder | null>(null);
@@ -92,13 +96,13 @@ export default function ProductionOrdersPage() {
   }, [user, tabValue]);
 
   const loadOrders = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       const statusFilter = getStatusFilterForTab(tabValue);
       const { data, error } = await productionService.getProductionOrders(
-        user.company_id,
+        sellerId,
         statusFilter ? { status: statusFilter } : undefined
       );
 
@@ -132,7 +136,7 @@ export default function ProductionOrdersPage() {
         quantity_to_produce: 0,
         priority: 'medium',
         status: 'planned',
-        company_id: user?.company_id,
+        company_id: sellerId,
         work_order_number: '',
         quantity_produced: 0,
         created_at: new Date().toISOString(),
@@ -170,7 +174,7 @@ export default function ProductionOrdersPage() {
       } else {
         const { error } = await productionService.createProductionOrder({
           ...formData,
-          company_id: user?.company_id || '',
+          company_id: sellerId || '',
           work_order_number: formData.work_order_number || '',
           quantity_produced: 0,
           status: 'planned',

@@ -302,7 +302,7 @@ export default function ReportFavorites({ onRunReport, compact = false }: Report
         <DialogTitle>Share Favorite Report</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" paragraph>
-            Share "{selectedFavorite?.report_name}" with team members
+            Share &quot;{selectedFavorite?.report_name}&quot; with team members
           </Typography>
           <TextField
             fullWidth

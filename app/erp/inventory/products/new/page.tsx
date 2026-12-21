@@ -1,763 +1,329 @@
-// @ts-nocheck
 'use client'
-
-import React, { useState, useEffect } from 'react'
+/**
+ * Add a product (ERP).
+ *
+ * Writes the shared `products` table, seller-scoped, which is what POS, invoicing and
+ * the DukaaOn retailer app read: an active product is listed on the marketplace.
+ *
+ * Only fields that exist on `products` are shown. The previous form also asked for SKU,
+ * EAN/UPC/GTIN, cost price, max stock, reorder point, weight, dimensions, variants,
+ * tags and notes, none of which were saved, and had no HSN or MRP although GST invoices
+ * need HSN.
+ *
+ * With ?id=<product> the same form edits an existing product. Stock is not edited here
+ * (it is a ledger balance): use Stock Adjustments or Stock Taking.
+ *
+ * Opening stock is posted to the stock ledger (erp_apply_stock_movement) at the cost
+ * price, so the product can be billed straight away and stock value / cost of goods use
+ * a real average cost. products.stock_available is a rollup of that ledger.
+ */
+import React, { Suspense, useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
-  Box,
-  Card,
-  CardContent,
-  Typography,
-  Button,
-  TextField,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Grid,
-  Alert,
-  Divider,
-  Switch,
-  FormControlLabel,
-  InputAdornment,
-  Chip,
-  IconButton,
-  Paper,
-  List,
-  ListItem,
-  ListItemText,
-  ListItemSecondaryAction,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions
+  Alert, Autocomplete, Button, Card, CardContent, FormControlLabel, Grid, InputAdornment, MenuItem,
+  Switch, TextField, Typography,
 } from '@mui/material'
-import {
-  Save,
-  Cancel,
-  Add,
-  Delete,
-  Upload,
-  Image as ImageIcon,
-  QrCode,
-  AttachMoney,
-  Inventory,
-  Category,
-  Info
-} from '@mui/icons-material'
+import toast from 'react-hot-toast'
+import PageShell from '@/components/erp/PageShell'
 import BarcodeInput from '@/components/barcode/BarcodeInput'
-import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
-import { Database, ERPProductCategory } from '@/types/database'
-import { useRouter } from 'next/navigation'
+import { useAuth } from '@/contexts/AuthContext'
+import { createClient } from '@/lib/supabase'
+import { searchHsnCodes, suggestForCategory } from '@/lib/services/hsn-catalog'
 
-interface ProductFormData {
+const UNITS = ['pcs', 'kg', 'g', 'l', 'ml', 'box', 'pack', 'dozen', 'bag', 'bottle', 'carton']
+const GST_RATES = [0, 5, 12, 18, 28]
+
+interface Form {
   name: string
   description: string
-  sku: string
   barcode: string
-  ean_code: string
-  upc_code: string
-  gtin: string
   brand: string
   category_id: string
-  unit_of_measure: string
-  cost_price: number
-  selling_price: number
-  min_stock_level: number
-  max_stock_level: number
-  reorder_point: number
-  weight: number
-  dimensions: string
-  status: 'active' | 'inactive'
-  is_trackable: boolean
-  has_variants: boolean
+  unit: string
+  active: boolean
+  price: string
+  mrp: string
   tax_rate: number
-  images: string[]
-  tags: string[]
-  notes: string
+  tax_inclusive: boolean
+  hsn_code: string
+  min_order_quantity: string
+  min_quantity: string
+  opening_stock: string
+  cost_price: string
 }
 
-interface ProductVariant {
-  name: string
-  sku: string
-  price: number
-  cost: number
-  attributes: Record<string, string>
+const EMPTY: Form = {
+  name: '', description: '', barcode: '', brand: '', category_id: '', unit: 'pcs', active: true,
+  price: '', mrp: '', tax_rate: 18, tax_inclusive: true, hsn_code: '', min_order_quantity: '1',
+  min_quantity: '0', opening_stock: '0', cost_price: '',
 }
 
-export default function NewProductPage() {
-  const [formData, setFormData] = useState<ProductFormData>({
-    name: '',
-    description: '',
-    sku: '',
-    barcode: '',
-    ean_code: '',
-    upc_code: '',
-    gtin: '',
-    brand: '',
-    category_id: '',
-    unit_of_measure: 'pcs',
-    cost_price: 0,
-    selling_price: 0,
-    min_stock_level: 0,
-    max_stock_level: 0,
-    reorder_point: 0,
-    weight: 0,
-    dimensions: '',
-    status: 'active',
-    is_trackable: true,
-    has_variants: false,
-    tax_rate: 18,
-    images: [],
-    tags: [],
-    notes: ''
-  })
-  
-  const [categories, setCategories] = useState<ERPProductCategory[]>([])
-  const [variants, setVariants] = useState<ProductVariant[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
-  const [newTag, setNewTag] = useState('')
-  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false)
-  const [newCategoryName, setNewCategoryName] = useState('')
-  
-  const supabase = createClientComponentClient<Database>()
+const num = (v: string) => (v.trim() === '' ? NaN : Number(v))
+
+function NewProductInner() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const { user } = useAuth()
+  const [form, setForm] = useState<Form>(EMPTY)
+  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([])
+  const [hsnOptions, setHsnOptions] = useState<Array<{ code: string; description?: string }>>([])
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const editId = searchParams?.get('id') || null
+  const [currentStock, setCurrentStock] = useState<number | null>(null)
+  const set = (patch: Partial<Form>) => { setForm((f) => ({ ...f, ...patch })); setError(null) }
 
   useEffect(() => {
-    loadCategories()
-    generateSKU()
+    createClient().from('categories').select('id, name').eq('is_active', true).is('parent_id', null).order('display_order')
+      .then(({ data }) => setCategories((data as any[]) || []))
   }, [])
 
-  const loadCategories = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('categories')
-        .select('*')
-        .eq('is_active', true)
-        .order('name')
-      
-      if (error) throw error
-      setCategories(data || [])
-      
-    } catch (err) {
-      console.error('Error fetching categories:', err)
-    }
-  }
-  
-  const generateSKU = () => {
-    const timestamp = Date.now().toString().slice(-6)
-    const randomStr = Math.random().toString(36).substring(2, 5).toUpperCase()
-    setFormData(prev => ({ ...prev, sku: `PRD-${timestamp}-${randomStr}` }))
-  }
-  
-  const handleInputChange = (field: keyof ProductFormData, value: any) => {
-    setFormData(prev => ({ ...prev, [field]: value }))
-    setError(null)
-  }
-  
-  const handleAddTag = () => {
-    if (newTag.trim() && !formData.tags.includes(newTag.trim())) {
-      setFormData(prev => ({
-        ...prev,
-        tags: [...prev.tags, newTag.trim()]
-      }))
-      setNewTag('')
-    }
-  }
-  
-  const handleRemoveTag = (tagToRemove: string) => {
-    setFormData(prev => ({
-      ...prev,
-      tags: prev.tags.filter(tag => tag !== tagToRemove)
-    }))
-  }
-  
-  const handleCreateCategory = async () => {
-    if (!newCategoryName.trim()) return
-    
-    try {
-      const { data, error } = await supabase
-        .from('categories')
-        .insert({
-          name: newCategoryName.trim(),
-          slug: newCategoryName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-          is_active: true
+  useEffect(() => {
+    if (!editId || !user?.id) return
+    createClient().from('products').select('*').eq('id', editId).eq('seller_id', user.id).maybeSingle()
+      .then(({ data, error: loadError }) => {
+        if (loadError || !data) return setError(loadError?.message || 'Product not found')
+        const p: any = data
+        setCurrentStock(Number(p.stock_available) || 0)
+        setForm({
+          name: p.name || '', description: p.description || '', barcode: p.barcode || '', brand: p.brand || '',
+          category_id: p.category_id || '', unit: p.unit || 'pcs', active: p.is_active !== false && p.status !== 'inactive',
+          price: p.price != null ? String(p.price) : '', mrp: p.mrp != null ? String(p.mrp) : '',
+          tax_rate: Number(p.tax_rate ?? 18), tax_inclusive: !!p.tax_inclusive, hsn_code: p.hsn_code || '',
+          min_order_quantity: String(p.min_order_quantity ?? 1), min_quantity: String(p.min_quantity ?? 0),
+          opening_stock: '0', cost_price: '',
         })
-        .select()
-        .single()
-      
-      if (error) throw error
-      
-      setCategories(prev => [...prev, data])
-      setFormData(prev => ({ ...prev, category_id: data.id }))
-      setCategoryDialogOpen(false)
-      setNewCategoryName('')
-      
-    } catch (err) {
-      console.error('Error creating category:', err)
-      setError('Failed to create category')
-    }
+      })
+  }, [editId, user?.id])
+
+  // Arriving from "scan not found -> add product" (?barcode=<code>).
+  useEffect(() => {
+    const scanned = searchParams?.get('barcode')
+    if (scanned) set({ barcode: scanned })
+  }, [searchParams])
+
+  const category = categories.find((c) => c.id === form.category_id)
+  const onCategory = async (id: string) => {
+    set({ category_id: id })
+    const name = categories.find((c) => c.id === id)?.name
+    if (!name || form.hsn_code) return
+    const hint = await suggestForCategory(name).catch(() => null)
+    if (hint) set({ category_id: id, hsn_code: hint.hsn_code, tax_rate: GST_RATES.includes(hint.tax_rate) ? hint.tax_rate : form.tax_rate })
   }
-  
-  const validateForm = () => {
-    if (!formData.name.trim()) {
-      setError('Product name is required')
-      return false
-    }
-    
-    if (!formData.sku.trim()) {
-      setError('SKU is required')
-      return false
-    }
-    
-    if (formData.selling_price <= 0) {
-      setError('Selling price must be greater than 0')
-      return false
-    }
-    
-    if (formData.cost_price < 0) {
-      setError('Cost price cannot be negative')
-      return false
-    }
-    
-    return true
+
+  const price = num(form.price)
+  const mrp = num(form.mrp)
+  const opening = num(form.opening_stock)
+  const cost = num(form.cost_price)
+  const problems: Record<string, string | undefined> = {
+    name: !form.name.trim() ? 'Required' : undefined,
+    category: !form.category_id ? 'Required: retailers browse by category' : undefined,
+    price: !(price > 0) ? 'Enter a price above 0' : undefined,
+    mrp: form.mrp.trim() && !(mrp >= price) ? 'MRP cannot be below the selling price' : undefined,
+    hsn: form.hsn_code.trim() && !/^\d{4}(\d{2})?(\d{2})?$/.test(form.hsn_code.trim()) ? 'HSN is 4, 6 or 8 digits' : undefined,
+    moq: !(num(form.min_order_quantity) > 0) ? 'At least 1' : undefined,
+    minq: !(num(form.min_quantity) >= 0) ? '0 or more' : undefined,
+    opening: !editId && !(opening >= 0) ? '0 or more' : undefined,
+    cost: !editId && opening > 0 && !(cost >= 0 && form.cost_price.trim() !== '') ? 'Needed to value the opening stock' : undefined,
   }
-  
-  const handleSubmit = async () => {
-    if (!validateForm()) return
-    
+  const invalid = Object.values(problems).some(Boolean)
+
+  const submit = async () => {
+    if (!user?.id || invalid) return
+    setSaving(true)
+    setError(null)
+    const supabase = createClient()
     try {
-      setLoading(true)
-      setError(null)
-      
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) throw new Error('No company found')
-      
-      // Check if SKU already exists
-      const { data: existingProduct } = await supabase
-        .from('erp_products')
-        .select('id')
-        .eq('sku', formData.sku)
-        .eq('company_id', companies.id)
-        .single()
-      
-      if (existingProduct) {
-        setError('SKU already exists. Please use a different SKU.')
+      const fields = {
+          name: form.name.trim(),
+          description: form.description.trim() || null,
+          barcode: form.barcode.trim() || null,
+          brand: form.brand.trim() || null,
+          category: category?.name || null,
+          category_id: category?.id || null,
+          unit: form.unit,
+          price,
+          mrp: form.mrp.trim() ? mrp : null,
+          tax_rate: form.tax_rate,
+          tax_inclusive: form.tax_inclusive,
+          hsn_code: form.hsn_code.trim() || null,
+          min_order_quantity: num(form.min_order_quantity),
+          min_quantity: num(form.min_quantity),
+          status: form.active ? 'active' : 'inactive',
+          is_active: form.active,
+          price_review_required: false,
+      }
+      if (editId) {
+        const { error: updateError } = await supabase.from('products')
+          .update({ ...fields, updated_at: new Date().toISOString() } as any)
+          .eq('id', editId).eq('seller_id', user.id)
+        if (updateError) throw updateError
+        toast.success('Product updated')
+        router.push('/erp/inventory/products')
         return
       }
-      
-      // Create the product
-      const { data: product, error: productError } = await supabase
-        .from('erp_products')
-        .insert({
-          company_id: companies.id,
-          name: formData.name.trim(),
-          description: formData.description.trim(),
-          sku: formData.sku.trim(),
-          barcode: formData.barcode.trim() || null,
-          ean_code: formData.ean_code.trim() || null,
-          upc_code: formData.upc_code.trim() || null,
-          gtin: formData.gtin.trim() || null,
-          brand: formData.brand.trim() || null,
-          category_id: formData.category_id || null,
-          unit_of_measure: formData.unit_of_measure,
-          cost_price: formData.cost_price,
-          selling_price: formData.selling_price,
-          min_stock_level: formData.min_stock_level,
-          max_stock_level: formData.max_stock_level,
-          reorder_point: formData.reorder_point,
-          weight: formData.weight || null,
-          dimensions: formData.dimensions.trim() || null,
-          status: formData.status,
-          is_trackable: formData.is_trackable,
-          has_variants: formData.has_variants,
-          tax_rate: formData.tax_rate,
-          images: formData.images.length > 0 ? formData.images : null,
-          tags: formData.tags.length > 0 ? formData.tags : null,
-          notes: formData.notes.trim() || null
-        })
-        .select()
+      const { data: product, error: insertError } = await supabase
+        .from('products')
+        .insert({ ...fields, seller_id: user.id, stock_available: 0 } as any)
+        .select('id')
         .single()
-      
-      if (productError) throw productError
-      
-      setSuccess('Product created successfully!')
-      
-      // Redirect to product list after a short delay
-      setTimeout(() => {
-        router.push('/erp/inventory/products')
-      }, 1500)
-      
-    } catch (err) {
-      console.error('Error creating product:', err)
-      setError('Failed to create product. Please try again.')
+      if (insertError) throw insertError
+      if (opening > 0) {
+        const { data: warehouseId, error: whError } = await supabase.rpc('erp_ensure_default_warehouse', { p_seller_id: user.id })
+        if (whError) throw new Error(`Product saved, but opening stock was not posted: ${whError.message}`)
+        const { error: moveError } = await supabase.rpc('erp_apply_stock_movement', {
+          p_seller_id: user.id,
+          p_product_id: (product as any).id,
+          p_warehouse_id: warehouseId,
+          p_transaction_type: 'in',
+          p_quantity: opening,
+          p_unit_cost: cost,
+          p_reference_type: 'stock_adjustment',
+          p_notes: 'Opening stock',
+          p_created_by: user.id,
+        })
+        if (moveError) throw new Error(`Product saved, but opening stock was not posted: ${moveError.message}`)
+      }
+      toast.success(form.active ? 'Product added and listed on DukaaOn' : 'Product added (inactive)')
+      router.push('/erp/inventory/products')
+    } catch (e: any) {
+      setError(e?.code === '23505' ? 'You already have a product with this name or barcode.' : e?.message || 'Could not save the product')
     } finally {
-      setLoading(false)
+      setSaving(false)
     }
-  }
-  
-  const handleCancel = () => {
-    router.push('/erp/inventory/products')
   }
 
   return (
-    <Box>
-      {/* Header */}
-      <Box sx={{ mb: 3 }}>
-        <Typography variant="h4" gutterBottom>
-          Add New Product
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          Create a new product in your inventory
-        </Typography>
-      </Box>
-
-      {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
-          {error}
-        </Alert>
-      )}
-      
-      {success && (
-        <Alert severity="success" sx={{ mb: 3 }}>
-          {success}
-        </Alert>
-      )}
-
+    <PageShell
+      title={editId ? 'Edit product' : 'Add product'}
+      subtitle="Active products are sold on POS and invoices and listed for retailers on DukaaOn."
+      backPath="/erp/inventory/products"
+      actions={<>
+        <Button variant="outlined" onClick={() => router.push('/erp/inventory/products')} disabled={saving}>Cancel</Button>
+        <Button variant="contained" onClick={submit} disabled={saving || invalid}>{saving ? 'Saving…' : 'Save product'}</Button>
+      </>}
+    >
+      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       <Grid container spacing={3}>
-        {/* Basic Information */}
-        <Grid item xs={12} md={8}>
-          <Card>
-            <CardContent>
-              <Typography variant="h6" gutterBottom>
-                Basic Information
-              </Typography>
-              
-              <Grid container spacing={2}>
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Product Name"
-                    value={formData.name}
-                    onChange={(e) => handleInputChange('name', e.target.value)}
-                    required
-                    placeholder="Enter product name"
-                  />
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Description"
-                    value={formData.description}
-                    onChange={(e) => handleInputChange('description', e.target.value)}
-                    multiline
-                    rows={3}
-                    placeholder="Enter product description"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="SKU"
-                    value={formData.sku}
-                    onChange={(e) => handleInputChange('sku', e.target.value)}
-                    required
-                    InputProps={{
-                      startAdornment: (
-                        <InputAdornment position="start">
-                          <QrCode />
-                        </InputAdornment>
-                      ),
-                      endAdornment: (
-                        <InputAdornment position="end">
-                          <Button size="small" onClick={generateSKU}>
-                            Generate
-                          </Button>
-                        </InputAdornment>
-                      )
-                    }}
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <BarcodeInput
-                    value={formData.barcode}
-                    onChange={(value) => handleInputChange('barcode', value)}
-                    label="Barcode"
-                    placeholder="Enter barcode (optional)"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="EAN Code"
-                    value={formData.ean_code}
-                    onChange={(e) => handleInputChange('ean_code', e.target.value)}
-                    placeholder="Enter EAN code (optional)"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="UPC Code"
-                    value={formData.upc_code}
-                    onChange={(e) => handleInputChange('upc_code', e.target.value)}
-                    placeholder="Enter UPC code (optional)"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="GTIN"
-                    value={formData.gtin}
-                    onChange={(e) => handleInputChange('gtin', e.target.value)}
-                    placeholder="Enter GTIN (optional)"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="Brand"
-                    value={formData.brand}
-                    onChange={(e) => handleInputChange('brand', e.target.value)}
-                    placeholder="Enter brand name"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <FormControl fullWidth>
-                    <InputLabel>Category</InputLabel>
-                    <Select
-                      value={formData.category_id}
-                      onChange={(e) => handleInputChange('category_id', e.target.value)}
-                      label="Category"
-                      endAdornment={
-                        <InputAdornment position="end">
-                          <IconButton
-                            onClick={() => setCategoryDialogOpen(true)}
-                            size="small"
-                          >
-                            <Add />
-                          </IconButton>
-                        </InputAdornment>
-                      }
-                    >
-                      <MenuItem value="">No Category</MenuItem>
-                      {categories.map((category) => (
-                        <MenuItem key={category.id} value={category.id}>
-                          {category.name}
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <FormControl fullWidth>
-                    <InputLabel>Unit of Measure</InputLabel>
-                    <Select
-                      value={formData.unit_of_measure}
-                      onChange={(e) => handleInputChange('unit_of_measure', e.target.value)}
-                      label="Unit of Measure"
-                    >
-                      <MenuItem value="pcs">Pieces</MenuItem>
-                      <MenuItem value="kg">Kilograms</MenuItem>
-                      <MenuItem value="g">Grams</MenuItem>
-                      <MenuItem value="l">Liters</MenuItem>
-                      <MenuItem value="ml">Milliliters</MenuItem>
-                      <MenuItem value="m">Meters</MenuItem>
-                      <MenuItem value="cm">Centimeters</MenuItem>
-                      <MenuItem value="box">Box</MenuItem>
-                      <MenuItem value="pack">Pack</MenuItem>
-                      <MenuItem value="dozen">Dozen</MenuItem>
-                    </Select>
-                  </FormControl>
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <FormControl fullWidth>
-                    <InputLabel>Status</InputLabel>
-                    <Select
-                      value={formData.status}
-                      onChange={(e) => handleInputChange('status', e.target.value as 'active' | 'inactive')}
-                      label="Status"
-                    >
-                      <MenuItem value="active">Active</MenuItem>
-                      <MenuItem value="inactive">Inactive</MenuItem>
-                    </Select>
-                  </FormControl>
-                </Grid>
+        <Grid item xs={12} md={7}>
+          <Card className="erp-panel"><CardContent>
+            <Typography variant="h6" sx={{ mb: 2 }}>Product</Typography>
+            <Grid container spacing={2}>
+              <Grid item xs={12}>
+                <TextField fullWidth required label="Product name" value={form.name} onChange={(e) => set({ name: e.target.value })}
+                  error={!!form.name && !!problems.name} />
               </Grid>
-            </CardContent>
-          </Card>
+              <Grid item xs={12}>
+                <TextField fullWidth multiline minRows={2} label="Description" value={form.description} onChange={(e) => set({ description: e.target.value })} />
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <TextField select fullWidth required label="Category" value={categories.some((c) => c.id === form.category_id) ? form.category_id : ''} onChange={(e) => onCategory(e.target.value)}
+                  helperText="Categories are managed by DukaaOn">
+                  {categories.map((c) => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
+                </TextField>
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <TextField fullWidth label="Brand" value={form.brand} onChange={(e) => set({ brand: e.target.value })} />
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <BarcodeInput label="Barcode" value={form.barcode} onChange={(v) => set({ barcode: v })} placeholder="Scan or type (optional)" />
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <TextField select fullWidth label="Unit" value={form.unit} onChange={(e) => set({ unit: e.target.value })}>
+                  {UNITS.map((u) => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+                </TextField>
+              </Grid>
+              <Grid item xs={12}>
+                <FormControlLabel control={<Switch checked={form.active} onChange={(e) => set({ active: e.target.checked })} />}
+                  label={form.active ? 'Active: sellable and listed on DukaaOn' : 'Inactive: hidden from POS, invoices and DukaaOn'} />
+              </Grid>
+            </Grid>
+          </CardContent></Card>
         </Grid>
 
-        {/* Pricing & Stock */}
-        <Grid item xs={12} md={4}>
-          <Card>
-            <CardContent>
-              <Typography variant="h6" gutterBottom>
-                Pricing & Stock
-              </Typography>
-              
-              <Grid container spacing={2}>
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Cost Price"
-                    type="number"
-                    value={formData.cost_price}
-                    onChange={(e) => handleInputChange('cost_price', parseFloat(e.target.value) || 0)}
-                    InputProps={{
-                      startAdornment: (
-                        <InputAdornment position="start">
-                          ₹
-                        </InputAdornment>
-                      )
-                    }}
-                  />
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Selling Price"
-                    type="number"
-                    value={formData.selling_price}
-                    onChange={(e) => handleInputChange('selling_price', parseFloat(e.target.value) || 0)}
-                    required
-                    InputProps={{
-                      startAdornment: (
-                        <InputAdornment position="start">
-                          ₹
-                        </InputAdornment>
-                      )
-                    }}
-                  />
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Tax Rate (%)"
-                    type="number"
-                    value={formData.tax_rate}
-                    onChange={(e) => handleInputChange('tax_rate', parseFloat(e.target.value) || 0)}
-                    InputProps={{
-                      endAdornment: (
-                        <InputAdornment position="end">
-                          %
-                        </InputAdornment>
-                      )
-                    }}
-                  />
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <Divider sx={{ my: 1 }} />
-                  <Typography variant="subtitle2" gutterBottom>
-                    Stock Levels
-                  </Typography>
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Minimum Stock Level"
-                    type="number"
-                    value={formData.min_stock_level}
-                    onChange={(e) => handleInputChange('min_stock_level', parseInt(e.target.value) || 0)}
-                  />
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Maximum Stock Level"
-                    type="number"
-                    value={formData.max_stock_level}
-                    onChange={(e) => handleInputChange('max_stock_level', parseInt(e.target.value) || 0)}
-                  />
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Reorder Point"
-                    type="number"
-                    value={formData.reorder_point}
-                    onChange={(e) => handleInputChange('reorder_point', parseInt(e.target.value) || 0)}
-                  />
-                </Grid>
+        <Grid item xs={12} md={5}>
+          <Card className="erp-panel" sx={{ mb: 3 }}><CardContent>
+            <Typography variant="h6" sx={{ mb: 2 }}>Price and GST</Typography>
+            <Grid container spacing={2}>
+              <Grid item xs={6}>
+                <TextField fullWidth required type="number" label="Selling price" value={form.price} onChange={(e) => set({ price: e.target.value })}
+                  error={!!form.price && !!problems.price} helperText={form.price ? problems.price : undefined}
+                  InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }} inputProps={{ min: 0, step: 'any' }} />
               </Grid>
-            </CardContent>
-          </Card>
-        </Grid>
+              <Grid item xs={6}>
+                <TextField fullWidth type="number" label="MRP" value={form.mrp} onChange={(e) => set({ mrp: e.target.value })}
+                  error={!!problems.mrp} helperText={problems.mrp}
+                  InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }} inputProps={{ min: 0, step: 'any' }} />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField select fullWidth label="GST rate" value={form.tax_rate} onChange={(e) => set({ tax_rate: Number(e.target.value) })}>
+                  {GST_RATES.map((r) => <MenuItem key={r} value={r}>{r}%</MenuItem>)}
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <Autocomplete
+                  freeSolo
+                  options={hsnOptions}
+                  getOptionLabel={(o: any) => (typeof o === 'string' ? o : o.code)}
+                  renderOption={(props, o: any) => <li {...props} key={o.code}>{o.code} {o.description ? `· ${o.description.slice(0, 50)}` : ''}</li>}
+                  inputValue={form.hsn_code}
+                  onInputChange={(_, v) => {
+                    set({ hsn_code: v.replace(/\s/g, '') })
+                    if (v.trim().length >= 2) searchHsnCodes(v, 15).then((r: any[]) => setHsnOptions(r as any)).catch(() => {})
+                  }}
+                  renderInput={(params) => <TextField {...params} label="HSN code" error={!!problems.hsn} helperText={problems.hsn || 'Needed on GST invoices'} />}
+                />
+              </Grid>
+              <Grid item xs={12}>
+                <FormControlLabel control={<Switch checked={form.tax_inclusive} onChange={(e) => set({ tax_inclusive: e.target.checked })} />}
+                  label={form.tax_inclusive ? 'Price includes GST' : 'GST is added on top of the price'} />
+              </Grid>
+            </Grid>
+          </CardContent></Card>
 
-        {/* Additional Details */}
-        <Grid item xs={12}>
-          <Card>
-            <CardContent>
-              <Typography variant="h6" gutterBottom>
-                Additional Details
-              </Typography>
-              
-              <Grid container spacing={2}>
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="Weight (kg)"
-                    type="number"
-                    value={formData.weight}
-                    onChange={(e) => handleInputChange('weight', parseFloat(e.target.value) || 0)}
-                    placeholder="Enter weight in kg"
-                  />
-                </Grid>
-                
-                <Grid item xs={12} md={6}>
-                  <TextField
-                    fullWidth
-                    label="Dimensions"
-                    value={formData.dimensions}
-                    onChange={(e) => handleInputChange('dimensions', e.target.value)}
-                    placeholder="e.g., 10cm x 5cm x 2cm"
-                  />
-                </Grid>
-                
+          <Card className="erp-panel"><CardContent>
+            <Typography variant="h6" sx={{ mb: 2 }}>Stock</Typography>
+            <Grid container spacing={2}>
+              {editId ? (
                 <Grid item xs={12}>
-                  <Box sx={{ display: 'flex', gap: 2 }}>
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          checked={formData.is_trackable}
-                          onChange={(e) => handleInputChange('is_trackable', e.target.checked)}
-                        />
-                      }
-                      label="Track Inventory"
-                    />
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          checked={formData.has_variants}
-                          onChange={(e) => handleInputChange('has_variants', e.target.checked)}
-                        />
-                      }
-                      label="Has Variants"
-                    />
-                  </Box>
-                </Grid>
-                
-                <Grid item xs={12}>
-                  <Typography variant="subtitle2" gutterBottom>
-                    Tags
+                  <Typography variant="body2">
+                    In stock: <strong>{currentStock ?? '…'} {form.unit}</strong>. Change stock with{' '}
+                    <Button size="small" onClick={() => router.push('/erp/inventory/adjustments/new')}>Stock adjustment</Button> or{' '}
+                    <Button size="small" onClick={() => router.push('/erp/inventory/stock-taking')}>Stock taking</Button>.
                   </Typography>
-                  <Box sx={{ display: 'flex', gap: 1, mb: 1, flexWrap: 'wrap' }}>
-                    {formData.tags.map((tag, index) => (
-                      <Chip
-                        key={index}
-                        label={tag}
-                        onDelete={() => handleRemoveTag(tag)}
-                        size="small"
-                      />
-                    ))}
-                  </Box>
-                  <Box sx={{ display: 'flex', gap: 1 }}>
-                    <TextField
-                      size="small"
-                      placeholder="Add tag"
-                      value={newTag}
-                      onChange={(e) => setNewTag(e.target.value)}
-                      onKeyPress={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          handleAddTag()
-                        }
-                      }}
-                    />
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      onClick={handleAddTag}
-                      disabled={!newTag.trim()}
-                    >
-                      Add
-                    </Button>
-                  </Box>
                 </Grid>
-                
-                <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Notes"
-                    value={formData.notes}
-                    onChange={(e) => handleInputChange('notes', e.target.value)}
-                    multiline
-                    rows={3}
-                    placeholder="Additional notes about the product"
-                  />
-                </Grid>
+              ) : (<>
+              <Grid item xs={6}>
+                <TextField fullWidth type="number" label={`Opening stock (${form.unit})`} value={form.opening_stock} onChange={(e) => set({ opening_stock: e.target.value })}
+                  error={!!problems.opening} helperText={problems.opening || 'Into your default warehouse'} inputProps={{ min: 0, step: 'any' }} />
               </Grid>
-            </CardContent>
-          </Card>
+              <Grid item xs={6}>
+                <TextField fullWidth type="number" label="Cost price" value={form.cost_price} onChange={(e) => set({ cost_price: e.target.value })}
+                  error={!!problems.cost} helperText={problems.cost || 'Per unit, what you paid'}
+                  InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }} inputProps={{ min: 0, step: 'any' }} />
+              </Grid>
+              </>)}
+              <Grid item xs={6}>
+                <TextField fullWidth type="number" label="Low-stock alert at" value={form.min_quantity} onChange={(e) => set({ min_quantity: e.target.value })}
+                  error={!!problems.minq} helperText={problems.minq} inputProps={{ min: 0, step: 'any' }} />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField fullWidth type="number" label="Minimum order (retailers)" value={form.min_order_quantity} onChange={(e) => set({ min_order_quantity: e.target.value })}
+                  error={!!problems.moq} helperText={problems.moq} inputProps={{ min: 1, step: 'any' }} />
+              </Grid>
+            </Grid>
+          </CardContent></Card>
         </Grid>
       </Grid>
+    </PageShell>
+  )
+}
 
-      {/* Action Buttons */}
-      <Box sx={{ mt: 3, display: 'flex', gap: 2, justifyContent: 'flex-end' }}>
-        <Button
-          variant="outlined"
-          onClick={handleCancel}
-          disabled={loading}
-          startIcon={<Cancel />}
-        >
-          Cancel
-        </Button>
-        <Button
-          variant="contained"
-          onClick={handleSubmit}
-          disabled={loading}
-          startIcon={<Save />}
-        >
-          {loading ? 'Creating...' : 'Create Product'}
-        </Button>
-      </Box>
-
-      {/* Create Category Dialog */}
-      <Dialog open={categoryDialogOpen} onClose={() => setCategoryDialogOpen(false)}>
-        <DialogTitle>Create New Category</DialogTitle>
-        <DialogContent>
-          <TextField
-            fullWidth
-            label="Category Name"
-            value={newCategoryName}
-            onChange={(e) => setNewCategoryName(e.target.value)}
-            margin="normal"
-            autoFocus
-          />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCategoryDialogOpen(false)}>Cancel</Button>
-          <Button
-            onClick={handleCreateCategory}
-            variant="contained"
-            disabled={!newCategoryName.trim()}
-          >
-            Create
-          </Button>
-        </DialogActions>
-      </Dialog>
-    </Box>
+// useSearchParams needs a Suspense boundary for static prerendering.
+export default function NewProductPage() {
+  return (
+    <Suspense fallback={null}>
+      <NewProductInner />
+    </Suspense>
   )
 }

@@ -1,4 +1,4 @@
-// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Audit Service
  * 
@@ -108,7 +108,7 @@ export class AuditService {
         if (!AuditService.warningShown && process.env.NODE_ENV === 'development') {
           AuditService.warningShown = true;
           console.warn('⚠️ Audit logging disabled (optional feature)');
-          console.warn('💡 To enable: Run supabase/migrations/create_audit_logs_table.sql');
+          console.warn('💡 To enable: Run supabase/migrations/20261031000000_security_hardening.sql');
         }
         
         // Always fail silently - audit logging is optional and shouldn't break the app
@@ -202,7 +202,7 @@ export class AuditService {
     try {
       let query = this.supabase
         .from('erp_audit_logs')
-        .select('*, profiles!erp_audit_logs_user_id_fkey(email, phone_number)', { count: 'exact' })
+        .select('*, profiles!erp_audit_logs_user_id_fkey(phone_number, business_details)', { count: 'exact' })
         .order('created_at', { ascending: false });
 
       if (filter.companyId) {
@@ -239,7 +239,7 @@ export class AuditService {
 
       // Search across multiple fields
       if (filter.searchTerm) {
-        query = query.or(`action.ilike.%${filter.searchTerm}%,record_id.ilike.%${filter.searchTerm}%,ip_address.ilike.%${filter.searchTerm}%`);
+        query = query.or(`action.ilike.%${sanitizePostgRestFilterValue(filter.searchTerm)}%,record_id.ilike.%${sanitizePostgRestFilterValue(filter.searchTerm)}%,ip_address.ilike.%${sanitizePostgRestFilterValue(filter.searchTerm)}%`);
       }
 
       if (filter.limit) {

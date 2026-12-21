@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Image Enhancer Tests
  * 

@@ -7,6 +7,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { newRequestId } from '@/lib/services/erp-rpc';
 
 export interface QuickPaymentRequest {
   invoiceId: string;
@@ -15,6 +16,8 @@ export interface QuickPaymentRequest {
   upiReference?: string;
   cardReference?: string;
   notes?: string;
+  /** Idempotency key for this payment attempt; reuse it when retrying the same tap. */
+  requestId?: string;
 }
 
 export interface QuickPaymentResult {
@@ -103,11 +106,29 @@ export class QuickPaymentService {
         };
       }
 
-      // Validate payment amount
-      if (request.amountReceived < invoice.total_amount) {
+      // What is still owed (a part-paid or credited invoice owes less than its total).
+      const outstanding = Math.max(
+        0,
+        Number(invoice.total_amount || 0) - Number(invoice.paid_amount || 0) -
+          Number(invoice.credited_amount || 0)
+      );
+
+      if (outstanding <= 0) {
         return {
           success: false,
           totalAmount: invoice.total_amount,
+          amountReceived: request.amountReceived,
+          changeAmount: 0,
+          paymentMethod: request.paymentMethod,
+          timestamp: new Date(),
+          error: 'This invoice has nothing left to pay'
+        };
+      }
+
+      if (request.amountReceived < outstanding) {
+        return {
+          success: false,
+          totalAmount: outstanding,
           amountReceived: request.amountReceived,
           changeAmount: 0,
           paymentMethod: request.paymentMethod,
@@ -116,45 +137,39 @@ export class QuickPaymentService {
         };
       }
 
-      // Calculate change
-      const changeAmount = request.amountReceived - invoice.total_amount;
+      const changeAmount = Math.round((request.amountReceived - outstanding) * 100) / 100;
 
-      // Record payment
+      // One transaction through the ERP command: it locks the invoice, inserts the payment,
+      // recomputes paid_amount and status, and is idempotent by request id. Writing
+      // payments / invoices directly is refused by the database (and set statuses such as
+      // 'COMPLETED' that the invoices CHECK does not allow).
       const user = await this.supabase.auth.getUser();
-      const { data: payment, error: paymentError } = await this.supabase
-        .from('payments')
-        .insert({
-          invoice_id: request.invoiceId,
-          amount: invoice.total_amount,
-          payment_method: request.paymentMethod,
-          payment_reference: request.upiReference || request.cardReference,
-          payment_date: new Date().toISOString(),
-          notes: request.notes,
-          created_by: user.data.user?.id
-        })
-        .select()
-        .single();
+      const { data: result, error: paymentError } = await this.supabase.rpc('erp_record_payment', {
+        p_seller_id: invoice.seller_id,
+        p_invoice_id: request.invoiceId,
+        p_amount: outstanding,
+        p_payment_method: request.paymentMethod.toLowerCase(),
+        p_payment_date: null,
+        p_reference_number: request.upiReference || request.cardReference || null,
+        p_notes: request.notes ?? null,
+        p_created_by: user.data.user?.id ?? null,
+        p_request_id: request.requestId ?? newRequestId(),
+      });
 
-      if (paymentError || !payment) {
+      if (paymentError || !result) {
         return {
           success: false,
-          totalAmount: invoice.total_amount,
+          totalAmount: outstanding,
           amountReceived: request.amountReceived,
           changeAmount,
           paymentMethod: request.paymentMethod,
           timestamp: new Date(),
-          error: 'Failed to record payment'
+          error: paymentError?.message
+            ? String(paymentError.message).split('\nCONTEXT:')[0]
+            : 'Failed to record payment'
         };
       }
-
-      // Update invoice status
-      await this.supabase
-        .from('invoices')
-        .update({
-          payment_status: 'PAID',
-          status: 'COMPLETED'
-        })
-        .eq('id', request.invoiceId);
+      const payment = { id: (result as any).payment_id };
 
       // Generate receipt data
       const receiptData = await this.generateReceiptData(request.invoiceId);

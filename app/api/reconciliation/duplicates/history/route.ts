@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Duplicate Detection History
  * 
@@ -62,7 +61,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Failed to get duplicate history',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );
@@ -88,7 +87,7 @@ export async function DELETE() {
     return NextResponse.json(
       { 
         error: 'Failed to clear history',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

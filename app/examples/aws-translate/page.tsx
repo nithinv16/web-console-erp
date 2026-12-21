@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -126,8 +125,9 @@ export default function AWSTranslateDemoPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             {/* Source Language */}
             <div>
-              <label className="block text-sm font-medium mb-2">Source Language</label>
+              <label htmlFor="source-language" className="block text-sm font-medium mb-2">Source Language</label>
               <select
+                id="source-language"
                 value={sourceLanguage}
                 onChange={(e) => setSourceLanguage(e.target.value)}
                 className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg
@@ -143,8 +143,9 @@ export default function AWSTranslateDemoPage() {
 
             {/* Target Language */}
             <div>
-              <label className="block text-sm font-medium mb-2">Target Language</label>
+              <label htmlFor="target-language" className="block text-sm font-medium mb-2">Target Language</label>
               <select
+                id="target-language"
                 value={targetLanguage}
                 onChange={(e) => setTargetLanguage(e.target.value)}
                 className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg
@@ -162,8 +163,9 @@ export default function AWSTranslateDemoPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             {/* Source Text */}
             <div>
-              <label className="block text-sm font-medium mb-2">Source Text</label>
+              <label htmlFor="source-text" className="block text-sm font-medium mb-2">Source Text</label>
               <textarea
+                id="source-text"
                 value={sourceText}
                 onChange={(e) => setSourceText(e.target.value)}
                 rows={6}
@@ -175,8 +177,9 @@ export default function AWSTranslateDemoPage() {
 
             {/* Translated Text */}
             <div>
-              <label className="block text-sm font-medium mb-2">Translated Text</label>
+              <label htmlFor="translated-text" className="block text-sm font-medium mb-2">Translated Text</label>
               <textarea
+                id="translated-text"
                 value={translatedText}
                 readOnly
                 rows={6}
@@ -219,10 +222,11 @@ export default function AWSTranslateDemoPage() {
           <h2 className="text-xl font-semibold mb-4">Batch Translation</h2>
 
           <div className="mb-4">
-            <label className="block text-sm font-medium mb-2">
+            <label htmlFor="batch-texts" className="block text-sm font-medium mb-2">
               Enter multiple texts (one per line)
             </label>
             <textarea
+              id="batch-texts"
               value={batchTexts}
               onChange={(e) => setBatchTexts(e.target.value)}
               rows={6}

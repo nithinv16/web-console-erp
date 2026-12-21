@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Deadline Reminders Service
  * 

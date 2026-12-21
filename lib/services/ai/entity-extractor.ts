@@ -81,14 +81,27 @@ export const ENTITY_PATTERNS: EntityPattern[] = [
   // GSTIN patterns
   {
     type: 'gstin',
-    pattern: /\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}/g,
+    // Case-insensitive: the query pipeline lower-cases text before extraction.
+    pattern: /\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}\b/gi,
     extractor: (match) => match[0].toUpperCase()
   },
 
-  // Invoice number patterns
+  // Invoice number patterns: "invoice 123", "bill no. INV/2627/000123", "inv#A-17".
+  // The number must contain a digit, so ordinary words after "bill"/"invoice"
+  // ("bill banao", "invoice bhejo") are not taken as invoice numbers.
   {
     type: 'invoice_number',
-    pattern: /(?:invoice|bill|inv)[\s#-]*([A-Z0-9-]+)/gi,
+    pattern: /\b(?:invoice|bill|inv)\b(?:\s*(?:no\.?|number|num)\b)?[\s#:.-]*([A-Z0-9][A-Z0-9\/-]*)/gi,
+    extractor: (match) => {
+      const value = match[1].replace(/[\/-]+$/, '');
+      if (!/\d/.test(value)) throw new Error('not an invoice number');
+      return value.toUpperCase();
+    }
+  },
+  // GST-style document numbers on their own: INV/2627/000123, CN/2627/000007, AB12/2627/00042
+  {
+    type: 'invoice_number',
+    pattern: /\b([A-Z][A-Z0-9]{1,3}\/\d{4}\/\d{3,})\b/gi,
     extractor: (match) => match[1].toUpperCase()
   },
 
@@ -164,16 +177,40 @@ const RELATIVE_DATES: Record<string, (base: Date) => Date> = {
 };
 
 // ============================================================================
-// Entity Extractor Class
+// Customer names
 // ============================================================================
 
+/** Words that introduce a customer name: "customer Ramesh", "grahak Suresh Kumar". */
+const CUSTOMER_MARKERS = /\b(?:customer|grahak|party)\b\s+/gi;
+
+/** Words that end a customer name (Hindi postpositions and query words). */
+const CUSTOMER_NAME_STOP_WORDS = new Set([
+  'ka', 'ki', 'ke', 'ko', 'se', 'ne', 'par', 'pe', 'me', 'mein', 'hai', 'hain', 'kya', 'kitna',
+  'balance', 'baki', 'baaki', 'udhar', 'dues', 'due', 'outstanding', 'ledger', 'statement', 'account',
+  'payment', 'payments', 'bill', 'bills', 'invoice', 'invoices', 'order', 'orders', 'details', 'detail',
+  'list', 'check', 'karo', 'kar', 'dikhao', 'batao', 'bhejo', 'send', 'show', 'add', 'new', 'naya',
+  'the', 'a', 'an', 'is', 'of', 'for', 'to', 'has', 'have', 'with', 'and', 'or', 'ka.', 'please',
+]);
+
+const MAX_CUSTOMER_NAME_WORDS = 3;
+
+// ============================================================================
+// Entity Extractor Class
+// ============================================================================
 export class EntityExtractor {
   /**
    * Extract all entities from text
    */
-  extractEntities(text: string, language: 'hi' | 'en' | 'hinglish' = 'en'): ExtractedEntity[] {
+  extractEntities(
+    text: string,
+    language: 'hi' | 'en' | 'hinglish' = 'en',
+    options: { originalText?: string } = {}
+  ): ExtractedEntity[] {
     const entities: ExtractedEntity[] = [];
 
+    // Customer names keep the user's casing, so read them from the original text
+    // when the caller extracts from a normalised (lower-cased) copy.
+    entities.push(...this.extractCustomers(options.originalText ?? text));
     // Extract using patterns
     for (const pattern of ENTITY_PATTERNS) {
       const matches = this.extractWithPattern(text, pattern);
@@ -224,6 +261,46 @@ export class EntityExtractor {
       }
     }
 
+    return entities;
+  }
+
+  /**
+   * Extract customer names following "customer" / "grahak" / "party", up to the first
+   * postposition or query word: "customer Ramesh ka balance" -> "Ramesh".
+   */
+  extractCustomers(text: string): ExtractedEntity[] {
+    const entities: ExtractedEntity[] = [];
+    CUSTOMER_MARKERS.lastIndex = 0;
+    let marker: RegExpExecArray | null;
+    while ((marker = CUSTOMER_MARKERS.exec(text)) !== null) {
+      const start = marker.index + marker[0].length;
+      const words: string[] = [];
+      const wordRe = /[^\s,?!]+/g;
+      wordRe.lastIndex = start;
+      let end = start;
+      let word: RegExpExecArray | null;
+      while ((word = wordRe.exec(text)) !== null && words.length < MAX_CUSTOMER_NAME_WORDS) {
+        // stop at a gap that is not plain whitespace (punctuation between words)
+        if (!/^\s*$/.test(text.slice(end, word.index))) break;
+        const token = word[0].replace(/[.:;]+$/, '');
+        if (!/^[\p{L}][\p{L}\p{M}.'&-]*$/u.test(token) || CUSTOMER_NAME_STOP_WORDS.has(token.toLowerCase())) break;
+        words.push(token);
+        end = word.index + token.length;
+      }
+      if (words.length > 0) {
+        const value = words.join(' ');
+        if (value.length >= 2) {
+          entities.push({
+            type: 'customer',
+            value,
+            raw: text.slice(start, end),
+            confidence: 0.8,
+            startIndex: start,
+            endIndex: end,
+          });
+        }
+      }
+    }
     return entities;
   }
 
@@ -325,7 +402,16 @@ export class EntityExtractor {
 
     for (const entity of entities) {
       const key = `${entity.type}:${entity.startIndex}:${entity.endIndex}`;
-      if (!seen.has(key)) {
+      // Two patterns can find the same value in overlapping spans ("bill no. INV/2627/1"
+      // and "INV/2627/1"); keep one.
+      const overlapsSameValue = unique.some(
+        other =>
+          other.type === entity.type &&
+          String(other.value) === String(entity.value) &&
+          other.startIndex < entity.endIndex &&
+          entity.startIndex < other.endIndex
+      );
+      if (!seen.has(key) && !overlapsSameValue) {
         seen.add(key);
         unique.push(entity);
       }

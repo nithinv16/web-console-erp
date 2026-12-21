@@ -34,7 +34,7 @@ ALTER TABLE shopping_lists ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY shopping_lists_select_policy ON shopping_lists
   FOR SELECT
-  USING (true);
+  TO authenticated USING (created_by = auth.uid());
 
 CREATE POLICY shopping_lists_insert_policy ON shopping_lists
   FOR INSERT

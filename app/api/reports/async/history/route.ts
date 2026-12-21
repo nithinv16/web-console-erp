@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server'
 import { asyncReportGenerator } from '@/lib/services/reports/async-report-generator'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/reports/async/history
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
   } catch (error: any) {
     console.error('Error getting report history:', error)
     return NextResponse.json(
-      { error: error.message || 'Failed to get report history' },
+      { error: publicErrorMessage(error, 'Failed to get report history') },
       { status: 500 }
     )
   }

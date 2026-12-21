@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * State Tax Rules API
  * 
@@ -8,12 +7,9 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export async function GET(request: NextRequest) {
   try {
@@ -35,7 +31,7 @@ export async function GET(request: NextRequest) {
 
     if (error) {
       return NextResponse.json(
-        { error: 'Failed to fetch state tax rules', details: error.message },
+        { error: 'Failed to fetch state tax rules', details: undefined },
         { status: 500 }
       );
     }

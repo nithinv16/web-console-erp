@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState } from 'react'
@@ -9,17 +8,17 @@ import {
 } from '@mui/material'
 import {
   SquaresFour, Lightning, Gauge, Brain, MapTrifold, Footprints, UsersThree,
-  HandCoins, Package, Tag, Binoculars, ShoppingCart, ClipboardText, Receipt,
+  HandCoins, Package, ShoppingCart, ClipboardText, Receipt,
   Users, Truck, Buildings, FileText, Cube, Warehouse, ArrowsLeftRight,
-  SlidersHorizontal, CurrencyCircleDollar, Bank, Wallet, ChartBar,
-  IdentificationBadge, UserPlus, CalendarCheck, Money, ChartLineUp, GearSix,
-  PlugsConnected, Bell, UserCircle, List as ListIcon, SignOut, Question,
+  SlidersHorizontal, ListChecks, CurrencyCircleDollar, Bank, Wallet, ChartBar,
+  IdentificationBadge, UserPlus, Money, ChartLineUp, GearSix,
+  Bell, UserCircle, List as ListIcon, SignOut, Question,
   CaretDown, CaretUp, Storefront, Sun, MoonStars
 } from '@phosphor-icons/react'
 import { useRouter, usePathname } from 'next/navigation'
-import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
-import { Database } from '@/types/database'
 import { useColorMode } from '@/contexts/ColorModeContext'
+import { useNotifications } from '@/hooks/useNotifications'
+import { useAuth } from '@/contexts/AuthContext'
 
 const drawerWidth = 268
 const ic = (I: any) => <I size={20} weight="duotone" />
@@ -42,13 +41,11 @@ const navigationItems: NavigationItem[] = [
     children: [
       { id: 'oi-command', title: 'Command Center', icon: ic(Gauge), path: '/erp/oi' },
       { id: 'oi-retailers', title: 'Retailer Intelligence', icon: ic(Brain), path: '/erp/oi/retailers' },
-      { id: 'oi-routes', title: 'Routes & Beats', icon: ic(MapTrifold), path: '/erp/oi/routes' },
-      { id: 'oi-beat', title: 'Beat Execution', icon: ic(Footprints), path: '/erp/oi/beat' },
+      { id: 'oi-routes', title: 'Area Coverage', icon: ic(MapTrifold), path: '/erp/oi/routes' },
+      { id: 'oi-beat', title: 'Visit Plan', icon: ic(Footprints), path: '/erp/oi/beat' },
       { id: 'oi-field-force', title: 'Field Force', icon: ic(UsersThree), path: '/erp/oi/field-force' },
       { id: 'oi-credit', title: 'Credit & Collections', icon: ic(HandCoins), path: '/erp/oi/credit' },
-      { id: 'oi-stock', title: 'Stock Intelligence', icon: ic(Package), path: '/erp/oi/stock' },
-      { id: 'oi-schemes', title: 'Schemes', icon: ic(Tag), path: '/erp/oi/schemes' },
-      { id: 'oi-market', title: 'Market Intelligence', icon: ic(Binoculars), path: '/erp/oi/market' }
+      { id: 'oi-stock', title: 'Stock Intelligence', icon: ic(Package), path: '/erp/oi/stock' }
     ]
   },
   {
@@ -79,7 +76,8 @@ const navigationItems: NavigationItem[] = [
       { id: 'products', title: 'Products', icon: ic(Cube), path: '/erp/inventory/products' },
       { id: 'warehouses', title: 'Warehouses', icon: ic(Warehouse), path: '/erp/inventory/warehouses' },
       { id: 'stock-movements', title: 'Stock Movements', icon: ic(ArrowsLeftRight), path: '/erp/inventory/movements' },
-      { id: 'stock-adjustments', title: 'Stock Adjustments', icon: ic(SlidersHorizontal), path: '/erp/inventory/adjustments' }
+      { id: 'stock-adjustments', title: 'Stock Adjustments', icon: ic(SlidersHorizontal), path: '/erp/inventory/adjustments' },
+      { id: 'stock-taking', title: 'Stock Taking', icon: ic(ListChecks), path: '/erp/inventory/stock-taking' }
     ]
   },
   {
@@ -90,7 +88,8 @@ const navigationItems: NavigationItem[] = [
       { id: 'invoices', title: 'Invoices', icon: ic(Receipt), path: '/erp/accounting/invoices' },
       { id: 'payments', title: 'Payments', icon: ic(Bank), path: '/erp/accounting/payments' },
       { id: 'expenses', title: 'Expenses', icon: ic(Wallet), path: '/erp/accounting/expenses' },
-      { id: 'reports', title: 'Financial Reports', icon: ic(ChartBar), path: '/erp/accounting/reports' }
+      { id: 'reports', title: 'Financial Reports', icon: ic(ChartBar), path: '/erp/accounting/reports' },
+      { id: 'gst-reconciliation', title: 'GST Reconciliation', icon: ic(ListChecks), path: '/erp/accounting/gst-reconciliation' }
     ]
   },
   {
@@ -99,8 +98,6 @@ const navigationItems: NavigationItem[] = [
     icon: ic(IdentificationBadge),
     children: [
       { id: 'employees', title: 'Employees', icon: ic(UserPlus), path: '/erp/hr/employees' },
-      { id: 'departments', title: 'Departments', icon: ic(Buildings), path: '/erp/hr/departments' },
-      { id: 'attendance', title: 'Attendance', icon: ic(CalendarCheck), path: '/erp/hr/attendance' },
       { id: 'payroll', title: 'Payroll', icon: ic(Money), path: '/erp/hr/payroll' }
     ]
   },
@@ -110,9 +107,10 @@ const navigationItems: NavigationItem[] = [
     title: 'Settings',
     icon: ic(GearSix),
     children: [
-      { id: 'company', title: 'Company Settings', icon: ic(Buildings), path: '/erp/settings/company' },
-      { id: 'users', title: 'User Management', icon: ic(Users), path: '/erp/settings/users' },
-      { id: 'integrations', title: 'Integrations', icon: ic(PlugsConnected), path: '/erp/settings/integrations' }
+      // Departments, Attendance, User Management and Integrations had nav entries but no
+      // pages (404). Re-add them when the pages exist.
+      { id: 'company', title: 'Company Settings', icon: ic(Buildings), path: '/erp/settings' },
+      { id: 'invoice-templates', title: 'Invoice Templates', icon: ic(FileText), path: '/erp/settings/invoice-templates' }
     ]
   }
 ]
@@ -126,8 +124,9 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
   const isMobile = useMediaQuery(theme.breakpoints.down('md'))
   const router = useRouter()
   const pathname = usePathname()
-  const supabase = createClientComponentClient<Database>()
   const { mode, toggleColorMode } = useColorMode()
+  const { unreadCount } = useNotifications()
+  const { signOut } = useAuth()
 
   const handleDrawerToggle = () => setMobileOpen(!mobileOpen)
 
@@ -142,9 +141,11 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
     if (isMobile) setMobileOpen(false)
   }
 
+  // Through AuthContext, so the device's cached tenant data is cleared (with a warning
+  // about unsynced bills) instead of only ending the Supabase session.
   const handleLogout = async () => {
-    await supabase.auth.signOut()
-    router.push('/auth/login')
+    const signedOut = await signOut()
+    if (signedOut) router.push('/login')
   }
 
   const isActiveRoute = (path: string) => {
@@ -156,10 +157,18 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
     const pathSegments = pathname.split('/').filter(Boolean)
     const breadcrumbs = [{ title: 'Home', path: '/dashboard' }]
     if (pathSegments.length > 1) breadcrumbs.push({ title: 'ERP', path: '/erp' })
+    const titleOf = (seg: string) =>
+      seg === 'oi' ? 'Operational Intelligence' : seg === 'hr' ? 'HR' : seg === 'rfq' ? 'RFQ' : seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, ' ')
+    // /erp/<module> pages (HR, Settings) have no sub-section, so name the module itself.
+    if (pathSegments.length === 2) {
+      breadcrumbs.push({ title: titleOf(pathSegments[1]), path: `/erp/${pathSegments[1]}` })
+    }
     if (pathSegments.length > 2) {
       const section = pathSegments[2]
-      const sectionTitle = section === 'oi' ? 'Operational Intelligence' : section.charAt(0).toUpperCase() + section.slice(1)
-      breadcrumbs.push({ title: sectionTitle, path: `/erp/${section}` })
+      // OI pages kept their old paths; use their current menu names.
+      const oiTitles: Record<string, string> = { beat: 'Visit Plan', routes: 'Area Coverage', retailers: 'Retailer Intelligence', credit: 'Credit & Collections', stock: 'Stock Intelligence' }
+      const title = pathSegments[1] === 'oi' && oiTitles[section] ? oiTitles[section] : titleOf(section)
+      breadcrumbs.push({ title, path: `/erp/${pathSegments[1]}/${section}` })
     }
     return breadcrumbs
   }
@@ -301,8 +310,16 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
               </IconButton>
             </Tooltip>
             <Tooltip title="Notifications">
-              <IconButton color="inherit" data-testid="notifications-btn">
-                <Badge badgeContent={3} color="error" sx={{ '& .MuiBadge-badge': { fontSize: 9, minWidth: 15, height: 15 } }}>
+              {/* Badge is driven by the real unread count from useNotifications (keyed
+                  on seller_id, updated live via a realtime subscription). MUI hides the
+                  badge when the count is 0 unless showZero is set, so an empty feed
+                  shows a plain bell. Clicking opens the notifications page. */}
+              <IconButton
+                color="inherit"
+                data-testid="notifications-btn"
+                onClick={() => handleNavigation('/notifications')}
+              >
+                <Badge badgeContent={unreadCount} color="error" max={99} sx={{ '& .MuiBadge-badge': { fontSize: 9, minWidth: 15, height: 15 } }}>
                   <Bell size={21} weight="duotone" />
                 </Badge>
               </IconButton>

@@ -1,64 +1,55 @@
-// @ts-nocheck
 /**
  * API Route: Get GST Returns
- * GET /api/gst-filing/returns
- * 
- * Gets all GST returns for a company with optional filters
+ * GET /api/gst-filing/returns?return_type=&status=&from_period=&to_period=
+ *
+ * The authenticated seller's GST returns, newest period first.
  * Requirement 5.6: Track filing status
  */
-
 import { NextRequest, NextResponse } from 'next/server';
 import { gstFilingService } from '@/lib/services/gst-filing';
-import { createClient } from '@supabase/supabase-js';
+import { requireUser } from '@/lib/api/route-guard';
+import { apiErrorResponse } from '@/lib/api/api-error-response';
+import { TAX_PERIOD_PATTERN, companyMismatch, validationError } from '../_lib/request';
+
+const RETURN_TYPES = new Set(['GSTR1', 'GSTR2A', 'GSTR2B', 'GSTR3B', 'GSTR9', 'GSTR9C']);
+const STATUSES = new Set(['draft', 'under_review', 'approved', 'filed', 'rejected']);
 
 export async function GET(request: NextRequest) {
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+  const { userId } = auth.context;
+
+  const params = request.nextUrl.searchParams;
+  const mismatch = companyMismatch(params.get('company_id') ?? params.get('companyId'), userId);
+  if (mismatch) return mismatch;
+
+  const filters: Record<string, string> = {};
+  const returnType = params.get('return_type');
+  const status = params.get('status');
+  const fromPeriod = params.get('from_period');
+  const toPeriod = params.get('to_period');
+
+  if (returnType) {
+    if (!RETURN_TYPES.has(returnType)) return validationError('Unknown return_type');
+    filters.return_type = returnType;
+  }
+  if (status) {
+    if (!STATUSES.has(status)) return validationError('Unknown status');
+    filters.status = status;
+  }
+  if (fromPeriod) {
+    if (!TAX_PERIOD_PATTERN.test(fromPeriod)) return validationError('from_period must be YYYY-MM-01');
+    filters.from_period = fromPeriod;
+  }
+  if (toPeriod) {
+    if (!TAX_PERIOD_PATTERN.test(toPeriod)) return validationError('to_period must be YYYY-MM-01');
+    filters.to_period = toPeriod;
+  }
+
   try {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const { searchParams } = new URL(request.url);
-    const returnType = searchParams.get('return_type');
-    const status = searchParams.get('status');
-    const fromPeriod = searchParams.get('from_period');
-    const toPeriod = searchParams.get('to_period');
-
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id')
-      .eq('id', user.id)
-      .single();
-
-    if (!profile?.company_id) {
-      return NextResponse.json(
-        { error: 'No company associated with user' },
-        { status: 400 }
-      );
-    }
-
-    const filters: any = {};
-    if (returnType) filters.return_type = returnType;
-    if (status) filters.status = status;
-    if (fromPeriod) filters.from_period = fromPeriod;
-    if (toPeriod) filters.to_period = toPeriod;
-
-    const returns = await gstFilingService.getReturns(profile.company_id, filters);
-
-    return NextResponse.json({
-      success: true,
-      data: returns,
-    });
-  } catch (error: any) {
-    console.error('Error getting returns:', error);
-    return NextResponse.json(
-      { error: 'Failed to get returns', details: error.message },
-      { status: 500 }
-    );
+    const returns = await gstFilingService.getReturns(userId, filters as any);
+    return NextResponse.json({ success: true, data: returns });
+  } catch (error) {
+    return apiErrorResponse(error, 'Failed to get returns', 'gst-filing/returns');
   }
 }

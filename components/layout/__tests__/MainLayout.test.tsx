@@ -16,7 +16,7 @@ import { ThemeProvider, createTheme } from '@mui/material/styles';
 import MainLayout from '../MainLayout';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
-import { useMediaQuerySSR } from '@/hooks/useMediaQuerySSR';
+import { useMediaQuery } from '@mui/material';
 
 // Mock dependencies
 jest.mock('next/navigation', () => ({
@@ -28,9 +28,12 @@ jest.mock('@/contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
-jest.mock('@/hooks/useMediaQuerySSR', () => ({
-  useMediaQuerySSR: jest.fn(),
+// MainLayout decides mobile vs desktop with MUI's useMediaQuery(theme.breakpoints.down('lg')).
+jest.mock('@mui/material', () => ({
+  ...jest.requireActual('@mui/material'),
+  useMediaQuery: jest.fn(),
 }));
+const mockedUseMediaQuery = useMediaQuery as jest.Mock;
 
 jest.mock('react-hot-toast', () => ({
   __esModule: true,
@@ -87,7 +90,7 @@ describe('MainLayout', () => {
 
   describe('Sidebar State Consistency', () => {
     it('should initialize sidebar as open on desktop', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false); // Not mobile
+      mockedUseMediaQuery.mockReturnValue(false); // Not mobile
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -100,7 +103,7 @@ describe('MainLayout', () => {
     });
 
     it('should initialize sidebar as closed on mobile', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(true); // Mobile
+      mockedUseMediaQuery.mockReturnValue(true); // Mobile
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -116,7 +119,7 @@ describe('MainLayout', () => {
     });
 
     it('should maintain sidebar state consistency across re-renders', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       const { rerender } = renderWithTheme(
         <MainLayout title="Test Page">
@@ -141,7 +144,7 @@ describe('MainLayout', () => {
     });
 
     it('should toggle sidebar state when menu button is clicked', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(true); // Mobile
+      mockedUseMediaQuery.mockReturnValue(true); // Mobile
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -168,8 +171,8 @@ describe('MainLayout', () => {
   });
 
   describe('Media Query Evaluation', () => {
-    it('should use SSR-safe media query hook', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+    it('should evaluate the lg breakpoint media query', () => {
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -177,16 +180,31 @@ describe('MainLayout', () => {
         </MainLayout>
       );
 
-      // Verify useMediaQuerySSR was called with correct parameters
-      expect(useMediaQuerySSR).toHaveBeenCalledWith(
-        expect.any(Function),
-        { defaultValue: false }
+      expect(mockedUseMediaQuery).toHaveBeenCalledWith(theme.breakpoints.down('lg'));
+    });
+
+    // MUI's useMediaQuery is SSR-safe: it returns false on the first (server/hydration)
+    // render and the real value right after. MainLayout seeds useState(!isMobile) from the
+    // first render; it re-syncs the open state with the breakpoint after mount.
+    it('should close the sidebar on mobile once the media query resolves after hydration', async () => {
+      let renders = 0;
+      mockedUseMediaQuery.mockImplementation(() => renders++ > 0);
+
+      renderWithTheme(
+        <MainLayout title="Test Page">
+          <div>Content</div>
+        </MainLayout>
       );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar')).toHaveAttribute('data-variant', 'temporary');
+      });
+      expect(screen.getByTestId('sidebar')).toHaveAttribute('data-open', 'false');
     });
 
     it('should update sidebar when media query changes', async () => {
       let isMobile = false;
-      (useMediaQuerySSR as jest.Mock).mockImplementation(() => isMobile);
+      mockedUseMediaQuery.mockImplementation(() => isMobile);
 
       const { rerender } = renderWithTheme(
         <MainLayout title="Test Page">
@@ -214,7 +232,7 @@ describe('MainLayout', () => {
     });
 
     it('should render permanent sidebar variant on desktop', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -227,7 +245,7 @@ describe('MainLayout', () => {
     });
 
     it('should render temporary sidebar variant on mobile', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(true);
+      mockedUseMediaQuery.mockReturnValue(true);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -242,7 +260,7 @@ describe('MainLayout', () => {
 
   describe('Menu Interactions After Hydration', () => {
     it('should open profile menu when avatar is clicked', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -264,7 +282,7 @@ describe('MainLayout', () => {
     });
 
     it('should close profile menu when clicking outside', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -292,7 +310,7 @@ describe('MainLayout', () => {
     });
 
     it('should navigate to profile page when profile menu item is clicked', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -314,7 +332,7 @@ describe('MainLayout', () => {
     });
 
     it('should navigate to settings page when settings menu item is clicked', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -336,7 +354,7 @@ describe('MainLayout', () => {
     });
 
     it('should sign out when sign out menu item is clicked', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
       mockSignOut.mockResolvedValue(undefined);
 
       renderWithTheme(
@@ -362,7 +380,7 @@ describe('MainLayout', () => {
     });
 
     it('should navigate to notifications when notification icon is clicked', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -385,7 +403,7 @@ describe('MainLayout', () => {
 
   describe('SSR-Safe Rendering', () => {
     it('should render without hydration errors', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       const { container } = renderWithTheme(
         <MainLayout title="Test Page">
@@ -400,7 +418,7 @@ describe('MainLayout', () => {
     });
 
     it('should display correct title in app bar', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Custom Title">
@@ -412,7 +430,7 @@ describe('MainLayout', () => {
     });
 
     it('should display default title when no title prop provided', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout>
@@ -424,7 +442,7 @@ describe('MainLayout', () => {
     });
 
     it('should display user information in profile menu', async () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -445,7 +463,7 @@ describe('MainLayout', () => {
     });
 
     it('should render children content correctly', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout title="Test Page">
@@ -465,7 +483,7 @@ describe('MainLayout', () => {
 
   describe('TypeScript Type Safety', () => {
     it('should accept valid props', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       // This test verifies TypeScript compilation
       const validProps = {
@@ -478,7 +496,7 @@ describe('MainLayout', () => {
     });
 
     it('should accept children without title', () => {
-      (useMediaQuerySSR as jest.Mock).mockReturnValue(false);
+      mockedUseMediaQuery.mockReturnValue(false);
 
       renderWithTheme(
         <MainLayout>

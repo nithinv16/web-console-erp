@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -38,6 +37,7 @@ import {
   Refresh as RefreshIcon,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { SalesOrderService, CreateSalesOrderData } from '@/lib/services/sales-order'
 import { ProductService } from '@/lib/services/product'
 import { WarehouseService } from '@/lib/services/warehouse'
@@ -58,6 +58,9 @@ const statusColors: Record<SalesOrderStatus, 'default' | 'primary' | 'secondary'
 
 export default function SalesOrdersPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const supabase = createClient()
 
   const [orders, setOrders] = useState<SalesOrder[]>([])
@@ -97,16 +100,16 @@ export default function SalesOrdersPage() {
   }, [supabase])
 
   useEffect(() => {
-    if (salesOrderService && user?.company_id) {
+    if (salesOrderService && sellerId) {
       loadOrders()
       loadCustomers()
       loadProducts()
       loadWarehouses()
     }
-  }, [salesOrderService, user?.company_id, page, rowsPerPage, statusFilter, paymentStatusFilter, searchQuery])
+  }, [salesOrderService, sellerId, page, rowsPerPage, statusFilter, paymentStatusFilter, searchQuery])
 
   const loadOrders = async () => {
-    if (!salesOrderService || !user?.company_id) return
+    if (!salesOrderService || !sellerId) return
 
     try {
       setLoading(true)
@@ -118,7 +121,7 @@ export default function SalesOrdersPage() {
       if (searchQuery) filters.search = searchQuery
 
       const { orders: fetchedOrders, total } = await salesOrderService.getSalesOrders(
-        user.company_id,
+        sellerId,
         filters,
         {
           limit: rowsPerPage,
@@ -136,13 +139,13 @@ export default function SalesOrdersPage() {
   }
 
   const loadCustomers = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       const { data, error } = await supabase
         .from('customers')
         .select('*')
-        .eq('company_id', user.company_id)
+        .eq('company_id', sellerId)
         .eq('status', 'active')
         .order('name')
 
@@ -154,11 +157,11 @@ export default function SalesOrdersPage() {
   }
 
   const loadProducts = async () => {
-    if (!productService || !user?.company_id) return
+    if (!productService || !sellerId) return
 
     try {
       const { products: fetchedProducts } = await productService.getProducts(
-        { company_id: user.company_id, status: 'active' }
+        { company_id: sellerId, status: 'active' }
       )
       setProducts(fetchedProducts)
     } catch (err: any) {
@@ -167,10 +170,10 @@ export default function SalesOrdersPage() {
   }
 
   const loadWarehouses = async () => {
-    if (!warehouseService || !user?.company_id) return
+    if (!warehouseService || !sellerId) return
 
     try {
-      const fetchedWarehouses = await warehouseService.getActiveByCompany(user.company_id)
+      const fetchedWarehouses = await warehouseService.getActiveByCompany(sellerId)
       setWarehouses(fetchedWarehouses as Warehouse[])
     } catch (err: any) {
       console.error('Failed to load warehouses:', err)
@@ -178,10 +181,10 @@ export default function SalesOrdersPage() {
   }
 
   const handleCreateOrder = async (data: CreateSalesOrderData) => {
-    if (!salesOrderService || !user?.company_id || !user?.id) return
+    if (!salesOrderService || !sellerId || !user?.id) return
 
     try {
-      await salesOrderService.createSalesOrder(user.company_id, data, user.id)
+      await salesOrderService.createSalesOrder(sellerId, data, user.id)
       setSuccess('Sales order created successfully')
       setCreateDialogOpen(false)
       loadOrders()
@@ -191,11 +194,11 @@ export default function SalesOrdersPage() {
   }
 
   const handleConfirmOrder = async (orderId: string) => {
-    if (!salesOrderService || !user?.company_id || !user?.id) return
+    if (!salesOrderService || !sellerId || !user?.id) return
 
     try {
       setError(null)
-      await salesOrderService.confirmSalesOrder(user.company_id, orderId, user.id)
+      await salesOrderService.confirmSalesOrder(sellerId, orderId, user.id)
       setSuccess('Sales order confirmed and inventory reserved')
       loadOrders()
     } catch (err: any) {
@@ -204,13 +207,13 @@ export default function SalesOrdersPage() {
   }
 
   const handleCancelOrder = async (orderId: string) => {
-    if (!salesOrderService || !user?.company_id || !user?.id) return
+    if (!salesOrderService || !sellerId || !user?.id) return
 
     if (!confirm('Are you sure you want to cancel this order?')) return
 
     try {
       setError(null)
-      await salesOrderService.cancelSalesOrder(user.company_id, orderId, user.id)
+      await salesOrderService.cancelSalesOrder(sellerId, orderId, user.id)
       setSuccess('Sales order cancelled and inventory released')
       loadOrders()
     } catch (err: any) {
@@ -219,10 +222,10 @@ export default function SalesOrdersPage() {
   }
 
   const handleViewOrder = async (orderId: string) => {
-    if (!salesOrderService || !user?.company_id) return
+    if (!salesOrderService || !sellerId) return
 
     try {
-      const order = await salesOrderService.getSalesOrderById(user.company_id, orderId)
+      const order = await salesOrderService.getSalesOrderById(sellerId, orderId)
       if (order) {
         setSelectedOrder(order)
         setViewDialogOpen(true)

@@ -1,10 +1,10 @@
-// @ts-nocheck
 /**
  * Payroll Service
  * Handles payroll processing, salary calculations, and payslip generation
  */
 
 import { createClient } from '@/lib/supabase';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 const supabase = createClient();
 
@@ -427,7 +427,7 @@ class PayrollService {
         .select('*')
         .eq('employee_id', employeeId)
         .eq('applied_in_payroll', false)
-        .or(`payroll_period_id.is.null,payroll_period_id.eq.${periodId}`);
+        .or(`payroll_period_id.is.null,payroll_period_id.eq.${escapeOrValue(periodId)}`);
 
       // Get active loans
       const { data: loans } = await supabase

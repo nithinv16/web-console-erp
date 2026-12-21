@@ -11,7 +11,8 @@ import {
   getRetryManager,
   getCircuitBreaker,
   CacheTTL,
-  CacheKeyBuilder
+  CacheKeyBuilder,
+  ApiCache
 } from './index'
 
 /**
@@ -47,7 +48,9 @@ function verifyCache() {
   console.log('\n🔍 Verifying Cache...')
   
   try {
-    const cache = getCache()
+    // The shared singleton is bypassed server-side (multi-tenant process),
+    // so verify against a private instance there.
+    const cache = typeof window === 'undefined' ? new ApiCache({ allowServerSide: true }) : getCache()
     
     // Test set/get
     cache.set('test-key', { data: 'test-value' }, CacheTTL.SHORT)
@@ -78,9 +81,9 @@ function verifyCache() {
     }
     
     // Test cache key builder
-    const key1 = CacheKeyBuilder.list('products', 1, 20)
-    const key2 = CacheKeyBuilder.record('products', 123)
-    const key3 = CacheKeyBuilder.query('products', { status: 'active' })
+    const key1 = CacheKeyBuilder.list('tenant-1', 'products', 1, 20)
+    const key2 = CacheKeyBuilder.record('tenant-1', 'products', 123)
+    const key3 = CacheKeyBuilder.query('tenant-1', 'products', { status: 'active' })
     
     if (key1 && key2 && key3) {
       console.log('✅ Cache: Key builder working')

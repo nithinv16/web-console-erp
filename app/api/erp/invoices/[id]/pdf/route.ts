@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Invoice PDF Generation API
  * 
@@ -11,20 +10,21 @@ import { cookies } from 'next/headers';
 import type { Database } from '@/types/database';
 
 interface RouteParams {
-    params: { id: string };
+    params: Promise<{ id: string }>;
 }
 
 // GET - Generate PDF
 export async function GET(request: NextRequest, { params }: RouteParams) {
     try {
-        const supabase = createRouteHandlerClient<Database>({ cookies });
+        const cookieStore = await cookies();
+        const supabase = createRouteHandlerClient<Database>({ cookies: () => cookieStore } as any);
 
         const { data: { user }, error: authError } = await supabase.auth.getUser();
         if (authError || !user) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        const { id } = params;
+        const { id } = await params;
 
         // Fetch invoice with all details
         const { data: invoice, error } = await supabase

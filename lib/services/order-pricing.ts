@@ -11,7 +11,8 @@
 import { supabase } from '@/lib/supabase';
 import { BaseService } from './base';
 import { rateContractService } from './rate-contract';
-import { schemeEngine } from './scheme-engine';
+import { SchemeEngine } from './scheme-engine';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 export interface OrderLineItem {
   product_id: string;
@@ -126,7 +127,9 @@ export class OrderPricingService extends BaseService {
       );
 
       // Step 4: Apply schemes
-      const schemeResult = await schemeEngine.applySchemes({
+      // applySchemes is a static method on SchemeEngine; there is no instance
+      // singleton exported from './scheme-engine'.
+      const schemeResult = await SchemeEngine.applySchemes({
         customer_id: input.customer_id,
         line_items: pricedItems.map(item => ({
           product_id: item.product_id,
@@ -336,7 +339,7 @@ export class OrderPricingService extends BaseService {
         .select('id, name, type, end_date')
         .eq('is_active', true)
         .gte('end_date', new Date().toISOString().split('T')[0])
-        .or(`applicable_customers.cs.{${customerId}},applicable_customers.is.null`);
+        .or(`applicable_customers.cs.{${escapeOrValue(customerId)}},applicable_customers.is.null`);
 
       if (schemesError) throw this.handleError(schemesError);
 

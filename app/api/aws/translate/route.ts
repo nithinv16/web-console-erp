@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AWS Translate API Route
  * 
@@ -9,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { AWSTranslateClient } from '@/lib/services/aws/translate-client';
 import { TranslationCache } from '@/lib/services/aws/translation-cache';
 import { CustomTerminology } from '@/lib/services/aws/custom-terminology';
+import { badRequest, batchError, guardAwsRequest, textError } from '../_lib/request-limits';
 
 // Initialize clients
 let translateClient: AWSTranslateClient | null = null;
@@ -28,8 +28,12 @@ function getTranslateClient(): AWSTranslateClient {
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const guard = await guardAwsRequest(request, 'aws-translate');
+    if (!guard.ok) return guard.response;
+    const body = guard.body;
     const { text, sourceLanguage, targetLanguage, useCache = true } = body;
+    const textErr = textError(text, 'text');
+    if (textErr) return badRequest(textErr);
 
     if (!text || !sourceLanguage || !targetLanguage) {
       return NextResponse.json(
@@ -55,7 +59,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Translation failed', 
-        details: error instanceof Error ? error.message : 'Unknown error' 
+        details: undefined 
       },
       { status: 500 }
     );
@@ -109,7 +113,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Request failed', 
-        details: error instanceof Error ? error.message : 'Unknown error' 
+        details: undefined 
       },
       { status: 500 }
     );

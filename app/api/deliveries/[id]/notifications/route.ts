@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Delivery Notifications API
  * 
@@ -6,7 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase-server';
+import { createServerClient } from '@/lib/supabase-server';
 
 // SMS/WhatsApp service integration (placeholder - integrate with actual service)
 async function sendSMS(phone: string, message: string): Promise<boolean> {
@@ -23,11 +22,11 @@ async function sendWhatsApp(phone: string, message: string): Promise<boolean> {
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createClient();
-    const orderId = params.id;
+    const supabase = await createServerClient();
+    const orderId = (await params).id;
     const body = await request.json();
 
     const {
@@ -120,11 +119,11 @@ export async function POST(
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createClient();
-    const orderId = params.id;
+    const supabase = await createServerClient();
+    const orderId = (await params).id;
 
     // Get notification history for the order
     const { data: notifications, error } = await supabase

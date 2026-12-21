@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * GST Reconciliation Detail API Route
  * 
@@ -10,12 +9,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { requireUser } from '@/lib/api/route-guard';
+import { createClient as createSessionClient } from '@/lib/supabase';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 /**
  * GET /api/gst-reconciliation/[id]
@@ -24,12 +21,22 @@ const supabase = createClient(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
     const { searchParams } = new URL(request.url);
-    const companyId = searchParams.get('companyId');
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    // Tenant = the authenticated seller; a companyId in the URL must be the caller's own.
+    const requestedCompanyId = searchParams.get('companyId');
+    if (requestedCompanyId && requestedCompanyId !== auth.context.userId) {
+      return NextResponse.json(
+        { error: 'Requested company does not belong to the current user', code: 'AUTHORIZATION_ERROR' },
+        { status: 403 }
+      );
+    }
+    const companyId = auth.context.userId;
 
     if (!companyId) {
       return NextResponse.json(
@@ -62,7 +69,7 @@ export async function GET(
     return NextResponse.json(
       { 
         error: 'Failed to fetch reconciliation detail',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );
@@ -76,12 +83,22 @@ export async function GET(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
     const { searchParams } = new URL(request.url);
-    const companyId = searchParams.get('companyId');
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    // Tenant = the authenticated seller; a companyId in the URL must be the caller's own.
+    const requestedCompanyId = searchParams.get('companyId');
+    if (requestedCompanyId && requestedCompanyId !== auth.context.userId) {
+      return NextResponse.json(
+        { error: 'Requested company does not belong to the current user', code: 'AUTHORIZATION_ERROR' },
+        { status: 403 }
+      );
+    }
+    const companyId = auth.context.userId;
 
     if (!companyId) {
       return NextResponse.json(
@@ -109,7 +126,7 @@ export async function DELETE(
     return NextResponse.json(
       { 
         error: 'Failed to delete reconciliation result',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

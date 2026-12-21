@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Payment Reminder API Routes
  * 
@@ -8,10 +7,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { b2bInvoiceWorkflowService } from '@/lib/services/b2b-invoice-workflow';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const body = await request.json();
@@ -36,7 +36,7 @@ export async function POST(
     }
 
     const reminder = await b2bInvoiceWorkflowService.sendPaymentReminder(
-      params.id,
+      (await params).id,
       reminderType,
       sendVia
     );
@@ -47,7 +47,7 @@ export async function POST(
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.message.includes('not found') ? 404 : 500 }
       );
     }

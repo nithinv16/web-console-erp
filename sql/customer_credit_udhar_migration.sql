@@ -44,7 +44,7 @@ ALTER TABLE customer_credit_reminders ENABLE ROW LEVEL SECURITY;
 -- Users can view credit transactions
 CREATE POLICY customer_credit_transactions_select_policy ON customer_credit_transactions
   FOR SELECT
-  USING (true);
+  TO authenticated USING (created_by = auth.uid());
 
 -- Users can create credit transactions
 CREATE POLICY customer_credit_transactions_insert_policy ON customer_credit_transactions
@@ -54,7 +54,7 @@ CREATE POLICY customer_credit_transactions_insert_policy ON customer_credit_tran
 -- Users can view reminders
 CREATE POLICY customer_credit_reminders_select_policy ON customer_credit_reminders
   FOR SELECT
-  USING (true);
+  TO authenticated USING (sent_by = auth.uid());
 
 -- Users can create reminders
 CREATE POLICY customer_credit_reminders_insert_policy ON customer_credit_reminders

@@ -11,7 +11,7 @@
 // GSTIN Structure
 // ============================================================================
 // Format: 22AAAAA0000A1Z5
-// Position 1-2: State Code (01-37)
+// Position 1-2: State Code (01-38, 97 = Other Territory)
 // Position 3-12: PAN of the business
 // Position 13: Entity number (1-9, A-Z)
 // Position 14: Letter 'Z' (reserved for future use)
@@ -25,7 +25,7 @@ const STATE_CODES = [
   '01', '02', '03', '04', '05', '06', '07', '08', '09', '10',
   '11', '12', '13', '14', '15', '16', '17', '18', '19', '20',
   '21', '22', '23', '24', '25', '26', '27', '28', '29', '30',
-  '31', '32', '33', '34', '35', '36', '37'
+  '31', '32', '33', '34', '35', '36', '37', '38', '97'
 ];
 
 const STATE_NAMES: Record<string, string> = {
@@ -65,7 +65,9 @@ const STATE_NAMES: Record<string, string> = {
   '34': 'Puducherry',
   '35': 'Andaman and Nicobar Islands',
   '36': 'Telangana',
-  '37': 'Andhra Pradesh (New)'
+  '37': 'Andhra Pradesh (New)',
+  '38': 'Ladakh',
+  '97': 'Other Territory'
 };
 
 // Known fake GSTIN patterns
@@ -107,7 +109,7 @@ export interface GSTINValidationResult {
 export function validateGSTIN(gstin: string): GSTINValidationResult {
   const result: GSTINValidationResult = {
     valid: false,
-    gstin: gstin.toUpperCase().trim(),
+    gstin: String(gstin ?? '').toUpperCase().trim(),
     errors: [],
     warnings: [],
     riskLevel: 'low'
@@ -185,37 +187,64 @@ export function validateGSTIN(gstin: string): GSTINValidationResult {
   return result;
 }
 
-/**
- * Validate GSTIN checksum using the official algorithm
- */
-function validateChecksum(gstin: string): boolean {
-  const GSTIN_CODEPOINT_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  const mod = 36;
+const GSTIN_CODEPOINT_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+/**
+ * Compute the GSTIN check character (15th position) for the first 14
+ * characters using the official GSTN mod-36 algorithm:
+ * walking from the 14th character to the 1st, multiply each code point by
+ * an alternating factor (2, 1, 2, ...), add quotient and remainder of the
+ * product divided by 36, sum everything, and take (36 - sum % 36) % 36.
+ *
+ * Returns null when the input contains characters outside [0-9A-Z].
+ */
+export function computeGSTINCheckChar(first14: string): string | null {
+  const input = String(first14 ?? '').toUpperCase();
+  if (input.length !== 14) return null;
+  const mod = GSTIN_CODEPOINT_CHARS.length; // 36
   let factor = 2;
   let sum = 0;
-
-  for (let i = gstin.length - 2; i >= 0; i--) {
-    let codePoint = GSTIN_CODEPOINT_CHARS.indexOf(gstin[i]);
-    if (codePoint === -1) return false;
-
-    let digit = factor * codePoint;
+  for (let i = input.length - 1; i >= 0; i--) {
+    const codePoint = GSTIN_CODEPOINT_CHARS.indexOf(input[i]);
+    if (codePoint === -1) return null;
+    const product = factor * codePoint;
     factor = factor === 2 ? 1 : 2;
-    digit = Math.floor(digit / mod) + (digit % mod);
-    sum += digit;
+    sum += Math.floor(product / mod) + (product % mod);
   }
+  return GSTIN_CODEPOINT_CHARS[(mod - (sum % mod)) % mod];
+}
 
-  const checkCodePoint = (mod - (sum % mod)) % mod;
-  const checkChar = GSTIN_CODEPOINT_CHARS[checkCodePoint];
+/**
+ * True when the 15th character of the GSTIN matches the mod-36 checksum.
+ */
+export function isValidGSTINChecksum(gstin: string): boolean {
+  const value = String(gstin ?? '').toUpperCase().trim();
+  if (value.length !== 15) return false;
+  const expected = computeGSTINCheckChar(value.substring(0, 14));
+  return expected !== null && value[14] === expected;
+}
 
-  return gstin[gstin.length - 1] === checkChar;
+function validateChecksum(gstin: string): boolean {
+  return isValidGSTINChecksum(gstin);
+}
+
+/**
+ * Structural GSTIN check without any portal lookup: length, state code
+ * (01-38 or 97), embedded PAN pattern, entity code, 'Z' and checksum.
+ * Does not apply the fake-pattern heuristics used by validateGSTIN.
+ */
+export function isStructurallyValidGSTIN(gstin: string): boolean {
+  const value = String(gstin ?? '').toUpperCase().trim();
+  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(value)) return false;
+  if (!STATE_CODES.includes(value.substring(0, 2))) return false;
+  return isValidGSTINChecksum(value);
 }
 
 /**
  * Extract PAN from GSTIN
  */
 export function extractPAN(gstin: string): string | null {
-  if (gstin.length !== 15) return null;
+  if (!gstin || gstin.length !== 15) return null;
   return gstin.substring(2, 12);
 }
 
@@ -223,7 +252,7 @@ export function extractPAN(gstin: string): string | null {
  * Extract state code from GSTIN
  */
 export function extractStateCode(gstin: string): string | null {
-  if (gstin.length !== 15) return null;
+  if (!gstin || gstin.length !== 15) return null;
   return gstin.substring(0, 2);
 }
 

@@ -1,5 +1,6 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
 import { Database } from '../../types/database';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 const supabase = createClientComponentClient<Database>();
 
@@ -948,29 +949,15 @@ export class QualityManagementApi {
 
   // Utility Functions
   private async generateInspectionNumber(companyId: string): Promise<string> {
-    const { data } = await supabase
-      .from('quality_inspections')
-      .select('inspection_number')
-      .eq('company_id', companyId)
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    const lastNumber = data?.[0]?.inspection_number;
-    const nextNumber = lastNumber ? parseInt(lastNumber.split('-')[1]) + 1 : 1;
-    return `QI-${nextNumber.toString().padStart(6, '0')}`;
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'quality_inspection', 'QI');
   }
 
   private async generateNCRNumber(companyId: string): Promise<string> {
-    const { data } = await supabase
-      .from('non_conformances')
-      .select('ncr_number')
-      .eq('company_id', companyId)
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    const lastNumber = data?.[0]?.ncr_number;
-    const nextNumber = lastNumber ? parseInt(lastNumber.split('-')[1]) + 1 : 1;
-    return `NCR-${nextNumber.toString().padStart(6, '0')}`;
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'ncr', 'NCR');
   }
 
   private async generateActionNumber(nonConformanceId: string): Promise<string> {
@@ -987,16 +974,8 @@ export class QualityManagementApi {
   }
 
   private async generateAuditNumber(companyId: string): Promise<string> {
-    const { data } = await supabase
-      .from('quality_audits')
-      .select('audit_number')
-      .eq('company_id', companyId)
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    const lastNumber = data?.[0]?.audit_number;
-    const nextNumber = lastNumber ? parseInt(lastNumber.split('-')[1]) + 1 : 1;
-    return `QA-${nextNumber.toString().padStart(6, '0')}`;
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    return nextDocumentNumber(supabase, companyId, 'quality_audit', 'QA');
   }
 
   private async generateFindingNumber(auditId: string): Promise<string> {

@@ -22,12 +22,10 @@ import {
 } from '@mui/material';
 import { supportService } from '@/lib/services/support';
 import { useAuth } from '@/contexts/AuthContext';
-import { createClient } from '@supabase/supabase-js';
+import { useSellerScope } from '@/hooks/useSellerScope';
+import { createClient as createSessionClient } from '@/lib/supabase';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 interface Customer {
   id: string;
@@ -49,6 +47,9 @@ export default function TicketForm({
   onCancel,
 }: TicketFormProps) {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -65,10 +66,10 @@ export default function TicketForm({
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadCustomers();
     }
-  }, [user?.company_id]);
+  }, [sellerId]);
 
   useEffect(() => {
     if (ticketId) {
@@ -77,14 +78,14 @@ export default function TicketForm({
   }, [ticketId]);
 
   const loadCustomers = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoadingCustomers(true);
       const { data, error } = await supabase
         .from('customers')
         .select('id, name, email')
-        .eq('company_id', user.company_id)
+        .eq('company_id', sellerId)
         .eq('status', 'active')
         .order('name');
 
@@ -124,7 +125,7 @@ export default function TicketForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!user?.company_id || !user?.id) {
+    if (!sellerId || !user?.id) {
       setError('User not authenticated');
       return;
     }
@@ -160,7 +161,7 @@ export default function TicketForm({
         // Create new ticket
         await supportService.createTicket({
           customer_id: formData.customer_id,
-          company_id: user.company_id,
+          company_id: sellerId,
           subject: formData.subject,
           description: formData.description,
           category: formData.category || undefined,

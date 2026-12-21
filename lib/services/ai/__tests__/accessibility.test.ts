@@ -1,184 +1,228 @@
-// @ts-nocheck
 /**
  * Unit tests for Accessibility Manager
- * Tests accessibility settings and features
+ * Tests accessibility preferences and how they are applied to the document.
+ * Preferences persist to localStorage and to /api/user/accessibility (fetch is mocked).
  * Requirements: 29.1, 29.2, 29.3, 29.4, 29.5, 29.6, 29.7
  */
 
 import { AccessibilityManager } from '../accessibility'
 
-const mockSupabase = {
-  from: jest.fn(),
-  rpc: jest.fn(),
-} as any
-
 describe('AccessibilityManager', () => {
   let service: AccessibilityManager
+  let fetchMock: jest.Mock
+  const root = () => document.documentElement
 
   beforeEach(() => {
-    jest.clearAllMocks()
-    service = new AccessibilityManager(mockSupabase)
+    localStorage.clear()
+    root().removeAttribute('style')
+    root().className = ''
+    fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) })
+    global.fetch = fetchMock as any
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    service = new AccessibilityManager()
   })
 
-  describe('updateSettings', () => {
-    it('should update text size within valid range', async () => {
-      const settings = {
-        textSize: 150,
-      }
+  afterEach(() => jest.restoreAllMocks())
 
-      mockSupabase.from.mockReturnValue({
-        upsert: jest.fn().mockResolvedValue({
-          data: { user_id: 'user-1', ...settings },
-          error: null,
-        }),
+  describe('updatePreferences', () => {
+    it('should update text size and apply it to the root element', async () => {
+      const prefs = await service.updatePreferences('user-1', { textSize: 150 })
+
+      expect(prefs.textSize).toBe(150)
+      expect(root().style.fontSize).toBe('150%')
+      expect(root().style.getPropertyValue('--text-scale')).toBe('1.5')
+      expect(service.getPreferences('user-1')?.textSize).toBe(150)
+    })
+
+    it('should clamp text size to the supported 100-200% range when applied', async () => {
+      await service.updatePreferences('user-1', { textSize: 250 })
+      expect(root().style.fontSize).toBe('200%')
+
+      await service.updatePreferences('user-1', { textSize: 50 })
+      expect(root().style.fontSize).toBe('100%')
+    })
+
+    it('should persist to localStorage and the preferences API', async () => {
+      await service.updatePreferences('user-1', { highContrastMode: true })
+
+      const stored = JSON.parse(localStorage.getItem('accessibility_preferences') || '[]')
+      expect(stored).toEqual([expect.objectContaining({ userId: 'user-1', highContrastMode: true })])
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/user/accessibility',
+        expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/json' } })
+      )
+    })
+
+    it('should keep the local preferences when the API save fails', async () => {
+      fetchMock.mockResolvedValue({ ok: false })
+
+      const prefs = await service.updatePreferences('user-1', { oneHandedMode: true })
+
+      expect(prefs.oneHandedMode).toBe(true)
+      expect(localStorage.getItem('accessibility_preferences')).toContain('"oneHandedMode":true')
+    })
+
+    it('should start from defaults for a new user', async () => {
+      const prefs = await service.updatePreferences('new-user', {})
+
+      expect(prefs).toMatchObject({
+        userId: 'new-user',
+        textSize: 100,
+        highContrastMode: false,
+        keyboardNavigationEnabled: true,
+        focusIndicatorStyle: 'default',
+        language: 'en',
+      })
+    })
+  })
+
+  describe('initialize', () => {
+    it('should load preferences from the API and apply them', async () => {
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ userId: 'user-1', textSize: 175, highContrastMode: true, updatedAt: '2026-01-01T00:00:00Z' }),
       })
 
-      await service.updateSettings('user-1', settings)
+      await service.initialize('user-1')
 
-      expect(mockSupabase.from).toHaveBeenCalledWith('accessibility_settings')
+      expect(fetchMock).toHaveBeenCalledWith('/api/user/accessibility?userId=user-1')
+      expect(service.getPreferences()?.textSize).toBe(175)
+      expect(service.getPreferences()?.updatedAt).toBeInstanceOf(Date)
+      expect(root().classList.contains('high-contrast')).toBe(true)
     })
 
-    it('should reject text size outside valid range', async () => {
-      const settings = {
-        textSize: 250, // > 200%
+    it('should create and save defaults when nothing is stored', async () => {
+      fetchMock.mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true })
+
+      await service.initialize('user-2')
+
+      expect(service.getPreferences()).toMatchObject({ userId: 'user-2', textSize: 100 })
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/user/accessibility', expect.objectContaining({ method: 'POST' }))
+    })
+
+    it('should restore preferences saved in localStorage by an earlier session', async () => {
+      await service.updatePreferences('user-3', { textSize: 120 })
+
+      const next = new AccessibilityManager()
+      expect(next.getPreferences('user-3')?.textSize).toBe(120)
+    })
+  })
+
+  describe('applyHighContrastMode', () => {
+    it('should apply a high contrast palette that meets WCAG AA', () => {
+      service.applyHighContrastMode(true)
+
+      expect(root().classList.contains('high-contrast')).toBe(true)
+      expect(root().style.getPropertyValue('--bg-primary')).toBe('#000000')
+      expect(root().style.getPropertyValue('--text-primary')).toBe('#FFFFFF')
+    })
+
+    it('should revert to theme defaults when disabled', () => {
+      service.applyHighContrastMode(true)
+      service.applyHighContrastMode(false)
+
+      expect(root().classList.contains('high-contrast')).toBe(false)
+      expect(root().style.getPropertyValue('--bg-primary')).toBe('')
+    })
+  })
+
+  describe('applyOneHandedMode', () => {
+    it('should move controls to the bottom of the screen', () => {
+      service.applyOneHandedMode(true)
+
+      expect(root().classList.contains('one-handed-mode')).toBe(true)
+      expect(root().style.getPropertyValue('--nav-position')).toBe('bottom')
+      expect(root().style.getPropertyValue('--thumb-reach-zone')).toBe('60%')
+
+      service.applyOneHandedMode(false)
+      expect(root().style.getPropertyValue('--nav-position')).toBe('')
+    })
+  })
+
+  describe('applyFocusIndicatorStyle', () => {
+    it.each([
+      ['default', '2px'],
+      ['enhanced', '3px'],
+      ['high-visibility', '4px'],
+    ] as const)('applies the %s focus outline', (style, width) => {
+      service.applyFocusIndicatorStyle(style)
+      expect(root().style.getPropertyValue('--focus-outline-width')).toBe(width)
+    })
+  })
+
+  describe('reduced motion', () => {
+    it('should shorten animations when reducedMotion is set', async () => {
+      await service.updatePreferences('user-1', { reducedMotion: true })
+      expect(root().style.getPropertyValue('--animation-duration')).toBe('0.01ms')
+
+      await service.updatePreferences('user-1', { reducedMotion: false })
+      expect(root().style.getPropertyValue('--animation-duration')).toBe('')
+    })
+  })
+
+  describe('announceToScreenReader', () => {
+    it('should write the message into a live region', () => {
+      jest.useFakeTimers()
+      try {
+        service.announceToScreenReader('Saved', 'assertive')
+        jest.advanceTimersByTime(150)
+
+        const region = document.getElementById('a11y-announcer')
+        expect(region?.getAttribute('role')).toBe('status')
+        expect(region?.getAttribute('aria-live')).toBe('assertive')
+        expect(region?.textContent).toBe('Saved')
+      } finally {
+        jest.useRealTimers()
       }
-
-      await expect(
-        service.updateSettings('user-1', settings)
-      ).rejects.toThrow('Text size must be between 100 and 200')
-    })
-
-    it('should enable high contrast mode', async () => {
-      const settings = {
-        highContrast: true,
-      }
-
-      mockSupabase.from.mockReturnValue({
-        upsert: jest.fn().mockResolvedValue({
-          data: { user_id: 'user-1', ...settings },
-          error: null,
-        }),
-      })
-
-      await service.updateSettings('user-1', settings)
-
-      expect(mockSupabase.from).toHaveBeenCalled()
     })
   })
 
-  describe('enableHighContrast', () => {
-    it('should apply high contrast theme', async () => {
-      await service.enableHighContrast()
-
-      // Verify contrast ratios meet WCAG AA standards (4.5:1)
-      const contrastRatio = (service as any).calculateContrastRatio('#000000', '#FFFFFF')
-      expect(contrastRatio).toBeGreaterThanOrEqual(4.5)
+  describe('voice output', () => {
+    it('should do nothing (not throw) when speech synthesis is unavailable', async () => {
+      await expect(service.speak('hello')).resolves.toBeUndefined()
     })
   })
 
-  describe('adjustTextSize', () => {
-    it('should scale text size correctly', async () => {
-      await service.adjustTextSize(150)
+  describe('keyboard accessibility', () => {
+    it('should treat native controls and tabindex>=0 as keyboard accessible', () => {
+      const button = document.createElement('button')
+      const div = document.createElement('div')
+      const tabbable = document.createElement('div')
+      tabbable.setAttribute('tabindex', '0')
 
-      const baseSize = 16
-      const scaledSize = (service as any).calculateScaledSize(baseSize, 150)
-      expect(scaledSize).toBe(24) // 16 * 1.5
+      expect(service.isKeyboardAccessible(button)).toBe(true)
+      expect(service.isKeyboardAccessible(div)).toBe(false)
+      expect(service.isKeyboardAccessible(tabbable)).toBe(true)
     })
 
-    it('should maintain layout at maximum size', async () => {
-      await service.adjustTextSize(200)
+    it('should make clickable elements focusable and Enter-activatable', () => {
+      const div = document.createElement('div')
+      const onClick = jest.fn()
+      div.onclick = onClick
 
-      const baseSize = 16
-      const scaledSize = (service as any).calculateScaledSize(baseSize, 200)
-      expect(scaledSize).toBe(32) // 16 * 2
-    })
-  })
+      service.makeKeyboardAccessible(div, 'button')
+      div.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
 
-  describe('enableVoiceOutput', () => {
-    it('should initialize voice output in user language', async () => {
-      await service.enableVoiceOutput('hi')
-
-      const settings = await service.getSettings('user-1')
-      expect(settings.voiceOutput).toBe(true)
-      expect(settings.voiceLanguage).toBe('hi')
-    })
-
-    it('should support multiple languages', async () => {
-      const languages = ['hi', 'en', 'ta', 'te', 'mr']
-
-      for (const lang of languages) {
-        await service.enableVoiceOutput(lang)
-        const settings = await service.getSettings('user-1')
-        expect(settings.voiceLanguage).toBe(lang)
-      }
+      expect(div.getAttribute('tabindex')).toBe('0')
+      expect(div.getAttribute('role')).toBe('button')
+      expect(onClick).toHaveBeenCalled()
     })
   })
 
-  describe('optimizeForOneHanded', () => {
-    it('should move controls to bottom half of screen', async () => {
-      await service.optimizeForOneHanded()
-
-      const settings = await service.getSettings('user-1')
-      expect(settings.oneHandedMode).toBe(true)
-    })
-  })
-
-  describe('ensureKeyboardNavigation', () => {
-    it('should verify all interactive elements are keyboard accessible', () => {
-      const elements = [
-        { tagName: 'BUTTON', tabIndex: 0 },
-        { tagName: 'A', tabIndex: 0 },
-        { tagName: 'INPUT', tabIndex: 0 },
-      ]
-
-      const accessible = (service as any).checkKeyboardAccessibility(elements)
-      expect(accessible).toBe(true)
+  describe('getAccessibilityStatus', () => {
+    afterEach(() => {
+      document.body.innerHTML = ''
     })
 
-    it('should detect missing tab indices', () => {
-      const elements = [
-        { tagName: 'BUTTON', tabIndex: -1 },
-        { tagName: 'DIV', onclick: () => {}, tabIndex: undefined },
-      ]
+    it('should report images without alt text', () => {
+      document.body.innerHTML = '<img src="a.png"><img src="b.png" alt="b">'
 
-      const accessible = (service as any).checkKeyboardAccessibility(elements)
-      expect(accessible).toBe(false)
-    })
-  })
+      const status = service.getAccessibilityStatus()
 
-  describe('applyARIALabels', () => {
-    it('should add ARIA labels to interactive elements', () => {
-      const elements = [
-        { tagName: 'BUTTON', textContent: 'Submit', getAttribute: jest.fn() },
-        { tagName: 'INPUT', type: 'text', getAttribute: jest.fn() },
-      ]
-
-      ;(service as any).applyARIALabels(elements)
-
-      // Verify ARIA labels were applied
-      expect(elements[0].getAttribute).toHaveBeenCalledWith('aria-label')
-    })
-  })
-
-  describe('validateAccessibilityStandards', () => {
-    it('should validate minimum touch target size', () => {
-      const element = { width: 48, height: 48 }
-      const valid = (service as any).validateTouchTarget(element)
-      expect(valid).toBe(true)
-    })
-
-    it('should reject small touch targets', () => {
-      const element = { width: 30, height: 30 }
-      const valid = (service as any).validateTouchTarget(element)
-      expect(valid).toBe(false)
-    })
-
-    it('should validate contrast ratios', () => {
-      const validContrast = (service as any).calculateContrastRatio('#000000', '#FFFFFF')
-      expect(validContrast).toBeGreaterThanOrEqual(4.5)
-
-      const invalidContrast = (service as any).calculateContrastRatio('#888888', '#999999')
-      expect(invalidContrast).toBeLessThan(4.5)
+      expect(status.issues).toContain('1 images without alt text')
+      expect(status.wcagLevel).toBe('AA')
+      expect(status.recommendations.length).toBeGreaterThan(0)
     })
   })
 })

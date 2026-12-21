@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -555,7 +554,7 @@ export default function SchemesPage() {
         <DialogTitle>Delete Scheme</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete the scheme "{schemeToDelete?.name}"?
+            Are you sure you want to delete the scheme &quot;{schemeToDelete?.name}&quot;?
             This action cannot be undone.
           </Typography>
           <Alert severity="warning" sx={{ mt: 2 }}>

@@ -1,3 +1,12 @@
+/**
+ * Project management API.
+ *
+ * This module previously returned hard-coded demo rows and "saved" records
+ * without persisting them. There are no backing tables for it yet, so reads
+ * return empty results (with a console warning) and writes throw
+ * NotImplementedError instead of pretending to succeed.
+ */
+import { NotImplementedError } from '@/lib/utils/errors'
 // Mock Project Management API - Replace with actual Supabase implementation when database schema is ready
 
 // Interfaces for Project Management operations
@@ -136,304 +145,65 @@ export interface ProjectAnalytics {
   }>;
 }
 
+const warnedNotImplemented = new Set<string>()
+function warnNotImplemented(module: string, method: string): void {
+  const key = `${module}.${method}`
+  if (warnedNotImplemented.has(key)) return
+  warnedNotImplemented.add(key)
+  console.warn(`${module}: ${method} has no data source yet; returning no rows`)
+}
+
 export class ProjectManagementApi {
-  // Mock data for demonstration
-  private static mockProjects: Project[] = [
-    {
-      id: '1',
-      name: 'ERP System Implementation',
-      description: 'Complete ERP system implementation for manufacturing division',
-      project_manager_id: 'pm1',
-      client_id: 'client1',
-      start_date: '2024-01-01',
-      end_date: '2024-06-30',
-      budget: 500000,
-      priority: 'high',
-      project_type: 'internal',
-      status: 'active',
-      progress_percentage: 65,
-      created_at: '2024-01-01T00:00:00Z',
-      updated_at: '2024-01-15T00:00:00Z'
-    },
-    {
-      id: '2',
-      name: 'Mobile App Development',
-      description: 'Customer-facing mobile application',
-      project_manager_id: 'pm2',
-      client_id: 'client2',
-      start_date: '2024-02-01',
-      end_date: '2024-08-31',
-      budget: 300000,
-      priority: 'medium',
-      project_type: 'client',
-      status: 'active',
-      progress_percentage: 40,
-      created_at: '2024-02-01T00:00:00Z',
-      updated_at: '2024-02-15T00:00:00Z'
-    }
-  ];
-
-  private static mockTasks: Task[] = [
-    {
-      id: '1',
-      project_id: '1',
-      title: 'Database Schema Design',
-      description: 'Design and implement database schema',
-      assigned_to: 'dev1',
-      priority: 'high',
-      status: 'completed',
-      estimated_hours: 40,
-      actual_hours: 35,
-      start_date: '2024-01-01',
-      due_date: '2024-01-15',
-      completed_date: '2024-01-14',
-      created_at: '2024-01-01T00:00:00Z',
-      updated_at: '2024-01-14T00:00:00Z'
-    },
-    {
-      id: '2',
-      project_id: '1',
-      title: 'API Development',
-      description: 'Develop REST APIs for ERP modules',
-      assigned_to: 'dev2',
-      priority: 'high',
-      status: 'in_progress',
-      estimated_hours: 80,
-      actual_hours: 45,
-      start_date: '2024-01-15',
-      due_date: '2024-02-15',
-      created_at: '2024-01-15T00:00:00Z',
-      updated_at: '2024-01-30T00:00:00Z'
-    }
-  ];
-
   // Projects
   static async getProjects(filters: ProjectFilters = {}): Promise<Project[]> {
-    try {
-      let filteredProjects = [...this.mockProjects];
-
-      if (filters.status) {
-        filteredProjects = filteredProjects.filter(p => p.status === filters.status);
-      }
-      if (filters.priority) {
-        filteredProjects = filteredProjects.filter(p => p.priority === filters.priority);
-      }
-      if (filters.project_type) {
-        filteredProjects = filteredProjects.filter(p => p.project_type === filters.project_type);
-      }
-      if (filters.search) {
-        filteredProjects = filteredProjects.filter(p => 
-          p.name.toLowerCase().includes(filters.search!.toLowerCase()) ||
-          (p.description && p.description.toLowerCase().includes(filters.search!.toLowerCase()))
-        );
-      }
-
-      return filteredProjects;
-    } catch (error) {
-      console.error('Error fetching projects:', error);
-      throw error;
-    }
+    void filters
+    warnNotImplemented('Project management', 'getProjects')
+    return []
   }
 
   static async getProject(id: string): Promise<Project | null> {
-    try {
-      return this.mockProjects.find(p => p.id === id) || null;
-    } catch (error) {
-      console.error('Error fetching project:', error);
-      throw error;
-    }
+    void id
+    warnNotImplemented('Project management', 'getProject')
+    return null
   }
 
   static async createProject(projectData: CreateProjectData): Promise<Project> {
-    try {
-      const newProject: Project = {
-        id: Date.now().toString(),
-        ...projectData,
-        status: 'planning',
-        progress_percentage: 0,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      };
-
-      this.mockProjects.push(newProject);
-      return newProject;
-    } catch (error) {
-      console.error('Error creating project:', error);
-      throw error;
-    }
+    void projectData
+    throw new NotImplementedError('Project management: createProject is not implemented (nothing is saved)')
   }
 
   static async updateProject(id: string, projectData: Partial<CreateProjectData>): Promise<Project> {
-    try {
-      const projectIndex = this.mockProjects.findIndex(p => p.id === id);
-      if (projectIndex === -1) {
-        throw new Error('Project not found');
-      }
-
-      this.mockProjects[projectIndex] = {
-        ...this.mockProjects[projectIndex],
-        ...projectData,
-        updated_at: new Date().toISOString()
-      };
-
-      return this.mockProjects[projectIndex];
-    } catch (error) {
-      console.error('Error updating project:', error);
-      throw error;
-    }
+    void id
+    void projectData
+    throw new NotImplementedError('Project management: updateProject is not implemented (nothing is saved)')
   }
 
   // Tasks
   static async getTasks(filters: TaskFilters = {}): Promise<Task[]> {
-    try {
-      let filteredTasks = [...this.mockTasks];
-
-      if (filters.project_id) {
-        filteredTasks = filteredTasks.filter(t => t.project_id === filters.project_id);
-      }
-      if (filters.status) {
-        filteredTasks = filteredTasks.filter(t => t.status === filters.status);
-      }
-      if (filters.priority) {
-        filteredTasks = filteredTasks.filter(t => t.priority === filters.priority);
-      }
-      if (filters.assigned_to) {
-        filteredTasks = filteredTasks.filter(t => t.assigned_to === filters.assigned_to);
-      }
-      if (filters.search) {
-        filteredTasks = filteredTasks.filter(t => 
-          t.title.toLowerCase().includes(filters.search!.toLowerCase()) ||
-          (t.description && t.description.toLowerCase().includes(filters.search!.toLowerCase()))
-        );
-      }
-
-      return filteredTasks;
-    } catch (error) {
-      console.error('Error fetching tasks:', error);
-      throw error;
-    }
+    void filters
+    warnNotImplemented('Project management', 'getTasks')
+    return []
   }
 
   static async createTask(taskData: CreateTaskData): Promise<Task> {
-    try {
-      const newTask: Task = {
-        id: Date.now().toString(),
-        ...taskData,
-        status: 'todo',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      };
-
-      this.mockTasks.push(newTask);
-      return newTask;
-    } catch (error) {
-      console.error('Error creating task:', error);
-      throw error;
-    }
+    void taskData
+    throw new NotImplementedError('Project management: createTask is not implemented (nothing is saved)')
   }
 
   // Analytics
   static async getProjectAnalytics(): Promise<ProjectAnalytics> {
-    try {
-      const totalProjects = this.mockProjects.length;
-      const activeProjects = this.mockProjects.filter(p => p.status === 'active').length;
-      const completedProjects = this.mockProjects.filter(p => p.status === 'completed').length;
-      const overdueProjects = this.mockProjects.filter(p => 
-        p.status === 'active' && new Date(p.end_date) < new Date()
-      ).length;
-
-      const totalTasks = this.mockTasks.length;
-      const completedTasks = this.mockTasks.filter(t => t.status === 'completed').length;
-      const overdueTasks = this.mockTasks.filter(t => 
-        t.status !== 'completed' && t.due_date && new Date(t.due_date) < new Date()
-      ).length;
-
-      const totalHoursLogged = this.mockTasks.reduce((sum, task) => sum + (task.actual_hours || 0), 0);
-      const billableHours = totalHoursLogged * 0.8; // Assume 80% billable
-
-      const projectCompletionRate = totalProjects > 0 ? (completedProjects / totalProjects) * 100 : 0;
-      const averageProjectDuration = 120; // Mock average in days
-
-      return {
-        total_projects: totalProjects,
-        active_projects: activeProjects,
-        completed_projects: completedProjects,
-        overdue_projects: overdueProjects,
-        total_tasks: totalTasks,
-        completed_tasks: completedTasks,
-        overdue_tasks: overdueTasks,
-        total_hours_logged: totalHoursLogged,
-        billable_hours: billableHours,
-        project_completion_rate: projectCompletionRate,
-        average_project_duration: averageProjectDuration,
-        top_performers: [
-          {
-            employee_id: 'emp1',
-            employee_name: 'John Doe',
-            completed_tasks: 15,
-            hours_logged: 120,
-            efficiency_score: 95
-          },
-          {
-            employee_id: 'emp2',
-            employee_name: 'Jane Smith',
-            completed_tasks: 12,
-            hours_logged: 100,
-            efficiency_score: 92
-          }
-        ],
-        project_status_distribution: [
-          { status: 'active', count: activeProjects, percentage: (activeProjects / totalProjects) * 100 },
-          { status: 'completed', count: completedProjects, percentage: (completedProjects / totalProjects) * 100 },
-          { status: 'planning', count: 1, percentage: (1 / totalProjects) * 100 }
-        ],
-        monthly_progress: [
-          { month: 'Jan', projects_completed: 2, tasks_completed: 8, hours_logged: 160 },
-          { month: 'Feb', projects_completed: 1, tasks_completed: 12, hours_logged: 200 },
-          { month: 'Mar', projects_completed: 3, tasks_completed: 15, hours_logged: 240 }
-        ]
-      };
-    } catch (error) {
-      console.error('Error fetching project analytics:', error);
-      throw error;
-    }
+    throw new NotImplementedError('Project management: getProjectAnalytics is not implemented (no data source)')
   }
 
   // Additional utility methods
   static async getProjectProgress(projectId: string): Promise<{ taskProgress: number; milestoneProgress: number; overallProgress: number }> {
-    try {
-      const projectTasks = this.mockTasks.filter(t => t.project_id === projectId);
-      const completedTasks = projectTasks.filter(t => t.status === 'completed').length;
-      const taskProgress = projectTasks.length > 0 ? (completedTasks / projectTasks.length) * 100 : 0;
-
-      // Mock milestone progress
-      const milestoneProgress = 70;
-      const overallProgress = (taskProgress + milestoneProgress) / 2;
-
-      return {
-        taskProgress,
-        milestoneProgress,
-        overallProgress
-      };
-    } catch (error) {
-      console.error('Error calculating project progress:', error);
-      throw error;
-    }
+    void projectId
+    throw new NotImplementedError('Project management: getProjectProgress is not implemented (no data source)')
   }
 
   static async getUpcomingDeadlines(days: number = 7): Promise<Task[]> {
-    try {
-      const cutoffDate = new Date();
-      cutoffDate.setDate(cutoffDate.getDate() + days);
-
-      return this.mockTasks.filter(task => 
-        task.due_date && 
-        task.status !== 'completed' && 
-        new Date(task.due_date) <= cutoffDate
-      );
-    } catch (error) {
-      console.error('Error fetching upcoming deadlines:', error);
-      throw error;
-    }
+    void days
+    warnNotImplemented('Project management', 'getUpcomingDeadlines')
+    return []
   }
 }

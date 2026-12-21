@@ -1,454 +1,319 @@
 /**
- * Integration Tests - Database Operations
- * 
- * Tests database operations including transactions, RLS, and data integrity
+ * Database operation tests for the product, inventory, sales-order and purchase-order
+ * services: what they write, how they scope queries, how they use the transactional
+ * RPCs, and how they surface constraint violations.
+ *
+ * They run against the chainable Supabase mock (lib/__tests__/helpers/supabase-mock), so
+ * they check the queries the services issue, not Postgres itself. Row Level Security,
+ * constraints and the erp_* commands are exercised for real by the PGlite suite in
+ * scripts/db-tests (see /tmp/fill-contract.md for how to run it).
  * Requirements: All modules
  */
 
-import { SupabaseClient } from '@supabase/supabase-js'
 import { ProductService } from '@/lib/services/product'
 import { InventoryService } from '@/lib/services/inventory'
 import { SalesOrderService } from '@/lib/services/sales-order'
 import { PurchaseOrderService } from '@/lib/services/purchase-order'
+import { ErrorCode } from '@/lib/utils/errors'
+import { createSupabaseMock, filterValue, type SupabaseMock } from '@/lib/__tests__/helpers/supabase-mock'
 
-// Mock Supabase client
-const createMockSupabase = (): SupabaseClient => {
-  const mockQuery = {
-    select: jest.fn().mockReturnThis(),
-    insert: jest.fn().mockReturnThis(),
-    update: jest.fn().mockReturnThis(),
-    delete: jest.fn().mockReturnThis(),
-    eq: jest.fn().mockReturnThis(),
-    neq: jest.fn().mockReturnThis(),
-    gt: jest.fn().mockReturnThis(),
-    gte: jest.fn().mockReturnThis(),
-    lt: jest.fn().mockReturnThis(),
-    lte: jest.fn().mockReturnThis(),
-    in: jest.fn().mockReturnThis(),
-    or: jest.fn().mockReturnThis(),
-    order: jest.fn().mockReturnThis(),
-    limit: jest.fn().mockReturnThis(),
-    range: jest.fn().mockReturnThis(),
-    single: jest.fn(),
-    maybeSingle: jest.fn(),
-  }
+// PurchaseOrderService creates its client at import time via lib/api/client.
+jest.mock('@/lib/api/client', () => {
+  const { createSupabaseMock: create } = jest.requireActual('@/lib/__tests__/helpers/supabase-mock')
+  const client = create()
+  return { createClient: () => client, __client: client }
+})
 
-  return {
-    from: jest.fn(() => mockQuery),
-    rpc: jest.fn(),
-  } as any
-}
+const poDb: SupabaseMock = (jest.requireMock('@/lib/api/client') as any).__client
 
-describe('Database Operations Integration Tests', () => {
-  let mockSupabase: SupabaseClient
+const COMPANY = 'company-123'
+const RPC_MISSING = { error: { code: 'PGRST202', message: 'Could not find the function' } }
+
+const productInput = (overrides: Record<string, any> = {}) => ({
+  company_id: COMPANY,
+  sku: 'TEST-001',
+  name: 'Test Product',
+  unit_of_measure: 'PCS',
+  cost_price: 100,
+  selling_price: 150,
+  tax_rate: 18,
+  tracking_method: 'none',
+  status: 'active',
+  ...overrides,
+})
+
+describe('Database Operations', () => {
+  let db: SupabaseMock
 
   beforeEach(() => {
-    mockSupabase = createMockSupabase()
-    jest.clearAllMocks()
+    db = createSupabaseMock()
+    poDb.reset()
+    jest.spyOn(console, 'error').mockImplementation(() => {})
   })
 
-  describe('Product Service Database Operations', () => {
-    it('should create product with proper data validation', async () => {
-      const productService = new ProductService(mockSupabase)
+  afterEach(() => jest.restoreAllMocks())
 
-      const mockQuery = mockSupabase.from('erp_products') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'prod-1',
-          sku: 'TEST-001',
-          name: 'Test Product',
-          company_id: 'company-123',
-          cost_price: 100,
-          selling_price: 150,
-        },
-        error: null,
-      })
+  describe('Product Service', () => {
+    it('should create a product scoped to the company', async () => {
+      db.setTable('erp_products:select', { data: [] })
+      db.setTable('erp_products:insert', ({ payload }) => ({ data: [{ id: 'prod-1', ...payload }] }))
 
-      const product = await productService.createProduct({
-        company_id: 'company-123',
-        sku: 'TEST-001',
-        name: 'Test Product',
-        unit_of_measure: 'PCS',
-        cost_price: 100,
-        selling_price: 150,
-        tax_rate: 18,
-        tracking_method: 'none',
-        status: 'active',
-      })
+      const product = await new ProductService(db as any).createProduct(productInput() as any)
 
-      expect(product).toBeDefined()
-      expect(product.sku).toBe('TEST-001')
-      expect(mockSupabase.from).toHaveBeenCalledWith('erp_products')
+      expect(product).toMatchObject({ id: 'prod-1', sku: 'TEST-001', company_id: COMPANY })
+      const skuCheck = db.queriesFor('erp_products', 'select')[0]
+      expect(filterValue(skuCheck, 'eq', 'company_id')).toBe(COMPANY)
     })
 
-    it('should enforce unique SKU constraint per company', async () => {
-      const productService = new ProductService(mockSupabase)
+    it('should surface a unique-SKU violation from the database', async () => {
+      db.setTable('erp_products:select', { data: [] })
+      db.setTable('erp_products:insert', { error: { code: '23505', message: 'duplicate key value' } })
 
-      const mockQuery = mockSupabase.from('erp_products') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: { code: '23505', message: 'duplicate key value' },
+      await expect(new ProductService(db as any).createProduct(productInput({ sku: 'DUP' }) as any)).rejects.toMatchObject({
+        code: ErrorCode.DATABASE_ERROR,
+        details: { originalError: { code: '23505' } },
       })
-
-      await expect(
-        productService.createProduct({
-          company_id: 'company-123',
-          sku: 'DUPLICATE-SKU',
-          name: 'Test Product',
-          unit_of_measure: 'PCS',
-          cost_price: 100,
-          selling_price: 150,
-          tax_rate: 18,
-          tracking_method: 'none',
-          status: 'active',
-        })
-      ).rejects.toThrow()
     })
 
-    it('should update product and maintain audit trail', async () => {
-      const productService = new ProductService(mockSupabase)
+    it('should stamp updated_at on update', async () => {
+      db.setTable('erp_products:update', ({ payload }) => ({ data: [{ id: 'prod-1', ...payload }] }))
 
-      const mockQuery = mockSupabase.from('erp_products') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'prod-1',
-          sku: 'TEST-001',
-          name: 'Updated Product',
-          selling_price: 200,
-        },
-        error: null,
-      })
-
-      const updated = await productService.updateProduct('prod-1', {
-        name: 'Updated Product',
-        selling_price: 200,
-      })
+      const updated = await new ProductService(db as any).updateProduct('prod-1', { name: 'Updated Product', selling_price: 200 } as any)
 
       expect(updated.name).toBe('Updated Product')
-      expect(mockSupabase.from).toHaveBeenCalledWith('erp_products')
-    })
-  })
-
-  describe('Inventory Service Database Operations', () => {
-    it('should record inventory transaction with proper accounting', async () => {
-      const inventoryService = new InventoryService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('inventory_transactions') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'txn-1',
-          product_id: 'prod-1',
-          warehouse_id: 'wh-1',
-          transaction_type: 'in',
-          quantity: 100,
-        },
-        error: null,
-      })
-
-      const transaction = await inventoryService.recordTransaction({
-        company_id: 'company-123',
-        product_id: 'prod-1',
-        warehouse_id: 'wh-1',
-        transaction_type: 'in',
-        quantity: 100,
-        unit_cost: 100,
-        created_by: 'user-123',
-      })
-
-      expect(transaction).toBeDefined()
-      expect(transaction.quantity).toBe(100)
+      expect(db.queriesFor('erp_products', 'update')[0].payload.updated_at).toEqual(expect.any(String))
     })
 
-    it('should update current inventory balances atomically', async () => {
-      const inventoryService = new InventoryService(mockSupabase)
+    it('should filter product listings by company', async () => {
+      db.setTable('erp_products', { data: [], count: 0 })
 
-      // Mock current inventory check
-      const mockQuery = mockSupabase.from('current_inventory') as any
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'inv-1',
-          product_id: 'prod-1',
-          warehouse_id: 'wh-1',
-          quantity: 50,
-          available_quantity: 50,
-        },
-        error: null,
-      })
+      await new ProductService(db as any).getProducts({ company_id: COMPANY })
 
-      // Mock inventory update
-      mockQuery.single.mockResolvedValueOnce({
-        data: {
-          id: 'inv-1',
-          quantity: 150,
-          available_quantity: 150,
-        },
-        error: null,
-      })
-
-      const result = await inventoryService.adjustInventory({
-        company_id: 'company-123',
-        product_id: 'prod-1',
-        warehouse_id: 'wh-1',
-        quantity: 100,
-        reason: 'Stock count adjustment',
-        adjusted_by: 'user-123',
-      })
-
-      expect(result).toBeDefined()
+      expect(filterValue(db.queriesFor('erp_products')[0], 'eq', 'company_id')).toBe(COMPANY)
     })
 
-    it('should prevent negative inventory when configured', async () => {
-      const inventoryService = new InventoryService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('current_inventory') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'inv-1',
-          product_id: 'prod-1',
-          warehouse_id: 'wh-1',
-          quantity: 10,
-          available_quantity: 10,
-        },
-        error: null,
-      })
+    it('should reject cost above selling price before writing', async () => {
+      db.setTable('erp_products:select', { data: [] })
 
       await expect(
-        inventoryService.recordTransaction({
-          company_id: 'company-123',
-          product_id: 'prod-1',
-          warehouse_id: 'wh-1',
-          transaction_type: 'out',
-          quantity: 20, // More than available
-          created_by: 'user-123',
-        })
-      ).rejects.toThrow()
+        new ProductService(db as any).createProduct(productInput({ cost_price: 150, selling_price: 100 }) as any)
+      ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR })
+      expect(db.queriesFor('erp_products', 'insert')).toHaveLength(0)
     })
   })
 
-  describe('Sales Order Service Database Operations', () => {
-    it('should create sales order with line items in transaction', async () => {
-      const salesOrderService = new SalesOrderService(mockSupabase)
+  describe('Inventory Service', () => {
+    it('should record an inventory movement through the transactional command', async () => {
+      db.setRpc('erp_apply_stock_movement', { data: { transaction_id: 'txn-1' } })
+      db.setTable('inventory_transactions', { data: { id: 'txn-1', quantity: 100, transaction_type: 'in' } })
 
-      const mockQuery = mockSupabase.from('sales_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'so-1',
-          so_number: 'SO-001',
-          company_id: 'company-123',
-          customer_id: 'cust-1',
-          total_amount: 1000,
-        },
-        error: null,
+      const transaction = await new InventoryService(db as any).recordTransaction(
+        COMPANY,
+        { product_id: 'prod-1', warehouse_id: 'wh-1', transaction_type: 'in', quantity: 100, unit_cost: 100 } as any,
+        'user-123'
+      )
+
+      expect(transaction).toMatchObject({ id: 'txn-1', quantity: 100 })
+      expect(db.rpcCalls('erp_apply_stock_movement')[0].args).toMatchObject({ p_seller_id: COMPANY, p_unit_cost: 100, p_created_by: 'user-123' })
+    })
+
+    it('should record stock adjustments as in/out movements', async () => {
+      db.setRpc('erp_apply_stock_movement', { data: { transaction_id: 'txn-2' } })
+
+      await new InventoryService(db as any).recordStockAdjustment(
+        COMPANY,
+        { product_id: 'prod-1', warehouse_id: 'wh-1', quantity: -5, reason_code: 'damage', notes: 'broken' } as any,
+        'user-123'
+      )
+
+      expect(db.rpcCalls('erp_apply_stock_movement')[0].args).toMatchObject({
+        p_transaction_type: 'out',
+        p_quantity: 5,
+        p_reference_type: 'adjustment',
+        p_reference_id: 'damage',
       })
+    })
 
-      const order = await salesOrderService.createSalesOrder({
-        company_id: 'company-123',
-        customer_id: 'cust-1',
-        warehouse_id: 'wh-1',
-        order_date: new Date().toISOString(),
-        items: [
-          {
-            product_id: 'prod-1',
-            quantity: 10,
-            unit_price: 100,
-            tax_rate: 18,
-          },
+    it('should prevent negative inventory (legacy path without the command)', async () => {
+      db.setRpc('erp_apply_stock_movement', RPC_MISSING)
+      db.setTable('current_inventory', { data: { available_quantity: 10 } })
+
+      await expect(
+        new InventoryService(db as any).recordTransaction(
+          COMPANY,
+          { product_id: 'prod-1', warehouse_id: 'wh-1', transaction_type: 'out', quantity: 20 } as any,
+          'user-123'
+        )
+      ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR, details: { available: 10, requested: 20 } })
+      expect(db.queriesFor('inventory_transactions', 'insert')).toHaveLength(0)
+    })
+
+    it('should transfer stock in one transactional command', async () => {
+      db.setTable('current_inventory', { data: { available_quantity: 50 } })
+      db.setRpc('erp_transfer_stock', { data: { reference_id: 'TRF-1' } })
+      db.setTable('inventory_transactions', {
+        data: [
+          { id: 'o', transaction_type: 'out' },
+          { id: 'i', transaction_type: 'in' },
         ],
-        created_by: 'user-123',
       })
 
-      expect(order).toBeDefined()
-      expect(order.so_number).toBe('SO-001')
+      const result = await new InventoryService(db as any).recordStockTransfer(
+        COMPANY,
+        { product_id: 'prod-1', from_warehouse_id: 'wh-1', to_warehouse_id: 'wh-2', quantity: 10 } as any,
+        'user-123'
+      )
+
+      expect(result).toEqual({ outTransaction: { id: 'o', transaction_type: 'out' }, inTransaction: { id: 'i', transaction_type: 'in' } })
+      expect(db.rpcCalls('erp_transfer_stock')).toHaveLength(1)
+      expect(db.rpcCalls('erp_apply_stock_movement')).toHaveLength(0)
     })
 
-    it('should reserve inventory when order is confirmed', async () => {
-      const salesOrderService = new SalesOrderService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('sales_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'so-1',
-          status: 'confirmed',
-        },
-        error: null,
-      })
-
-      const result = await salesOrderService.confirmOrder('so-1', 'user-123')
-
-      expect(result).toBeDefined()
-      expect(mockSupabase.from).toHaveBeenCalled()
-    })
-
-    it('should rollback on transaction failure', async () => {
-      const salesOrderService = new SalesOrderService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('sales_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: { message: 'Transaction failed' },
-      })
-
+    it('should reject transfers to the same warehouse', async () => {
       await expect(
-        salesOrderService.createSalesOrder({
-          company_id: 'company-123',
-          customer_id: 'cust-1',
-          warehouse_id: 'wh-1',
-          order_date: new Date().toISOString(),
-          items: [],
-          created_by: 'user-123',
-        })
-      ).rejects.toThrow()
+        new InventoryService(db as any).recordStockTransfer(
+          COMPANY,
+          { product_id: 'prod-1', from_warehouse_id: 'wh-1', to_warehouse_id: 'wh-1', quantity: 1 } as any,
+          'user-123'
+        )
+      ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR })
+    })
+
+    it('should scope balance queries to the company', async () => {
+      db.setTable('current_inventory', { data: [] })
+
+      await new InventoryService(db as any).getInventoryBalances(COMPANY, { warehouse_id: 'wh-1' })
+
+      const q = db.queriesFor('current_inventory')[0]
+      expect(filterValue(q, 'eq', 'company_id')).toBe(COMPANY)
+      expect(filterValue(q, 'eq', 'warehouse_id')).toBe('wh-1')
     })
   })
 
-  describe('Purchase Order Service Database Operations', () => {
-    it('should create purchase order with approval workflow', async () => {
-      const purchaseOrderService = new PurchaseOrderService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('purchase_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'po-1',
-          po_number: 'PO-001',
-          company_id: 'company-123',
-          supplier_id: 'supp-1',
-          status: 'pending_approval',
-        },
-        error: null,
-      })
-
-      const order = await purchaseOrderService.createPurchaseOrder({
-        company_id: 'company-123',
-        supplier_id: 'supp-1',
-        warehouse_id: 'wh-1',
-        order_date: new Date().toISOString(),
-        items: [
-          {
-            product_id: 'prod-1',
-            quantity: 100,
-            unit_price: 90,
-            tax_rate: 18,
-          },
-        ],
-        created_by: 'user-123',
-      })
-
-      expect(order).toBeDefined()
-      expect(order.status).toBe('pending_approval')
+  describe('Sales Order Service', () => {
+    const order = (items: any[] = [{ product_id: 'prod-1', quantity: 10, unit_price: 100, tax_rate: 18 }]) => ({
+      customer_id: 'cust-1',
+      warehouse_id: 'wh-1',
+      order_date: '2026-05-01',
+      shipping_address: { street: 's', city: 'c', state: 'st', postal_code: 'p', country: 'India' },
+      items,
     })
 
-    it('should update inventory on goods receipt', async () => {
-      const purchaseOrderService = new PurchaseOrderService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('purchase_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: {
-          id: 'po-1',
-          status: 'received',
-        },
-        error: null,
-      })
-
-      const result = await purchaseOrderService.receiveGoods({
-        purchase_order_id: 'po-1',
-        received_items: [
-          {
-            purchase_order_item_id: 'poi-1',
-            received_quantity: 100,
-          },
-        ],
-        received_by: 'user-123',
-      })
-
-      expect(result).toBeDefined()
-    })
-  })
-
-  describe('Row Level Security (RLS)', () => {
-    it('should enforce company-level data isolation', async () => {
-      const productService = new ProductService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('erp_products') as any
-      mockQuery.single.mockResolvedValue({
-        data: [],
-        error: null,
-      })
-
-      // Attempt to access products from different company
-      await productService.getProducts({
-        company_id: 'company-123',
-      })
-
-      // Verify company filter was applied
-      expect(mockQuery.eq).toHaveBeenCalledWith('company_id', 'company-123')
+    beforeEach(() => {
+      db.setTable('customers', { data: { credit_limit: null, status: 'active' } })
+      db.setTable('current_inventory', { data: [{ product_id: 'prod-1', available_quantity: 100 }] })
+      db.setRpc('erp_next_document_number', { data: 'SO-2026-27-0001' })
     })
 
-    it('should prevent cross-company data access', async () => {
-      const salesOrderService = new SalesOrderService(mockSupabase)
+    it('should create a sales order with its line items', async () => {
+      db.setTable('sales_orders:insert', ({ payload }) => ({ data: [{ id: 'so-1', ...payload }] }))
+      db.setTable('sales_order_items:insert', ({ payload }) => ({ data: payload }))
 
-      const mockQuery = mockSupabase.from('sales_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: { code: 'PGRST116', message: 'No rows found' },
+      const created = await new SalesOrderService(db as any).createSalesOrder(COMPANY, order() as any, 'user-123')
+
+      expect(created).toMatchObject({ id: 'so-1', so_number: 'SO-2026-27-0001', company_id: COMPANY, total_amount: 1180 })
+      expect(created.items).toEqual([expect.objectContaining({ sales_order_id: 'so-1', total_amount: 1180 })])
+    })
+
+    it('should reserve inventory through erp_reserve_order when confirming', async () => {
+      db.setRpc('erp_reserve_order', { data: { ok: true } })
+      db.setTable('sales_orders', { data: { id: 'so-1', status: 'confirmed', company_id: COMPANY } })
+      db.setTable('sales_order_items', { data: [] })
+
+      const confirmed = await new SalesOrderService(db as any).confirmSalesOrder(COMPANY, 'so-1', 'user-123')
+
+      expect(confirmed.status).toBe('confirmed')
+      expect(db.rpcCalls('erp_reserve_order')[0].args).toEqual({ p_seller_id: COMPANY, p_order_id: 'so-1', p_user_id: 'user-123' })
+    })
+
+    it('should delete the order header when the line items cannot be written', async () => {
+      db.setTable('sales_orders:insert', ({ payload }) => ({ data: [{ id: 'so-1', ...payload }] }))
+      db.setTable('sales_order_items:insert', { error: { code: '23503', message: 'foreign key constraint violation' } })
+
+      await expect(new SalesOrderService(db as any).createSalesOrder(COMPANY, order() as any, 'user-123')).rejects.toMatchObject({
+        code: ErrorCode.DATABASE_ERROR,
       })
+      expect(filterValue(db.queriesFor('sales_orders', 'delete')[0], 'eq', 'id')).toBe('so-1')
+    })
 
-      // Attempt to access order from different company
-      await expect(
-        salesOrderService.getSalesOrder('so-from-other-company')
-      ).rejects.toThrow()
+    it('should surface foreign key violations on the order header', async () => {
+      db.setTable('sales_orders:insert', { error: { code: '23503', message: 'foreign key constraint violation' } })
+
+      await expect(new SalesOrderService(db as any).createSalesOrder(COMPANY, order() as any, 'user-123')).rejects.toMatchObject({
+        code: ErrorCode.DATABASE_ERROR,
+        message: 'Failed to create sales order',
+      })
+    })
+
+    it('should not read another company\'s order', async () => {
+      db.setTable('sales_orders', { data: [] })
+
+      await expect(new SalesOrderService(db as any).getSalesOrderById(COMPANY, 'so-from-other-company')).resolves.toBeNull()
+      const q = db.queriesFor('sales_orders')[0]
+      expect(filterValue(q, 'eq', 'company_id')).toBe(COMPANY)
     })
   })
 
-  describe('Data Integrity Constraints', () => {
-    it('should enforce foreign key constraints', async () => {
-      const salesOrderService = new SalesOrderService(mockSupabase)
-
-      const mockQuery = mockSupabase.from('sales_orders') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: {
-          code: '23503',
-          message: 'foreign key constraint violation',
-        },
-      })
-
-      await expect(
-        salesOrderService.createSalesOrder({
-          company_id: 'company-123',
-          customer_id: 'non-existent-customer',
-          warehouse_id: 'wh-1',
-          order_date: new Date().toISOString(),
-          items: [],
-          created_by: 'user-123',
-        })
-      ).rejects.toThrow()
+  describe('Purchase Order Service', () => {
+    const request = () => ({
+      company_id: COMPANY,
+      supplier_id: 'supp-1',
+      warehouse_id: 'wh-1',
+      order_date: '2026-05-01',
+      items: [{ product_id: 'prod-1', quantity: 100, unit_price: 90, tax_rate: 18, discount_percent: 10 }],
+      created_by: 'user-123',
     })
 
-    it('should enforce check constraints', async () => {
-      const productService = new ProductService(mockSupabase)
+    it('should create a draft purchase order (awaiting approval) with computed line totals', async () => {
+      poDb.setRpc('erp_next_document_number', { data: 'PO-2026-27-0001' })
+      poDb.setTable('purchase_orders:insert', ({ payload }) => ({ data: [{ id: 'po-1', ...payload }] }))
 
-      const mockQuery = mockSupabase.from('erp_products') as any
-      mockQuery.single.mockResolvedValue({
-        data: null,
-        error: {
-          code: '23514',
-          message: 'check constraint violation',
-        },
-      })
+      const po = await new PurchaseOrderService().createPurchaseOrder(request())
 
-      await expect(
-        productService.createProduct({
-          company_id: 'company-123',
-          sku: 'TEST-001',
-          name: 'Test Product',
-          unit_of_measure: 'PCS',
-          cost_price: 150,
-          selling_price: 100, // Less than cost price
-          tax_rate: 18,
-          tracking_method: 'none',
-          status: 'active',
-        })
-      ).rejects.toThrow()
+      expect(po).toMatchObject({ id: 'po-1', po_number: 'PO-2026-27-0001', status: 'draft', company_id: COMPANY })
+      expect(poDb.queriesFor('purchase_order_items', 'insert')[0].payload).toEqual([
+        expect.objectContaining({ purchase_order_id: 'po-1', discount_amount: 900, tax_amount: 1458, line_total: 9558, received_quantity: 0 }),
+      ])
+      expect(poDb.rpcCalls('erp_next_document_number')[0].args).toMatchObject({ p_doc_type: 'purchase_order', p_prefix: 'PO' })
+    })
+
+    it('should flag orders above the approval threshold', () => {
+      const service = new PurchaseOrderService()
+      expect(service.needsApproval(50000)).toBe(true)
+      expect(service.needsApproval(49999)).toBe(false)
+      expect(service.needsApproval(1000, 500)).toBe(true)
+    })
+
+    it('should list drafts above the threshold as pending approvals', async () => {
+      poDb.setTable('purchase_orders', { data: [] })
+
+      await new PurchaseOrderService().getPendingApprovals(COMPANY, 50000)
+
+      const q = poDb.queriesFor('purchase_orders')[0]
+      expect(q.filters).toEqual([
+        { method: 'eq', args: ['company_id', COMPANY] },
+        { method: 'eq', args: ['status', 'draft'] },
+        { method: 'gte', args: ['total_amount', 50000] },
+      ])
+    })
+
+    it('should record the approver when approving', async () => {
+      poDb.setTable('purchase_orders:update', ({ payload }) => ({ data: [{ id: 'po-1', ...payload }] }))
+
+      const po = await new PurchaseOrderService().approvePurchaseOrder('po-1', 'manager-1')
+
+      expect(po).toMatchObject({ status: 'confirmed', approved_by: 'manager-1', approved_at: expect.any(String) })
+    })
+
+    it('should not leave an empty purchase order when the items cannot be written', async () => {
+      poDb.setRpc('erp_next_document_number', { data: 'PO-2026-27-0002' })
+      poDb.setTable('purchase_orders:insert', ({ payload }) => ({ data: [{ id: 'po-2', ...payload }] }))
+      poDb.setTable('purchase_order_items:insert', { error: { code: '23503', message: 'fk' } })
+
+      await expect(new PurchaseOrderService().createPurchaseOrder(request())).rejects.toThrow()
+      const rollback = poDb.queriesFor('purchase_orders', 'delete')
+      expect(rollback).toHaveLength(1)
+      expect(rollback[0].filters).toEqual([{ method: 'eq', args: ['id', 'po-2'] }])
     })
   })
 })

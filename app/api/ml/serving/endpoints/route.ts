@@ -1,67 +1,22 @@
-// @ts-nocheck
 /**
  * Model Serving Endpoints API Route
- * Proxies requests to the Python ML service for endpoint management
+ * Proxies requests to the Python ML service for endpoint management.
+ * GET: any authenticated user. POST (create): administrators only.
  */
-
-import { NextRequest, NextResponse } from 'next/server';
-
-const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://localhost:8000';
+import { NextRequest } from 'next/server';
+import { requireAdmin, requireUser } from '@/lib/api/route-guard';
+import { proxyToMl, readJsonBody } from '../_lib/ml-proxy';
 
 export async function GET() {
-  try {
-    const response = await fetch(`${ML_SERVICE_URL}/api/v1/serving/endpoints`, {
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Unknown error' }));
-      return NextResponse.json(
-        { error: error.detail || 'Failed to fetch endpoints' },
-        { status: response.status }
-      );
-    }
-
-    const data = await response.json();
-    return NextResponse.json(data);
-  } catch (error) {
-    console.error('Failed to fetch endpoints:', error);
-    return NextResponse.json(
-      { error: 'Failed to connect to ML service' },
-      { status: 503 }
-    );
-  }
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+  return proxyToMl('/api/v1/serving/endpoints', {}, 'Failed to fetch endpoints');
 }
 
 export async function POST(request: NextRequest) {
-  try {
-    const body = await request.json();
-
-    const response = await fetch(`${ML_SERVICE_URL}/api/v1/serving/endpoints`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Unknown error' }));
-      return NextResponse.json(
-        { error: error.detail || 'Failed to create endpoint' },
-        { status: response.status }
-      );
-    }
-
-    const data = await response.json();
-    return NextResponse.json(data, { status: 201 });
-  } catch (error) {
-    console.error('Failed to create endpoint:', error);
-    return NextResponse.json(
-      { error: 'Failed to connect to ML service' },
-      { status: 503 }
-    );
-  }
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return parsed.response;
+  return proxyToMl('/api/v1/serving/endpoints', { method: 'POST', body: parsed.body }, 'Failed to create endpoint', 201);
 }

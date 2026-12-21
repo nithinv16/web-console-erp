@@ -43,6 +43,7 @@ import {
   QualityCheckItem,
 } from '@/lib/services/quality';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 interface QualityCheckFormProps {
   check: QualityCheck | null;
@@ -56,6 +57,9 @@ export default function QualityCheckForm({
   onCancel,
 }: QualityCheckFormProps) {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(false);
   const [templates, setTemplates] = useState<QualityCheckTemplate[]>([]);
   const [checkItems, setCheckItems] = useState<QualityCheckItem[]>([]);
@@ -80,7 +84,7 @@ export default function QualityCheckForm({
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadTemplates();
     }
     if (check?.id) {
@@ -95,11 +99,11 @@ export default function QualityCheckForm({
   }, [formData.template_id]);
 
   const loadTemplates = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       const { data } = await qualityService.getQualityCheckTemplates(
-        user.company_id,
+        sellerId,
         { is_active: true }
       );
       setTemplates(data || []);
@@ -177,7 +181,7 @@ export default function QualityCheckForm({
   };
 
   const handleSubmit = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     setLoading(true);
     try {
@@ -185,9 +189,9 @@ export default function QualityCheckForm({
       
       const checkData = {
         ...formData,
-        company_id: user.company_id,
+        company_id: sellerId,
         check_number: check?.check_number || '',
-        inspector_id: user.id,
+        inspector_id: sellerId,
         quantity_passed: totals.passed,
         quantity_failed: totals.failed,
       };

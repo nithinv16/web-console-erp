@@ -1,8 +1,8 @@
-// @ts-nocheck
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useState, useEffect } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 import {
   Box,
   Card,
@@ -26,7 +26,9 @@ import {
   InputLabel,
   Select,
   MenuItem,
-  Checkbox
+  Checkbox,
+  Alert,
+  CircularProgress
 } from '@mui/material';
 import {
   TrendingUp,
@@ -52,6 +54,7 @@ import { useOrderNotifications } from '../../contexts/OrderNotificationContext';
 import { createClient } from '../../lib/supabase';
 import { BusinessStats, Product, Order } from '../../types';
 import { toast } from 'react-hot-toast';
+import { buyerIdOf, fetchBuyerProfiles } from '@/lib/repositories/order-buyers';
 import { MainLayout } from '../../components/layout';
 
 interface QuickAddItem {
@@ -65,6 +68,14 @@ interface QuickAddItem {
   unit: string;
   selected?: boolean;
 }
+
+/**
+ * Bounds for the Quick Add catalogue browser.
+ * FETCH_LIMIT caps what is pulled per query; PAGE_SIZE caps what is rendered at once,
+ * which is what keeps the dialog from building thousands of form inputs.
+ */
+const QUICK_ADD_FETCH_LIMIT = 200;
+const QUICK_ADD_PAGE_SIZE = 25;
 
 interface QuickAddProduct {
   id: string;
@@ -85,8 +96,8 @@ interface QuickAddProduct {
   }>;
 }
 
-export default function DashboardPage() {
-  const { user, sellerDetails } = useAuth();
+function DashboardPageContent() {
+  const { user, sellerDetails, loading: authLoading } = useAuth();
   const { newOrdersCount } = useOrderNotifications();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -95,6 +106,9 @@ export default function DashboardPage() {
   const [lowStockProducts, setLowStockProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [quickAddProducts, setQuickAddProducts] = useState<QuickAddProduct[]>([]);
+  const [quickAddLoading, setQuickAddLoading] = useState(false);
+  const [quickAddError, setQuickAddError] = useState<string | null>(null);
+  const [quickAddVisibleCount, setQuickAddVisibleCount] = useState(QUICK_ADD_PAGE_SIZE);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [showQuickAddModal, setShowQuickAddModal] = useState(false);
@@ -117,8 +131,17 @@ export default function DashboardPage() {
     if (user) {
       fetchDashboardData();
       fetchQuickAddProducts();
+      return;
     }
-  }, [user]);
+
+    // `loading` starts true and was only ever cleared inside fetchDashboardData().
+    // So when auth resolves with no user, nothing cleared it and the page span
+    // "Loading dashboard..." forever. Once AuthContext has finished deciding, stop
+    // waiting and let the render below explain what happened.
+    if (!authLoading) {
+      setLoading(false);
+    }
+  }, [user, authLoading]);
 
   // Check for quickadd parameter to auto-open Quick Add modal
   useEffect(() => {
@@ -127,6 +150,27 @@ export default function DashboardPage() {
       setShowQuickAddModal(true);
     }
   }, [searchParams]);
+
+  /**
+   * Push the search term down to the database (debounced) so the whole catalogue is
+   * reachable, and reset how many rows are rendered whenever the filter changes.
+   */
+  useEffect(() => {
+    if (!user) return;
+    setQuickAddVisibleCount(QUICK_ADD_PAGE_SIZE);
+
+    const term = searchQuery.trim();
+    if (term.length > 0 && term.length < 2) return;
+
+    const handle = setTimeout(() => {
+      fetchQuickAddProducts(term);
+    }, 350);
+    return () => clearTimeout(handle);
+  }, [searchQuery, user]);
+
+  useEffect(() => {
+    setQuickAddVisibleCount(QUICK_ADD_PAGE_SIZE);
+  }, [selectedCategory]);
 
   const fetchDashboardData = async () => {
     try {
@@ -144,15 +188,41 @@ export default function DashboardPage() {
     }
   };
 
-  const fetchQuickAddProducts = async () => {
+  /**
+   * Load master catalogue rows for the Quick Add modal.
+   *
+   * `select('*')` with no bound used to pull PostgREST's default maximum of 1000 rows
+   * and render every one of them: 26,000 DOM nodes and 3,000 form inputs in a single
+   * dialog, which was enough to crash the tab. It also meant the other ~3,500 catalogue
+   * rows could never be found, because the search box only filtered what was already
+   * in memory.
+   *
+   * Now a bounded page is fetched, and a search term is pushed down to the database so
+   * the whole catalogue stays reachable. Rows are merged rather than replaced so a
+   * product selected before searching keeps its price/stock/selected state.
+   */
+  const fetchQuickAddProducts = async (searchTerm = '') => {
     try {
-      const { data, error } = await supabase
-        .from('master_products')
-        .select('*');
+      setQuickAddLoading(true);
 
+      let query = supabase
+        .from('master_products')
+        .select('id, name, brand, category, subcategory, min_qty')
+        .order('name', { ascending: true })
+        .limit(QUICK_ADD_FETCH_LIMIT);
+
+      const term = searchTerm.trim();
+      if (term.length >= 2) {
+        const escaped = escapeOrValue(term).replace(/%/g, ' ');
+        query = query.or(
+          `name.ilike.%${escaped}%,brand.ilike.%${escaped}%,category.ilike.%${escaped}%`
+        );
+      }
+
+      const { data, error } = await query;
       if (error) throw error;
 
-      const formattedProducts: QuickAddProduct[] = data?.map(p => ({
+      const incoming: QuickAddProduct[] = data?.map(p => ({
         id: p.id.toString(),
         name: p.name,
         brand: p.brand,
@@ -165,111 +235,209 @@ export default function DashboardPage() {
         unit: 'pcs'
       })) || [];
 
-      setQuickAddProducts(formattedProducts);
+      setQuickAddProducts(prev => {
+        // Preserve anything the user has already touched, keyed by catalogue id.
+        const byId = new Map(prev.map(p => [p.id, p]));
+        for (const product of incoming) {
+          const existing = byId.get(product.id);
+          byId.set(product.id, existing ? { ...product, ...existing } : product);
+        }
+        return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+      });
     } catch (error) {
       console.error('Error fetching quick add products:', error);
-      // If master_products table doesn't exist, use fallback data
-      setQuickAddProducts([
-        {
-          id: '1',
-          name: 'Sample Product 1',
-          brand: 'Sample Brand',
-          category: 'Food & Beverages',
-          subcategory: 'Snacks',
-          minQty: '10',
-          selected: false,
-          price: '0',
-          stock: '0',
-          unit: 'pcs'
-        },
-        {
-          id: '2',
-          name: 'Sample Product 2',
-          brand: 'Sample Brand',
-          category: 'Beverages',
-          subcategory: 'Soft Drinks',
-          minQty: '5',
-          selected: false,
-          price: '0',
-          stock: '0',
-          unit: 'pcs'
-        }
-      ]);
+      // Previously this substituted fabricated rows ("Sample Product 1", "Sample Brand")
+      // whenever the query failed, so a broken catalogue looked like a working one and a
+      // seller could try to add products that do not exist. Surface the failure instead.
+      setQuickAddError(
+        error instanceof Error ? error.message : 'Could not load the product catalogue'
+      );
+    } finally {
+      setQuickAddLoading(false);
     }
   };
 
   const fetchBusinessStats = async () => {
     if (!user) return;
 
-    const { data: orders } = await supabase
-      .from('orders')
-      .select('*')
-      .eq('seller_id', user.id);
+    const [
+      { data: orders, error: ordersError },
+      { data: products, error: productsError },
+      { data: invoices, error: invoicesError },
+      { count: directCustomers },
+    ] = await Promise.all([
+      supabase
+        .from('orders')
+        .select('id, status, total_amount, created_at, actual_delivery_date, updated_at, user_id, retailer_id')
+        .eq('seller_id', user.id),
+      supabase
+        .from('products')
+        .select('id, stock_available, min_quantity')
+        .eq('seller_id', user.id),
+      // ERP billing (POS bills, invoices, credit notes) is revenue too, including for
+      // sellers who never use the DukaaOn app.
+      supabase
+        .from('invoices')
+        .select('invoice_date, total_amount, status, reverses_invoice_id, source_order_id')
+        .eq('seller_id', user.id)
+        .eq('invoice_type', 'sales')
+        .not('status', 'in', '(draft,cancelled)'),
+      // Customers added in the ERP or POS (not marketplace buyers, counted from orders).
+      supabase
+        .from('customers')
+        .select('id', { count: 'exact', head: true })
+        .eq('seller_id', user.id)
+        .eq('customer_type', 'manual'),
+    ]);
+    if (invoicesError) console.error('Error fetching invoices for stats:', invoicesError.message);
 
-    const { data: products } = await supabase
-      .from('products')
-      .select('*')
-      .eq('seller_id', user.id);
+    if (ordersError) console.error('Error fetching orders for stats:', ordersError.message);
+    if (productsError) console.error('Error fetching products for stats:', productsError.message);
 
-    if (orders && products) {
-      const totalOrders = orders.length;
-      const pendingOrders = orders.filter(o => o.status === 'pending').length;
-      const totalRevenue = orders
-        .filter(o => o.status === 'completed')
-        .reduce((sum, o) => sum + (o.total_amount || 0), 0);
-      const totalProducts = products.length;
-      const lowStockProducts = products.filter(p => (p.stock_available || 0) < 10).length;
+    const orderRows = orders || [];
+    const productRows = products || [];
 
-      setStats({
-        totalOrders,
-        pendingOrders,
-        revenue: {
-          today: 0,
-          thisMonth: totalRevenue,
-          thisYear: 0
-        },
-        totalProducts,
-        lowStockProducts,
-        customers: {
-          total: orders.length,
-          new: 0,
-          repeat: 0
-        }
-      });
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+    // There is no 'completed' status on orders; 'delivered' is realised revenue, dated
+    // by when it was delivered (an order placed in July and delivered in August is
+    // August revenue). Orders still in flight are shown separately as pending value;
+    // cancelled and seller-rejected orders count for neither.
+    const delivered = orderRows.filter((o) => o.status === 'delivered');
+    const deliveredAt = (o: any) => new Date(o.actual_delivery_date || o.updated_at || o.created_at);
+    const sumSince = (rows: any[], from: Date, to?: Date) =>
+      rows
+        .filter((o) => {
+          const t = deliveredAt(o);
+          return t >= from && (!to || t < to);
+        })
+        .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
+
+    // Revenue = ERP billing (net of credit notes) + delivered app orders that were not
+    // billed in the ERP. An app order with an invoice is counted once, as the invoice.
+    const invoiceRows = (invoices || []) as any[];
+    const invoicedOrderIds = new Set(invoiceRows.map((i) => i.source_order_id).filter(Boolean));
+    const unbilledDelivered = delivered.filter((o) => !invoicedOrderIds.has(o.id));
+    const billedSince = (from: Date, to?: Date) =>
+      invoiceRows
+        .filter((i) => {
+          const t = new Date(i.invoice_date);
+          return t >= from && (!to || t < to);
+        })
+        // Credit notes are stored with a negative total, so a plain sum nets them off.
+        .reduce((sum, i) => sum + (Number(i.total_amount) || 0), 0);
+    const billedThisMonth = billedSince(monthStart);
+    const appThisMonth = sumSince(unbilledDelivered, monthStart);
+    const thisMonth = billedThisMonth + appThisMonth;
+    const lastMonth = billedSince(prevMonthStart, monthStart) + sumSince(unbilledDelivered, prevMonthStart, monthStart);
+    const pendingValue = orderRows
+      .filter((o) => !['delivered', 'cancelled', 'rejected'].includes(String(o.status)))
+      .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
+
+    // Distinct buyers, not orders. A buyer is COALESCE(user_id, retailer_id).
+    const firstOrderByBuyer = new Map<string, number>();
+    for (const o of orderRows) {
+      const buyer = o.user_id || o.retailer_id;
+      if (!buyer) continue;
+      const t = new Date(o.created_at).getTime();
+      const prev = firstOrderByBuyer.get(buyer);
+      if (prev === undefined || t < prev) firstOrderByBuyer.set(buyer, t);
     }
+    const orderCountByBuyer = new Map<string, number>();
+    for (const o of orderRows) {
+      const buyer = o.user_id || o.retailer_id;
+      if (buyer) orderCountByBuyer.set(buyer, (orderCountByBuyer.get(buyer) || 0) + 1);
+    }
+    const newBuyers = Array.from(firstOrderByBuyer.values()).filter(
+      (t) => t >= monthStart.getTime()
+    ).length;
+    const repeatBuyers = Array.from(orderCountByBuyer.values()).filter((n) => n > 1).length;
+
+    // Low stock: some left, at or below the product's own reorder level (10 when unset).
+    // Out of stock is counted separately rather than lumped in.
+    const isOut = (p: any) => (Number(p.stock_available) || 0) <= 0;
+    const isLow = (p: any) => {
+      const stock = Number(p.stock_available) || 0;
+      if (stock <= 0) return false;
+      return p.min_quantity != null ? stock <= Number(p.min_quantity) : stock < 10;
+    };
+
+    setStats({
+      totalOrders: orderRows.length,
+      pendingOrders: orderRows.filter((o) => o.status === 'pending' || o.status === 'placed').length,
+      revenue: {
+        today: billedSince(todayStart) + sumSince(unbilledDelivered, todayStart),
+        thisMonth,
+        lastMonth,
+        thisYear: billedSince(yearStart) + sumSince(unbilledDelivered, yearStart),
+        billedThisMonth,
+        appThisMonth,
+        pendingValue,
+        // null when there is nothing to compare against, so no percentage is invented.
+        changePct: lastMonth > 0 ? Math.round(((thisMonth - lastMonth) / lastMonth) * 100) : null,
+      },
+      totalProducts: productRows.length,
+      lowStockProducts: productRows.filter(isLow).length,
+      outOfStockProducts: productRows.filter(isOut).length,
+      customers: {
+        total: firstOrderByBuyer.size + (directCustomers || 0),
+        new: newBuyers,
+        repeat: repeatBuyers,
+      },
+    } as any);
   };
 
   const fetchRecentOrders = async () => {
     if (!user) return;
 
-    const { data } = await supabase
+    // No embed: there is no FK from orders.user_id / retailer_id to profiles, so
+    // `retailer:retailer_id(...)` failed the query. Buyers are joined in memory, using
+    // COALESCE(user_id, retailer_id) since user_id holds the buyer on almost every row.
+    const { data, error } = await supabase
       .from('orders')
-      .select(`
-        *,
-        retailer:retailer_id(business_name, owner_name)
-      `)
+      .select('*')
       .eq('seller_id', user.id)
       .order('created_at', { ascending: false })
       .limit(5);
 
-    if (data) {
-      setRecentOrders(data);
+    if (error) {
+      console.error('Error fetching recent orders:', error.message);
+      return;
     }
+
+    const rows = data || [];
+    const buyers = await fetchBuyerProfiles(supabase, rows);
+    setRecentOrders(
+      rows.map((order: any) => ({
+        ...order,
+        // Same shape the list below already renders.
+        retailer: buyers.get(buyerIdOf(order) ?? '') ?? null,
+      }))
+    );
   };
 
   const fetchLowStockProducts = async () => {
     if (!user) return;
 
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('products')
       .select('*')
       .eq('seller_id', user.id)
       .lt('stock_available', 10)
       .order('stock_available', { ascending: true })
-      .limit(5);
+      .limit(20);
+
+    if (error) {
+      console.error('Error fetching low-stock products:', error.message);
+      return;
+    }
 
     if (data) {
-      setLowStockProducts(data);
+      setLowStockProducts(data.slice(0, 5));
     }
   };
 
@@ -307,7 +475,11 @@ export default function DashboardPage() {
         price: parseFloat(p.price),
         min_quantity: parseInt(p.minQty),
         stock_available: parseInt(p.stock || '0'),
+        // Both columns: the product screens read `is_active` for their Active/Inactive
+        // chip and filters, so setting only `status` made quick-added products appear
+        // deactivated straight after being added.
         status: 'active' as const,
+        is_active: true,
         unit: p.unit,
         description: `Quick added ${p.name}`
       }));
@@ -337,10 +509,10 @@ export default function DashboardPage() {
 
   const getFilteredQuickAddProducts = () => {
     return quickAddProducts.filter(product => {
-      const matchesSearch = searchQuery === '' || 
-        product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.brand.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.category.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesSearch = searchQuery === '' ||
+        (product.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (product.brand || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (product.category || '').toLowerCase().includes(searchQuery.toLowerCase());
 
       const matchesCategory = !selectedCategory || product.category === selectedCategory;
 
@@ -349,8 +521,24 @@ export default function DashboardPage() {
   };
 
   const getCategories = () => {
-    const categories = new Set(quickAddProducts.map(p => p.category));
+    const categories = new Set(quickAddProducts.map(p => p.category).filter(Boolean));
     return Array.from(categories).sort();
+  };
+
+  /**
+   * Ticking a product is not enough to add it — a price above zero is also required.
+   * The submit button used to show only the ready count, so a seller who ticked a
+   * product saw "Add Selected Products (0)" against a disabled button with nothing
+   * explaining why. These two counts let the UI say what is missing.
+   */
+  const getQuickAddCounts = () => {
+    const selected = quickAddProducts.filter(p => p.selected);
+    const ready = selected.filter(p => parseFloat(p.price) > 0);
+    return {
+      selected: selected.length,
+      ready: ready.length,
+      awaitingPrice: selected.length - ready.length,
+    };
   };
 
   const validateNewProduct = () => {
@@ -520,6 +708,27 @@ export default function DashboardPage() {
     );
   }
 
+  // Auth settled but produced no user: the session is missing, expired, or the
+  // profile could not be read. Say so instead of rendering an empty dashboard.
+  if (!user) {
+    return (
+      <MainLayout title="Dashboard">
+        <Box sx={{ p: 3 }}>
+          <Alert
+            severity="warning"
+            action={
+              <Button color="inherit" size="small" onClick={() => router.push('/login')}>
+                Sign in
+              </Button>
+            }
+          >
+            We could not load your account. Your session may have expired — please sign in again.
+          </Alert>
+        </Box>
+      </MainLayout>
+    );
+  }
+
   return (
     <MainLayout title="Dashboard">
       <Box sx={{ p: 3 }}>
@@ -529,7 +738,7 @@ export default function DashboardPage() {
           Welcome back, {sellerDetails?.owner_name || user?.email}
         </Typography>
         <Typography variant="body1" color="text.secondary">
-          Here's what's happening with your business today
+          Here&apos;s what&apos;s happening with your business today
         </Typography>
       </Box>
 
@@ -614,9 +823,28 @@ export default function DashboardPage() {
                   <Typography variant="h4">
                     ₹{stats?.revenue?.thisMonth?.toLocaleString() || 0}
                   </Typography>
-                  <Typography variant="body2" color="success.main">
-                    +12% from last month
+                  {(stats as any)?.revenue?.changePct != null ? (
+                    <Typography
+                      variant="body2"
+                      color={(stats as any).revenue.changePct >= 0 ? 'success.main' : 'error.main'}
+                    >
+                      {(stats as any).revenue.changePct >= 0 ? '+' : ''}
+                      {(stats as any).revenue.changePct}% vs last month
+                    </Typography>
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      This month
+                    </Typography>
+                  )}
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    ₹{Number((stats as any)?.revenue?.billedThisMonth || 0).toLocaleString('en-IN')} billed in ERP
+                    {' · '}₹{Number((stats as any)?.revenue?.appThisMonth || 0).toLocaleString('en-IN')} app orders
                   </Typography>
+                  {((stats as any)?.revenue?.pendingValue || 0) > 0 && (
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      ₹{Number((stats as any).revenue.pendingValue).toLocaleString('en-IN')} pending
+                    </Typography>
+                  )}
                 </Box>
                 <TrendingUp color="success" sx={{ fontSize: 40 }} />
               </Box>
@@ -637,6 +865,8 @@ export default function DashboardPage() {
                   </Typography>
                   <Typography variant="body2" color="warning.main">
                     {stats?.lowStockProducts || 0} low stock
+                    {((stats as any)?.outOfStockProducts || 0) > 0 &&
+                      ` · ${(stats as any).outOfStockProducts} out of stock`}
                   </Typography>
                 </Box>
                 <Inventory color="primary" sx={{ fontSize: 40 }} />
@@ -654,10 +884,10 @@ export default function DashboardPage() {
                     Customers
                   </Typography>
                   <Typography variant="h4">
-                    {recentOrders.length || 0}
+                    {stats?.customers?.total || 0}
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Active this month
+                    {stats?.customers?.new || 0} new this month
                   </Typography>
                 </Box>
                 <People color="primary" sx={{ fontSize: 40 }} />
@@ -780,7 +1010,7 @@ export default function DashboardPage() {
               
               {quickAddProducts.filter(p => p.selected).length === 0 && (
                 <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 2 }}>
-                  No products selected. Click "Browse Products" to get started.
+                  No products selected. Click &quot;Browse Products&quot; to get started.
                 </Typography>
               )}
             </CardContent>
@@ -807,7 +1037,10 @@ export default function DashboardPage() {
                           Order #{order.id?.slice(-6)}
                         </Typography>
                         <Typography variant="body2" color="text.secondary">
-                          {(order as any).retailer?.business_name || 'Customer'}
+                          {(order as any).retailer?.business_details?.shopName
+                            || (order as any).retailer?.business_details?.ownerName
+                            || (order as any).retailer?.phone_number
+                            || 'Customer'}
                         </Typography>
                       </Box>
                       <Box sx={{ textAlign: 'right' }}>
@@ -883,15 +1116,27 @@ export default function DashboardPage() {
             </FormControl>
           </Box>
 
-          {/* Products List */}
+          {quickAddError && (
+            <Alert severity="error" sx={{ mb: 2 }} onClose={() => setQuickAddError(null)}>
+              {quickAddError}
+            </Alert>
+          )}
+
+          {/* Products List — only QUICK_ADD_PAGE_SIZE rows are mounted at a time. */}
           <Box sx={{ maxHeight: 400, overflow: 'auto' }}>
-            {getFilteredQuickAddProducts().length === 0 ? (
+            {quickAddLoading && getFilteredQuickAddProducts().length === 0 ? (
+              <Box sx={{ textAlign: 'center', py: 4 }}>
+                <CircularProgress size={24} />
+              </Box>
+            ) : getFilteredQuickAddProducts().length === 0 ? (
               <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 4 }}>
-                No products found. Try adjusting your search or filters.
+                {searchQuery.trim().length === 1
+                  ? 'Type at least 2 characters to search the catalogue.'
+                  : 'No products found. Try adjusting your search or filters.'}
               </Typography>
             ) : (
               <Grid container spacing={2}>
-                {getFilteredQuickAddProducts().map((product) => (
+                {getFilteredQuickAddProducts().slice(0, quickAddVisibleCount).map((product) => (
                   <Grid item xs={12} key={product.id}>
                     <Paper
                       sx={{
@@ -940,6 +1185,12 @@ export default function DashboardPage() {
                             }}
                             sx={{ width: 100 }}
                             disabled={!product.selected}
+                            error={product.selected && !(parseFloat(product.price) > 0)}
+                            helperText={
+                              product.selected && !(parseFloat(product.price) > 0)
+                                ? 'Enter a price'
+                                : undefined
+                            }
                           />
                           
                           <TextField
@@ -964,7 +1215,26 @@ export default function DashboardPage() {
                 ))}
               </Grid>
             )}
+
+            {getFilteredQuickAddProducts().length > quickAddVisibleCount && (
+              <Box sx={{ textAlign: 'center', py: 2 }}>
+                <Button
+                  onClick={() =>
+                    setQuickAddVisibleCount(count => count + QUICK_ADD_PAGE_SIZE)
+                  }
+                >
+                  Show more
+                </Button>
+              </Box>
+            )}
           </Box>
+
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+            Showing {Math.min(quickAddVisibleCount, getFilteredQuickAddProducts().length)} of{' '}
+            {getFilteredQuickAddProducts().length} loaded
+            {quickAddProducts.length >= QUICK_ADD_FETCH_LIMIT &&
+              ' — search by name or brand to reach the rest of the catalogue'}
+          </Typography>
         </DialogContent>
         <DialogActions>
           <Button 
@@ -975,13 +1245,19 @@ export default function DashboardPage() {
             Create New Product
           </Button>
           <Box sx={{ flexGrow: 1 }} />
+          {getQuickAddCounts().awaitingPrice > 0 && (
+            <Typography variant="caption" color="warning.main" sx={{ mr: 2 }}>
+              Set a price for {getQuickAddCounts().awaitingPrice} selected product
+              {getQuickAddCounts().awaitingPrice === 1 ? '' : 's'} to continue
+            </Typography>
+          )}
           <Button onClick={() => setShowQuickAddModal(false)}>Cancel</Button>
           <Button
             variant="contained"
             onClick={handleQuickAdd}
-            disabled={quickAddProducts.filter(p => p.selected && parseFloat(p.price) > 0).length === 0}
+            disabled={getQuickAddCounts().ready === 0}
           >
-            Add Selected Products ({quickAddProducts.filter(p => p.selected && parseFloat(p.price) > 0).length})
+            Add Selected Products ({getQuickAddCounts().ready})
           </Button>
         </DialogActions>
       </Dialog>
@@ -1185,5 +1461,18 @@ export default function DashboardPage() {
         </DialogActions>
       </Dialog>
     </MainLayout>
+  );
+}
+
+/**
+ * useSearchParams() forces a client-side bailout, which Next.js requires to sit
+ * inside a Suspense boundary. Without it this route failed production
+ * prerendering with "useSearchParams() should be wrapped in a suspense boundary".
+ */
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={null}>
+      <DashboardPageContent />
+    </Suspense>
   );
 }

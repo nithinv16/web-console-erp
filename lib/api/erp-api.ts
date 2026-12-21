@@ -1,5 +1,7 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database'
+import { nextDocumentNumber } from '@/lib/services/document-number'
 import type {
   ERPCompany,
   ERPProduct,
@@ -202,7 +204,7 @@ export class ERPApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`name.ilike.%${filters.search}%,sku.ilike.%${filters.search}%,brand.ilike.%${filters.search}%`)
+      query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,sku.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,brand.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.category) {
@@ -287,7 +289,7 @@ export class ERPApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`name.ilike.%${filters.search}%,supplier_code.ilike.%${filters.search}%,contact_person.ilike.%${filters.search}%`)
+      query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,supplier_code.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,contact_person.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.status) {
@@ -326,12 +328,8 @@ export class ERPApi {
   static async createSupplier(data: CreateSupplierData): Promise<ERPSupplier> {
     // Generate supplier code if not provided
     if (!data.supplier_code) {
-      const { count } = await this.supabase
-        .from('suppliers')
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', data.company_id)
-      
-      data.supplier_code = `SUP${String((count || 0) + 1).padStart(4, '0')}`
+      // Atomic sequence; company_id resolves to the seller (auth user) id.
+      data.supplier_code = await nextDocumentNumber(this.supabase, data.company_id, 'supplier_code', 'SUP')
     }
 
     const { data: supplier, error } = await this.supabase
@@ -379,7 +377,7 @@ export class ERPApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`name.ilike.%${filters.search}%,customer_code.ilike.%${filters.search}%,contact_person.ilike.%${filters.search}%`)
+      query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,customer_code.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,contact_person.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.status) {
@@ -422,12 +420,8 @@ export class ERPApi {
   static async createCustomer(data: CreateCustomerData): Promise<ERPCustomer> {
     // Generate customer code if not provided
     if (!data.customer_code) {
-      const { count } = await this.supabase
-        .from('customers')
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', data.company_id)
-      
-      data.customer_code = `CUS${String((count || 0) + 1).padStart(4, '0')}`
+      // Atomic sequence; company_id resolves to the seller (auth user) id.
+      data.customer_code = await nextDocumentNumber(this.supabase, data.company_id, 'customer_code', 'CUST')
     }
 
     const { data: customer, error } = await this.supabase
@@ -477,7 +471,7 @@ export class ERPApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`po_number.ilike.%${filters.search}%`)
+      query = query.or(`po_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.status) {

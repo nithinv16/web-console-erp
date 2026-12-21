@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -44,6 +43,7 @@ import {
   Visibility as VisibilityIcon
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import ComplianceService from '@/lib/services/compliance'
 import type {
   DataExportRequest,
@@ -77,6 +77,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function CompliancePage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [tabValue, setTabValue] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -142,8 +145,8 @@ export default function CompliancePage() {
           }
           break
         case 3: // Retention Policies
-          if (user?.company_id) {
-            const policies = await complianceService.getRetentionPolicies(user.company_id)
+          if (sellerId) {
+            const policies = await complianceService.getRetentionPolicies(sellerId)
             setRetentionPolicies(policies)
           }
           break
@@ -268,14 +271,14 @@ export default function CompliancePage() {
   }
 
   const handleCreateRetentionPolicy = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     setLoading(true)
     setError(null)
 
     try {
       const result = await complianceService.createRetentionPolicy(
-        user.company_id,
+        sellerId,
         newPolicy.dataType,
         newPolicy.retentionPeriodDays,
         newPolicy.deletionMethod
@@ -331,13 +334,13 @@ export default function CompliancePage() {
   }
 
   const handleApplyRetentionPolicies = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     setLoading(true)
     setError(null)
 
     try {
-      const result = await complianceService.applyRetentionPolicies(user.company_id)
+      const result = await complianceService.applyRetentionPolicies(sellerId)
 
       if (result.success) {
         setSuccess(`Retention policies applied. ${result.deletedCount} records deleted.`)

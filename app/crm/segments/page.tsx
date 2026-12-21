@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -56,6 +55,7 @@ import {
   AttachMoney as MoneyIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import {
   customerSegmentationService,
   CustomerSegment,
@@ -89,6 +89,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function CustomerSegmentationPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [loading, setLoading] = useState(true);
   const [segments, setSegments] = useState<CustomerSegment[]>([]);
@@ -127,21 +130,21 @@ export default function CustomerSegmentationPage() {
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData();
     }
-  }, [user?.company_id]);
+  }, [sellerId]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       setError(null);
 
       const [segmentsData, campaignsData] = await Promise.all([
-        customerSegmentationService.getSegments(user.company_id),
-        customerSegmentationService.getCampaigns(user.company_id),
+        customerSegmentationService.getSegments(sellerId),
+        customerSegmentationService.getCampaigns(sellerId),
       ]);
 
       setSegments(segmentsData);
@@ -155,18 +158,18 @@ export default function CustomerSegmentationPage() {
   };
 
   const handleCalculateRFM = async () => {
-    if (!user?.company_id || !user?.id) return;
+    if (!sellerId || !user?.id) return;
 
     try {
       setLoading(true);
       setError(null);
 
       // Calculate RFM scores
-      const analysis = await customerSegmentationService.calculateRFMScores(user.company_id);
+      const analysis = await customerSegmentationService.calculateRFMScores(sellerId);
       setRfmAnalysis(analysis);
 
       // Sync RFM segments
-      await customerSegmentationService.syncRFMSegments(user.company_id, user.id);
+      await customerSegmentationService.syncRFMSegments(sellerId, user.id);
 
       setSuccess('RFM analysis completed successfully');
       await loadData();
@@ -179,7 +182,7 @@ export default function CustomerSegmentationPage() {
   };
 
   const handleCreateSegment = async () => {
-    if (!user?.company_id || !user?.id) return;
+    if (!sellerId || !user?.id) return;
 
     try {
       setError(null);
@@ -195,7 +198,7 @@ export default function CustomerSegmentationPage() {
       if (segmentForm.customer_types.length > 0) criteria.customer_types = segmentForm.customer_types;
 
       await customerSegmentationService.createCustomSegment(
-        user.company_id,
+        sellerId,
         user.id,
         {
           segment_name: segmentForm.segment_name,
@@ -229,7 +232,7 @@ export default function CustomerSegmentationPage() {
   };
 
   const handleCreateCampaign = async () => {
-    if (!user?.company_id || !user?.id) return;
+    if (!sellerId || !user?.id) return;
 
     try {
       setError(null);
@@ -251,7 +254,7 @@ export default function CustomerSegmentationPage() {
       }
 
       await customerSegmentationService.createCampaign(
-        user.company_id,
+        sellerId,
         user.id,
         campaignData
       );
@@ -479,7 +482,7 @@ export default function CustomerSegmentationPage() {
               No RFM Analysis Available
             </Typography>
             <Typography variant="body2" color="text.secondary" mb={2}>
-              Click "Calculate RFM" to analyze your customers
+              Click &quot;Calculate RFM&quot; to analyze your customers
             </Typography>
             <Button
               variant="contained"

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Bulk Tax Rate Update API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxRateManager } from '@/lib/services/tax-rate-manager';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }

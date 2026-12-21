@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Automated Reminder Processing API Route
  * 
@@ -8,22 +7,14 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireCronSecret } from '@/lib/api/route-guard';
 import { b2bInvoiceWorkflowService } from '@/lib/services/b2b-invoice-workflow';
-import { ApiError } from '@/lib/utils/errors';
 
 export async function POST(request: NextRequest) {
   try {
-    // Optional: Add authentication check for cron job
-    const authHeader = request.headers.get('authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
+    // Fails closed: 503 when CRON_SECRET is unset, 401 on a missing/wrong secret.
+    const cronAuthError = requireCronSecret(request);
+    if (cronAuthError) return cronAuthError;
     const result = await b2bInvoiceWorkflowService.processAutomatedReminders();
 
     return NextResponse.json({
@@ -33,13 +24,6 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Error processing automated reminders:', error);
-
-    if (error instanceof ApiError) {
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
-    }
 
     return NextResponse.json(
       { error: 'Failed to process automated reminders' },

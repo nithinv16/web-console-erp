@@ -1,11 +1,22 @@
-// @ts-nocheck
 /**
  * Offline Storage Service
  * Handles IndexedDB operations for offline data caching
  */
 
 const DB_NAME = 'dukaaon-erp-offline';
-const DB_VERSION = 1;
+
+/**
+ * v2 adds the `invoices` store and repairs `metadata`.
+ *
+ * `metadata` was created with `keyPath: 'entity'` while `put()` writes
+ * `{ id, data, timestamp, ... }`, so the key was always undefined and EVERY write to
+ * it was rejected — which is why `lib/services/offline-profile.ts` fell back to
+ * localStorage for the cached auth profile. v2 recreates it keyed on `id`.
+ *
+ * `onupgradeneeded` guards each store with `objectStoreNames.contains`, so existing
+ * installs upgrade in place without losing cached products.
+ */
+const DB_VERSION = 2;
 
 // Store names
 export const STORES = {
@@ -14,6 +25,7 @@ export const STORES = {
   SUPPLIERS: 'suppliers',
   ORDERS: 'orders',
   INVENTORY: 'inventory',
+  INVOICES: 'invoices',
   PENDING_ACTIONS: 'pending_actions',
   SYNC_QUEUE: 'sync_queue',
   METADATA: 'metadata',
@@ -21,9 +33,22 @@ export const STORES = {
 
 export type StoreName = typeof STORES[keyof typeof STORES];
 
+/**
+ * A write waiting to reach the server.
+ *
+ * `create | update | delete` replay as a single-table insert/update/delete, which
+ * cannot express a transaction. `rpc` replays a Postgres function call instead, and is
+ * the only form that can carry a multi-table ERP command such as `erp_create_invoice`
+ * (header + lines + stock movement + payment in one transaction).
+ *
+ * For `rpc`, `data` is `{ fn, args }` and `entity` is only a label for grouping and
+ * badge counts. Idempotency is the function's own responsibility: every ERP command
+ * takes a `p_request_id` and dedupes through `erp_operation_log`, so replaying a
+ * queued call cannot double-post.
+ */
 export interface PendingAction {
   id: string;
-  type: 'create' | 'update' | 'delete';
+  type: 'create' | 'update' | 'delete' | 'rpc';
   entity: string;
   data: any;
   timestamp: number;
@@ -31,12 +56,32 @@ export interface PendingAction {
   error?: string;
 }
 
+/** Payload shape of a queued `rpc` action. */
+export interface RpcActionData {
+  fn: string;
+  args: Record<string, any>;
+}
+
+/**
+ * Queue item lifecycle.
+ *
+ * - `pending` / `failed`: picked up by the next sync. `failed` means a TRANSIENT failure
+ *   (network, 5xx, timeout) that will be retried.
+ * - `dead_letter`: the server deterministically rejected the action (a Postgres/PostgREST
+ *   error with a SQLSTATE such as 23505 or P0001). Replaying it would fail identically
+ *   forever, so it is parked, never auto-retried, and surfaced to the user, who can
+ *   retry or discard it manually (see lib/services/offline-sync.ts).
+ */
+export type SyncQueueStatus = 'pending' | 'syncing' | 'failed' | 'completed' | 'dead_letter';
+
 export interface SyncQueueItem {
   id: string;
   action: PendingAction;
-  status: 'pending' | 'syncing' | 'failed' | 'completed';
+  status: SyncQueueStatus;
   lastAttempt?: number;
   error?: string;
+  /** SQLSTATE / PostgREST code of the rejection, for dead-letter items. */
+  errorCode?: string;
 }
 
 export interface CachedData<T = any> {
@@ -132,9 +177,37 @@ class OfflineStorageService {
           syncStore.createIndex('timestamp', 'action.timestamp', { unique: false });
         }
 
+        // Invoices raised on this device. Needed so an invoice created offline can be
+        // listed and reprinted before it has ever reached the server.
+        //
+        // Indexed on `data.seller_id`, unlike the older stores above which index
+        // `data.company_id` — a column the deployed schema does not have on these
+        // tables. See the comment in lib/repositories/products-repository.ts:213.
+        if (!db.objectStoreNames.contains(STORES.INVOICES)) {
+          const invoicesStore = db.createObjectStore(STORES.INVOICES, { keyPath: 'id' });
+          invoicesStore.createIndex('timestamp', 'timestamp', { unique: false });
+          invoicesStore.createIndex('seller_id', 'data.seller_id', { unique: false });
+        }
+
+        // METADATA repair. It was created with keyPath 'entity', but put() writes
+        // { id, data, timestamp, ... } — so the key resolved to undefined and every
+        // write was rejected. Its 'lastSync' index pointed at a top-level field that
+        // does not exist either. Recreate it keyed on 'id'.
+        //
+        // Dropping it loses only sync bookkeeping (last-synced timestamps), which is
+        // recomputed on the next sync. No business data lives here — nothing could
+        // ever be written to it.
+        if (db.objectStoreNames.contains(STORES.METADATA)) {
+          const upgradeTx = (event.target as IDBOpenDBRequest).transaction;
+          const existing = upgradeTx?.objectStore(STORES.METADATA);
+          if (existing && existing.keyPath !== 'id') {
+            db.deleteObjectStore(STORES.METADATA);
+          }
+        }
+
         if (!db.objectStoreNames.contains(STORES.METADATA)) {
-          const metadataStore = db.createObjectStore(STORES.METADATA, { keyPath: 'entity' });
-          metadataStore.createIndex('lastSync', 'lastSync', { unique: false });
+          const metadataStore = db.createObjectStore(STORES.METADATA, { keyPath: 'id' });
+          metadataStore.createIndex('lastSync', 'data.lastSync', { unique: false });
         }
       };
     });
@@ -420,7 +493,8 @@ class OfflineStorageService {
   async updateSyncQueueStatus(
     id: string,
     status: SyncQueueItem['status'],
-    error?: string
+    error?: string,
+    errorCode?: string
   ): Promise<void> {
     const item = await this.get<SyncQueueItem>(STORES.SYNC_QUEUE, id);
     if (item) {
@@ -429,8 +503,28 @@ class OfflineStorageService {
         status,
         lastAttempt: Date.now(),
         error,
+        errorCode,
       };
       await this.put(STORES.SYNC_QUEUE, id, updatedItem);
+    }
+  }
+
+  /** Remove one queued action entirely (both the action and its queue entry). */
+  async removeQueuedAction(id: string): Promise<void> {
+    await this.delete(STORES.PENDING_ACTIONS, id);
+    await this.delete(STORES.SYNC_QUEUE, id);
+  }
+
+  /**
+   * Number of queued writes that have not reached the server and would be lost if local
+   * data were cleared now (pending, transiently failed, in flight, or dead-lettered).
+   */
+  async countUnsyncedActions(): Promise<number> {
+    try {
+      const queue = await this.getSyncQueue();
+      return queue.filter((item) => item.status !== 'completed').length;
+    } catch {
+      return 0;
     }
   }
 

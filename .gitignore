@@ -136,4 +136,13 @@ Scraped Products/
 
 # Lighthouse CI
 .lighthouseci/
-.lighthouse-results/
+.lighthouse-results/# next-pwa build output (generated at `next build`; public/sw-custom.js is hand-written and stays tracked)
+public/sw.js
+public/sw.js.map
+public/workbox-*.js
+public/workbox-*.js.map
+public/fallback-*.js
+public/fallback-*.js.map
+# Python bytecode
+__pycache__/
+*.pyc

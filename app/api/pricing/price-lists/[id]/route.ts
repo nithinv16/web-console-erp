@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { PriceListManager } from '@/lib/services/pricing-engine';
 import { supabase } from '@/lib/supabase';
@@ -9,10 +8,10 @@ import { supabase } from '@/lib/supabase';
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const priceList = await PriceListManager.getPriceListById(params.id);
+    const priceList = await PriceListManager.getPriceListById((await params).id);
     
     if (!priceList) {
       return NextResponse.json(
@@ -37,7 +36,7 @@ export async function GET(
  */
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const body = await request.json();
@@ -45,18 +44,18 @@ export async function PUT(
 
     // If setting as default, unset other defaults first
     if (is_default) {
-      const priceList = await PriceListManager.getPriceListById(params.id);
+      const priceList = await PriceListManager.getPriceListById((await params).id);
       if (priceList) {
         await supabase
           .from('price_lists')
           .update({ is_default: false })
           .eq('company_id', priceList.company_id)
           .eq('is_default', true)
-          .neq('id', params.id);
+          .neq('id', (await params).id);
       }
     }
 
-    const updatedPriceList = await PriceListManager.updatePriceList(params.id, {
+    const updatedPriceList = await PriceListManager.updatePriceList((await params).id, {
       name,
       description,
       effective_from,
@@ -80,10 +79,10 @@ export async function PUT(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await PriceListManager.deactivatePriceList(params.id);
+    await PriceListManager.deactivatePriceList((await params).id);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error deactivating price list:', error);

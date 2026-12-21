@@ -1,5 +1,8 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database';
+import { randomToken, randomUUID, safeFileExtension } from '@/lib/utils/secure-random';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 const supabase = createClientComponentClient<Database>();
 
@@ -173,7 +176,7 @@ export class DocumentManagementApi {
         query = query.overlaps('tags', filters.tags);
       }
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
     }
 
@@ -216,7 +219,7 @@ export class DocumentManagementApi {
     try {
       // Upload file to Supabase Storage
       const fileExt = file.name.split('.').pop();
-      const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`;
+      const fileName = `${Date.now()}-${randomUUID()}.${safeFileExtension(file.name)}`;
       const filePath = `${companyId}/documents/${fileName}`;
 
       const { data: uploadData, error: uploadError } = await supabase.storage
@@ -317,7 +320,7 @@ export class DocumentManagementApi {
 
       // Upload new file
       const fileExt = file.name.split('.').pop();
-      const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`;
+      const fileName = `${Date.now()}-${randomUUID()}.${safeFileExtension(file.name)}`;
       const filePath = `${originalDoc.company_id}/documents/${fileName}`;
 
       const { data: uploadData, error: uploadError } = await supabase.storage
@@ -365,7 +368,7 @@ export class DocumentManagementApi {
           last_name
         )
       `)
-      .or(`id.eq.${documentId},parent_document_id.eq.${documentId}`)
+      .or(`id.eq.${escapeOrValue(documentId)},parent_document_id.eq.${escapeOrValue(documentId)}`)
       .order('version', { ascending: false });
 
     if (error) throw error;
@@ -476,7 +479,8 @@ export class DocumentManagementApi {
 
   // Document Sharing
   async shareDocument(shareData: CreateShareData) {
-    const shareToken = Math.random().toString(36).substring(2) + Date.now().toString(36);
+    // 256-bit CSPRNG token; share links must not be guessable.
+    const shareToken = randomToken(32);
     
     const { data, error } = await supabase
       .from('document_shares')
@@ -817,7 +821,7 @@ export class DocumentManagementApi {
       `)
       .eq('company_id', companyId)
       .eq('is_current_version', true)
-      .or(`name.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%,tags.cs.{"${searchTerm}"}`)
+      .or(`name.ilike.%${sanitizePostgRestFilterValue(searchTerm)}%,description.ilike.%${sanitizePostgRestFilterValue(searchTerm)}%,tags.cs.{"${sanitizePostgRestFilterValue(searchTerm)}"}`)
       .order('created_at', { ascending: false });
 
     if (error) throw error;

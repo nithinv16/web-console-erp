@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Document Attachments Importer Service
  * 
@@ -282,22 +281,10 @@ export class DocumentAttachmentsImporter {
     const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.-]/g, '_');
     const storagePath = `${companyId}/documents/${documentType.toLowerCase()}/${timestamp}_${sanitizedFileName}`;
 
-    // In a real implementation, you would:
-    // 1. Read the file from sourcePath
-    // 2. Upload to Supabase storage
-    // 3. Return the storage path
-    
-    // For now, we'll simulate this
-    // const fileBuffer = await fs.readFile(sourcePath);
-    // const { error } = await this.supabase.storage
-    //   .from('documents')
-    //   .upload(storagePath, fileBuffer);
-    
-    // if (error) {
-    //   throw new Error(`Storage upload failed: ${error.message}`);
-    // }
-
-    return storagePath;
+    // The file is never read or uploaded here; returning a storage path
+    // would link documents to objects that do not exist.
+    void storagePath;
+    throw new Error('NOT_IMPLEMENTED: attachment upload during migration is not implemented');
   }
 
   /**

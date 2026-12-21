@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2C Invoice Payment API Routes
  * 
@@ -8,7 +7,9 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { b2cInvoiceWorkflowService } from '@/lib/services/b2c-invoice-workflow';
-import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
+import { requireUser } from '@/lib/api/route-guard';
 
 /**
  * POST /api/invoices/b2c/[id]/payment
@@ -16,8 +17,13 @@ import { ApiError, ErrorCode } from '@/lib/utils/errors';
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  // The route client carries the caller's session; erp_record_payment needs it
+  // (the workflow's module-level client is anon and would fail with 28000).
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await request.json();
 
@@ -50,22 +56,16 @@ export async function POST(
       );
     }
 
-    if (!body.recorded_by) {
-      return NextResponse.json(
-        { error: 'recorded_by is required' },
-        { status: 400 }
-      );
-    }
-
     // Record payment
     const paymentRecord = await b2cInvoiceWorkflowService.recordInstantPayment({
-      invoice_id: params.id,
+      invoice_id: (await params).id,
       payment_method: body.payment_method,
       payment_amount: body.payment_amount,
       payment_reference: body.payment_reference,
       payment_date: body.payment_date,
-      recorded_by: body.recorded_by,
-    });
+      // Always the authenticated user; a body-supplied recorded_by is ignored.
+      recorded_by: auth.context.userId,
+    }, auth.context.supabase);
 
     return NextResponse.json(paymentRecord, { status: 201 });
   } catch (error) {
@@ -73,8 +73,8 @@ export async function POST(
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
-        { status: error.code === ErrorCode.VALIDATION_ERROR ? 400 : 500 }
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
+        { status: error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 500 }
       );
     }
 
@@ -91,10 +91,10 @@ export async function POST(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const paymentRecords = await b2cInvoiceWorkflowService.getPaymentRecords(params.id);
+    const paymentRecords = await b2cInvoiceWorkflowService.getPaymentRecords((await params).id);
 
     return NextResponse.json(paymentRecords);
   } catch (error) {
@@ -102,7 +102,7 @@ export async function GET(
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: 500 }
       );
     }

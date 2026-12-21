@@ -45,8 +45,10 @@ import {
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
+import dayjs from 'dayjs';
 import { auditService, AuditLogFilter, AuditRetentionPolicy } from '@/lib/services/audit';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { AuditLog } from '@/types/rbac';
 import { format } from 'date-fns';
 
@@ -67,6 +69,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function AuditTrailPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(false);
@@ -79,13 +84,13 @@ export default function AuditTrailPage() {
 
   // Filter state
   const [filters, setFilters] = useState<AuditLogFilter>({
-    companyId: user?.company_id,
+    companyId: sellerId,
     startDate: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
     endDate: new Date().toISOString(),
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadAuditLogs();
       loadRetentionPolicy();
       loadStatistics();
@@ -113,15 +118,15 @@ export default function AuditTrailPage() {
   };
 
   const loadRetentionPolicy = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
-    const result = await auditService.getRetentionPolicy(user.company_id);
+    const result = await auditService.getRetentionPolicy(sellerId);
     if (result.data) {
       setRetentionPolicy(result.data);
     } else {
       // Set default policy
       setRetentionPolicy({
-        company_id: user.company_id,
+        company_id: sellerId,
         retention_days: 365,
         archive_enabled: false,
         auto_cleanup_enabled: false,
@@ -130,10 +135,10 @@ export default function AuditTrailPage() {
   };
 
   const loadStatistics = async () => {
-    if (!user?.company_id || !filters.startDate || !filters.endDate) return;
+    if (!sellerId || !filters.startDate || !filters.endDate) return;
     
     const result = await auditService.getAuditStatistics(
-      user.company_id,
+      sellerId,
       filters.startDate,
       filters.endDate
     );
@@ -172,13 +177,13 @@ export default function AuditTrailPage() {
   };
 
   const handleCleanup = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     if (!confirm('Are you sure you want to cleanup old audit logs? This action cannot be undone.')) {
       return;
     }
 
-    const result = await auditService.cleanupOldLogs(user.company_id);
+    const result = await auditService.cleanupOldLogs(sellerId);
     if (result.success) {
       alert(`Successfully deleted ${result.deletedCount} old logs`);
       loadAuditLogs();
@@ -188,13 +193,13 @@ export default function AuditTrailPage() {
   };
 
   const handleArchive = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     if (!confirm('Are you sure you want to archive old audit logs?')) {
       return;
     }
 
-    const result = await auditService.archiveOldLogs(user.company_id);
+    const result = await auditService.archiveOldLogs(sellerId);
     if (result.success) {
       alert(`Successfully archived ${result.archivedCount} logs`);
       loadAuditLogs();
@@ -266,9 +271,11 @@ export default function AuditTrailPage() {
                 />
               </Grid>
               <Grid item xs={12} md={2}>
+                {/* AdapterDayjs requires Dayjs values. Passing a native Date made
+                    the adapter call value.isValid(), which Date does not have. */}
                 <DatePicker
                   label="Start Date"
-                  value={filters.startDate ? new Date(filters.startDate) : null}
+                  value={filters.startDate ? dayjs(filters.startDate) : null}
                   onChange={(date) => setFilters({ ...filters, startDate: date?.toISOString() })}
                   slotProps={{ textField: { fullWidth: true } }}
                 />
@@ -276,7 +283,7 @@ export default function AuditTrailPage() {
               <Grid item xs={12} md={2}>
                 <DatePicker
                   label="End Date"
-                  value={filters.endDate ? new Date(filters.endDate) : null}
+                  value={filters.endDate ? dayjs(filters.endDate) : null}
                   onChange={(date) => setFilters({ ...filters, endDate: date?.toISOString() })}
                   slotProps={{ textField: { fullWidth: true } }}
                 />

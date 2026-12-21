@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Scheme ROI Tracker
  * 

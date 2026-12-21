@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -56,6 +55,7 @@ import {
   Notifications as NotificationsIcon,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import {
   workflowEngineService,
   type WorkflowDefinition,
@@ -136,6 +136,9 @@ const ASSIGNEE_TYPES: { value: AssigneeType; label: string }[] = [
 
 export default function WorkflowConfigurationPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([])
   const [loading, setLoading] = useState(true)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -184,17 +187,17 @@ export default function WorkflowConfigurationPage() {
   const watchedWorkflowType = watch('workflow_type')
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadWorkflows()
     }
-  }, [user?.company_id])
+  }, [sellerId])
 
   const loadWorkflows = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
-      const data = await workflowEngineService.getWorkflowDefinitions(user.company_id)
+      const data = await workflowEngineService.getWorkflowDefinitions(sellerId)
       setWorkflows(data)
     } catch (error: any) {
       console.error('Error loading workflows:', error)
@@ -277,13 +280,13 @@ export default function WorkflowConfigurationPage() {
   }
 
   const onSubmit = async (data: WorkflowFormData) => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setSaving(true)
 
       const workflowInput = {
-        company_id: user.company_id,
+        company_id: sellerId,
         workflow_code: data.workflow_code,
         workflow_name: data.workflow_name,
         description: data.description,

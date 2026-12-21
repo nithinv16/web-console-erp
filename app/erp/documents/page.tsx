@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -46,7 +45,9 @@ import {
   Delete,
   MoreVert,
   PictureAsPdf,
-  Image,
+  // Aliased: named `Image`, this MUI icon trips jsx-a11y/alt-text, which matches on
+  // the component name and treats it as an <img>.
+  Image as ImageIcon,
   VideoFile,
   AudioFile,
   InsertDriveFile,
@@ -162,7 +163,7 @@ export default function DocumentsPage() {
   const getFileIcon = (fileType: string) => {
     const type = fileType?.toLowerCase()
     if (type?.includes('pdf')) return <PictureAsPdf />
-    if (type?.includes('image')) return <Image />
+    if (type?.includes('image')) return <ImageIcon />
     if (type?.includes('video')) return <VideoFile />
     if (type?.includes('audio')) return <AudioFile />
     return <InsertDriveFile />
@@ -479,6 +480,7 @@ export default function DocumentsPage() {
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
+                      secondaryTypographyProps={{ component: 'div' }}
                       primary={activity.documentName}
                       secondary={
                         <Box>

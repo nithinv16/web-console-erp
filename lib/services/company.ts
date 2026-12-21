@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { createClient } from '@/lib/supabase'
 import { BaseService } from './base'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
@@ -55,7 +54,7 @@ export class CompanyService extends BaseService<Company> {
         .from(this.tableName)
         .select('*')
         .eq('id', companyId)
-        .single()
+        .maybeSingle()
 
       if (error) throw error
       if (!data) {
@@ -108,6 +107,8 @@ export class CompanyService extends BaseService<Company> {
    */
   async createCompany(companyData: CompanyInsert): Promise<Company> {
     try {
+      this.assertValid(companyData, true)
+
       const { data, error } = await this.supabase
         .from(this.tableName)
         .insert(companyData)
@@ -133,12 +134,14 @@ export class CompanyService extends BaseService<Company> {
     updates: CompanyUpdate
   ): Promise<Company> {
     try {
+      this.assertValid(updates, false)
+
       const { data, error } = await this.supabase
         .from(this.tableName)
         .update(updates)
         .eq('id', companyId)
         .select()
-        .single()
+        .maybeSingle()
 
       if (error) throw error
       if (!data) {
@@ -290,6 +293,19 @@ export class CompanyService extends BaseService<Company> {
       }
     } catch (error) {
       throw this.handleError(error, 'fetching subscription status')
+    }
+  }
+
+  /**
+   * Throw VALIDATION_ERROR (before any write) when the data is invalid.
+   */
+  private assertValid(data: Partial<CompanyInsert>, requireName: boolean): void {
+    const { errors } = this.validateCompanyData(data)
+    if (requireName && (!data.name || !String(data.name).trim())) {
+      errors.unshift('Company name is required')
+    }
+    if (errors.length > 0) {
+      throw new ApiError(ErrorCode.VALIDATION_ERROR, errors.join('; '), { errors })
     }
   }
 

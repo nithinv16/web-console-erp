@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Email Service
  * 
@@ -7,13 +6,20 @@
  * Requirements: 16.8
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { sendEmail } from '@/lib/services/email-sender';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const supabase = createSessionClient();
 
 export interface EmailRecipient {
   email: string;
@@ -70,32 +76,34 @@ export class ReportEmailService {
         companyName,
       });
 
-      // Send email using Supabase Edge Function or external service
-      // Note: This requires setting up an email service (SendGrid, AWS SES, etc.)
-      const emailData = {
-        to: toRecipients.map(r => ({ email: r.email, name: r.name })),
-        cc: ccRecipients.map(r => ({ email: r.email, name: r.name })),
-        bcc: bccRecipients.map(r => ({ email: r.email, name: r.name })),
+      // Sends through SendGrid when configured; throws NotConfiguredError
+      // otherwise so the schedule is not reported as delivered.
+      await sendEmail({
+        to: toRecipients.map(r => r.email),
+        cc: ccRecipients.map(r => r.email),
+        bcc: bccRecipients.map(r => r.email),
         subject,
         html: emailHtml,
-        attachments: attachment ? [attachment] : [],
-      };
-
-      // Call email service
-      // This is a placeholder - implement actual email sending
-      await this.sendEmail(emailData);
-
+        attachments: attachment
+          ? [{
+              filename: attachment.filename,
+              content: Buffer.isBuffer(attachment.content)
+                ? attachment.content.toString('base64')
+                : Buffer.from(attachment.content).toString('base64'),
+              type: attachment.contentType,
+            }]
+          : undefined,
+      });
     } catch (error) {
-      console.error('Error sending report email:', error);
+      if (error instanceof ApiError) throw error;
+      // Do not log recipients or report content.
+      console.error('Error sending report email:', error instanceof Error ? error.message : error);
       throw new ApiError(
         ErrorCode.EXTERNAL_SERVICE_ERROR,
-        'Failed to send report email',
-        { originalError: error }
+        'Failed to send report email'
       );
     }
   }
-
-
   /**
    * Build HTML email template
    */
@@ -106,7 +114,11 @@ export class ReportEmailService {
     generatedAt: Date;
     companyName?: string;
   }): string {
-    const { reportName, reportUrl, format, generatedAt, companyName } = params;
+    const reportName = escapeHtml(params.reportName);
+    const companyName = params.companyName ? escapeHtml(params.companyName) : undefined;
+    const format = escapeHtml(params.format);
+    const generatedAt = params.generatedAt;
+    const reportUrl = /^https?:\/\//i.test(params.reportUrl) ? escapeHtml(params.reportUrl) : '#';
 
     return `
 <!DOCTYPE html>
@@ -132,7 +144,7 @@ export class ReportEmailService {
       </tr>
       <tr>
         <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;"><strong>Generated:</strong></td>
-        <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;">${generatedAt.toLocaleString()}</td>
+        <td style="padding: 10px 0; border-bottom: 1px solid #e0e0e0;">${generatedAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
       </tr>
     </table>
 
@@ -156,26 +168,6 @@ export class ReportEmailService {
 </body>
 </html>
     `.trim();
-  }
-
-  /**
-   * Send email using configured service
-   * This is a placeholder - implement with actual email service
-   */
-  private async sendEmail(emailData: any): Promise<void> {
-    // TODO: Implement actual email sending
-    // Options:
-    // 1. Supabase Edge Function with SendGrid/AWS SES
-    // 2. Direct API call to email service
-    // 3. Queue email for background processing
-
-    console.log('Email would be sent:', emailData);
-
-    // Example with Supabase Edge Function:
-    // const { data, error } = await supabase.functions.invoke('send-email', {
-    //   body: emailData
-    // });
-    // if (error) throw error;
   }
 
   /**

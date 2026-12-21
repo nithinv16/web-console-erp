@@ -6,7 +6,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@/lib/api/client'
+// NOTE: `@/lib/api/client`'s createServerClient() intentionally throws, which made
+// every request authenticated through this middleware fail. Use the request-scoped
+// route client instead so RLS still applies to the caller.
+import { createRouteClient as createServerClient } from '@/lib/api/route-guard'
 import { ApiKeyService } from '@/lib/services/api-key'
 import { getRateLimiter } from '@/lib/services/rate-limiter'
 import { ErrorCode } from '@/lib/utils/errors'
@@ -47,6 +50,73 @@ function getClientIp(request: NextRequest): string {
   return 'unknown'
 }
 
+
+/** profiles.role values that own a seller tenant. */
+const SELLER_ROLES = ['seller', 'wholesaler', 'manufacturer']
+
+function normalizePermissions(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.filter((p): p is string => typeof p === 'string')
+  if (raw && typeof raw === 'object') {
+    return Object.entries(raw as Record<string, unknown>)
+      .filter(([, enabled]) => enabled === true)
+      .map(([key]) => key)
+  }
+  return []
+}
+
+/**
+ * Tenant and permissions for an authenticated user.
+ *
+ * The deployed schema is seller-scoped: `seller_id = auth.uid()`, and `profiles` has no
+ * company_id or permissions column. `select('*')` is used so the lookup works whether or
+ * not those legacy columns exist (naming them made PostgREST fail the whole query, which
+ * is why every session and Bearer caller used to get 401).
+ *  - legacy company model: profiles.company_id + profiles.permissions, when present
+ *  - seller model: the seller's own id is the tenant, with full rights over it
+ *  - anything else (no profile, a retailer): no tenant, so fail closed
+ */
+async function resolveUserContext(supabase: any, userId: string): Promise<AuthContext | null> {
+  const { data: profile, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (error || !profile) return null
+
+  if (profile.company_id) {
+    return {
+      userId,
+      companyId: profile.company_id,
+      permissions: normalizePermissions(profile.permissions),
+      authType: 'session',
+    }
+  }
+
+  if (typeof profile.role === 'string' && SELLER_ROLES.includes(profile.role)) {
+    return { userId, companyId: userId, permissions: ['*'], authType: 'session' }
+  }
+
+  return null
+}
+
+/**
+ * Request-scoped Supabase client for an /api/v1 handler, acting as the caller:
+ * the Bearer token when one was sent (external integrations), otherwise the cookie
+ * session. Use this instead of `createServerClient` from '@/lib/api/client', which
+ * throws by design on the server.
+ */
+export async function createApiClient(request: NextRequest): Promise<any> {
+  const header = request.headers.get('authorization') || ''
+  const match = /^Bearer\s+([A-Za-z0-9._~+/=-]+)$/i.exec(header.trim())
+  if (match) {
+    const { createBearerClient } = await import('@/lib/services/mobile/auth')
+    const client = createBearerClient(match[1])
+    if (client) return client
+  }
+  return createServerClient()
+}
+
 /**
  * Authenticate API request
  */
@@ -54,7 +124,7 @@ export async function authenticateRequest(
   request: NextRequest,
   options: ApiAuthOptions = {}
 ): Promise<{ success: boolean; context?: AuthContext; response?: NextResponse }> {
-  const supabase = createServerClient()
+  const supabase = await createServerClient()
   const startTime = Date.now()
   
   try {
@@ -111,10 +181,7 @@ export async function authenticateRequest(
             {
               error: 'Insufficient permissions',
               code: ErrorCode.AUTHORIZATION_ERROR,
-              details: {
-                required: options.requiredPermissions,
-                provided: authContext.permissions,
-              },
+              details: { required: options.requiredPermissions },
             },
             { status: 403 }
           ),
@@ -213,7 +280,7 @@ async function authenticateWithApiKey(
   clientIp: string,
   options: ApiAuthOptions
 ): Promise<AuthContext | null> {
-  const supabase = createServerClient()
+  const supabase = await createServerClient()
   const apiKeyService = new ApiKeyService(supabase)
 
   const validation = await apiKeyService.validateApiKey(apiKey, clientIp)
@@ -235,7 +302,7 @@ async function authenticateWithApiKey(
  */
 async function authenticateWithBearerToken(
   token: string,
-  supabase: ReturnType<typeof createServerClient>
+  supabase: Awaited<ReturnType<typeof createServerClient>>
 ): Promise<AuthContext | null> {
   try {
     const { data: { user }, error } = await supabase.auth.getUser(token)
@@ -244,23 +311,7 @@ async function authenticateWithBearerToken(
       return null
     }
 
-    // Get user profile with company and permissions
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id, permissions')
-      .eq('id', user.id)
-      .single()
-
-    if (!profile) {
-      return null
-    }
-
-    return {
-      userId: user.id,
-      companyId: profile.company_id,
-      permissions: profile.permissions || [],
-      authType: 'session',
-    }
+    return resolveUserContext(supabase, user.id)
   } catch (error) {
     return null
   }
@@ -270,32 +321,18 @@ async function authenticateWithBearerToken(
  * Authenticate with session (cookie-based)
  */
 async function authenticateWithSession(
-  supabase: ReturnType<typeof createServerClient>
+  supabase: Awaited<ReturnType<typeof createServerClient>>
 ): Promise<AuthContext | null> {
   try {
-    const { data: { session }, error } = await supabase.auth.getSession()
+    // getUser() revalidates the token with the auth server; getSession() only
+    // decodes whatever cookie the client presented.
+    const { data: { user }, error } = await supabase.auth.getUser()
 
-    if (error || !session) {
+    if (error || !user) {
       return null
     }
 
-    // Get user profile with company and permissions
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id, permissions')
-      .eq('id', session.user.id)
-      .single()
-
-    if (!profile) {
-      return null
-    }
-
-    return {
-      userId: session.user.id,
-      companyId: profile.company_id,
-      permissions: profile.permissions || [],
-      authType: 'session',
-    }
+    return resolveUserContext(supabase, user.id)
   } catch (error) {
     return null
   }

@@ -1,7 +1,6 @@
-// @ts-nocheck
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Box,
@@ -21,6 +20,43 @@ import {
 import { Phone, Sms } from '@mui/icons-material';
 import { createClient } from '../../lib/supabase';
 import { toast } from 'react-hot-toast';
+import {
+  checkPhoneStatus,
+  isValidIndianMobile,
+  PhoneCheckUnavailableError,
+} from '@/lib/services/seller-signup';
+import { sendPhoneOtp, verifyPhoneOtp } from '@/lib/services/phone-otp';
+import { resolvePostLoginPath } from '@/lib/middleware/path-policy';
+
+/**
+ * `?next=` is set by middleware (buildLoginRedirectPath). Read at navigation time from
+ * window.location rather than useSearchParams so the page needs no Suspense boundary.
+ */
+function readNextParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  return new URLSearchParams(window.location.search).get('next');
+}
+
+/** Safe post-login destination: a validated same-origin path, else /dashboard. */
+function postLoginPath(): string {
+  return resolvePostLoginPath(readNextParam());
+}
+
+/** /signup, carrying a validated `next` along so sign-up can finish at the same place. */
+function signupPathWithNext(): string {
+  const next = resolvePostLoginPath(readNextParam(), '');
+  return next ? `/signup?next=${encodeURIComponent(next)}` : '/signup';
+}
+
+/** Seconds before another OTP may be requested. Supabase enforces its own limit too. */
+const RESEND_COOLDOWN_S = 30;
+
+const NOT_REGISTERED = 'This number is not registered as a seller. Create an account to get started.';
+
+/** Supabase's own words for rate limits are specific ("after 42 seconds"); keep them. */
+function isRateLimitMessage(message: string): boolean {
+  return /rate|security purposes|too many|after \d+ seconds/i.test(message);
+}
 
 export default function LoginPage() {
   const [phone, setPhone] = useState('');
@@ -29,17 +65,50 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   
   const router = useRouter();
   const supabase = createClient();
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const id = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(id);
+  }, [cooldown]);
+
   const validatePhone = () => {
-    if (phone.length !== 10) {
-      setError('Please enter a valid 10-digit phone number');
+    if (!isValidIndianMobile(phone)) {
+      setError('Please enter a valid 10-digit Indian mobile number (starting with 6-9)');
       return false;
     }
     setError('');
     return true;
+  };
+
+  /**
+   * Request an OTP for an EXISTING seller account only. New sellers register through
+   * /signup. The MSG91 otp-verify function creates an auth user for any number it
+   * verifies, so the registration check has to happen here, before a code is sent.
+   */
+  const requestOtp = async () => {
+    const status = await checkPhoneStatus(phone);
+    if (status === 'available') throw new Error(NOT_REGISTERED);
+    if (status === 'retailer') {
+      throw new Error(
+        'This number is registered as a buyer in the DukaaOn app. The console is only for sellers, wholesalers, and manufacturers.'
+      );
+    }
+    if (status === 'other') throw new Error('This number cannot sign in here. Please contact support.');
+    // 'seller' and 'seller_incomplete' continue; the latter finishes sign-up after verifying.
+    await sendPhoneOtp(supabase, phone);
+    setCooldown(RESEND_COOLDOWN_S);
+  };
+
+  const describeOtpRequestError = (err: any): string => {
+    if (err instanceof PhoneCheckUnavailableError) return err.userMessage;
+    const message: string = err?.message || 'Failed to send OTP';
+    if (isRateLimitMessage(message)) return message;
+    return message;
   };
 
   const handleSendOTP = async (e: React.FormEvent) => {
@@ -50,32 +119,13 @@ export default function LoginPage() {
     setError('');
 
     try {
-      console.log('Sending OTP to phone:', phone);
-      
-      const { error } = await supabase.auth.signInWithOtp({
-        phone: phone,
-      });
-      
-      if (error) {
-        console.error('Supabase OTP error:', error);
-        throw error;
-      }
-      
-      console.log('OTP sent successfully');
+      await requestOtp();
       setOtpSent(true);
       setStep('otp');
       toast.success('OTP sent to your phone');
     } catch (err: any) {
-      console.error('Error sending OTP:', err);
-      let errorMsg = err.message || 'Failed to send OTP';
-      
-      if (errorMsg.includes('rate')) {
-        errorMsg = 'Too many requests. Please try again later.';
-      } else if (errorMsg.includes('phone')) {
-        errorMsg = 'Invalid phone number format. Please use 10 digits without country code.';
-      }
-      
-      setError(errorMsg);
+      console.error('Error sending OTP:', err?.message ?? err);
+      setError(describeOtpRequestError(err));
       toast.error('Failed to send OTP');
     } finally {
       setLoading(false);
@@ -93,44 +143,57 @@ export default function LoginPage() {
     setError('');
 
     try {
-      console.log('Verifying OTP for phone:', phone);
-      
-      const { data, error } = await supabase.auth.verifyOtp({
-        phone: phone,
-        token: otp,
-        type: 'sms'
-      });
-      
-      if (error) {
-        console.error('OTP verification error:', error);
-        throw error;
-      }
-      
-      if (!data.user) {
-        throw new Error('No user data received');
-      }
-      
-      console.log('OTP verification successful');
-      
-      // Check if user profile exists and is a seller
+      const user = await verifyPhoneOtp(supabase, phone, otp);
+
+
+      // Check if user profile exists and is a seller.
+      // maybeSingle(), not single(): "no profile yet" is a normal state now that
+      // sellers can register here, and it should route to /signup rather than
+      // dead-end with an error.
       const { data: profile, error: profileError } = await supabase
         .from('profiles')
         .select('*')
-        .eq('id', data.user.id)
-        .single();
-      
+        .eq('id', user.id)
+        .maybeSingle();
+
       if (profileError) {
         console.error('Error fetching profile:', profileError);
-        throw new Error('User profile not found');
+        throw new Error('Could not load your profile. Please try again.');
       }
-      
+
+      // Verified phone, no profile row: an unfinished sign-up. The session is live,
+      // so /signup resumes straight at the business-details step.
+      if (!profile) {
+        toast('Let\u2019s finish setting up your seller account.');
+        router.push(signupPathWithNext());
+        return;
+      }
+
       // Only allow sellers, wholesalers, and manufacturers
       if (!['seller', 'wholesaler', 'manufacturer'].includes(profile.role)) {
+        // verifyOtp already created a live session for this buyer account. End it before
+        // reporting the error, or the console would stay signed in as a retailer.
+        await supabase.auth.signOut().catch(() => undefined);
         throw new Error('Access denied. This console is only for sellers, wholesalers, and manufacturers.');
       }
-      
+
+      // A seller with no seller_details row cannot use the ERP at all: every
+      // command in 20260901000000_transactional_erp_commands.sql raises 42501
+      // without it. Send them to /signup to fill in the business details.
+      const { data: sellerDetails } = await supabase
+        .from('seller_details')
+        .select('id')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      if (!sellerDetails) {
+        toast('Please complete your business details to continue.');
+        router.push(signupPathWithNext());
+        return;
+      }
+
       toast.success('Login successful!');
-      router.push('/dashboard');
+      router.push(postLoginPath());
     } catch (err: any) {
       console.error('Error verifying OTP:', err);
       let errorMsg = err.message || 'Failed to verify OTP';
@@ -149,19 +212,17 @@ export default function LoginPage() {
   };
 
   const handleResendOTP = async () => {
+    if (cooldown > 0) return;
     setLoading(true);
     setError('');
-    
+
     try {
-      const { error } = await supabase.auth.signInWithOtp({
-        phone: phone,
-      });
-      
-      if (error) throw error;
-      
+      await requestOtp();
       toast.success('New OTP sent to your phone');
     } catch (err: any) {
-      setError('Failed to resend OTP. Please try again.');
+      // Show the real reason, e.g. "For security purposes, you can only request this
+      // after 45 seconds", rather than a generic failure.
+      setError(describeOtpRequestError(err));
       toast.error('Failed to resend OTP');
     } finally {
       setLoading(false);
@@ -194,7 +255,7 @@ export default function LoginPage() {
             Seller Console
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-            {step === 'phone' ? 'Enter your phone number to continue' : `Enter OTP sent to ${phone}`}
+            {step === 'phone' ? 'Enter your phone number to continue' : `Enter OTP sent to +91 ${phone}`}
           </Typography>
         </Box>
 
@@ -227,7 +288,7 @@ export default function LoginPage() {
                     borderRadius: 2,
                   }
                 }}
-                helperText="Enter 10-digit phone number without country code"
+                helperText="Enter your 10-digit mobile number (+91 is added automatically)"
               />
             </Box>
 
@@ -242,7 +303,7 @@ export default function LoginPage() {
               fullWidth
               variant="contained"
               size="large"
-              disabled={loading || phone.length !== 10}
+              disabled={loading || !isValidIndianMobile(phone)}
               sx={{
                 py: 1.5,
                 borderRadius: 2,
@@ -333,7 +394,7 @@ export default function LoginPage() {
               fullWidth
               variant="outlined"
               onClick={handleResendOTP}
-              disabled={loading}
+              disabled={loading || cooldown > 0}
               sx={{
                 py: 1.5,
                 borderRadius: 2,
@@ -341,14 +402,22 @@ export default function LoginPage() {
                 fontSize: '1rem'
               }}
             >
-              Resend OTP
+              {cooldown > 0 ? `Resend OTP in ${cooldown}s` : 'Resend OTP'}
             </Button>
           </form>
         )}
 
         <Box sx={{ mt: 3, textAlign: 'center' }}>
           <Typography variant="body2" color="text.secondary">
-            Only for sellers, wholesalers, and manufacturers
+            New wholesaler or manufacturer?{' '}
+            <Button
+              variant="text"
+              size="small"
+              onClick={() => router.push('/signup')}
+              sx={{ textTransform: 'none' }}
+            >
+              Create an account
+            </Button>
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
             Need help? Contact support

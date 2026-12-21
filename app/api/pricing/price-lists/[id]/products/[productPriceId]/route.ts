@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { PriceListManager } from '@/lib/services/pricing-engine';
 
@@ -8,7 +7,7 @@ import { PriceListManager } from '@/lib/services/pricing-engine';
  */
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string; productPriceId: string } }
+  { params }: { params: Promise<{ id: string; productPriceId: string }> }
 ) {
   try {
     const body = await request.json();
@@ -21,7 +20,7 @@ export async function PUT(
     } = body;
 
     const updatedPrice = await PriceListManager.updateProductPrice(
-      params.productPriceId,
+      (await params).productPriceId,
       {
         price,
         min_quantity,
@@ -47,10 +46,10 @@ export async function PUT(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string; productPriceId: string } }
+  { params }: { params: Promise<{ id: string; productPriceId: string }> }
 ) {
   try {
-    await PriceListManager.deleteProductPrice(params.productPriceId);
+    await PriceListManager.deleteProductPrice((await params).productPriceId);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error deleting product price:', error);

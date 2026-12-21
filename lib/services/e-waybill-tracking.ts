@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * E-Waybill Tracking Service
  * 
@@ -474,29 +473,12 @@ export class EWaybillTrackingService {
         };
       }
 
-      // Calculate new validity
-      const currentValidity = new Date(invoice.ewaybill_valid_upto);
-      const newValidity = new Date(currentValidity.getTime() + additionalDays * 24 * 60 * 60 * 1000);
-
-      // Update invoice
-      const { error: updateError } = await this.supabase
-        .from('invoices')
-        .update({
-          ewaybill_valid_upto: newValidity.toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', invoiceId);
-
-      if (updateError) {
-        return {
-          success: false,
-          error: 'Failed to extend validity',
-        };
-      }
-
+      // Validity can only be extended on the e-way bill portal; changing the
+      // local date would show a validity the legal document does not have.
+      void additionalDays;
       return {
-        success: true,
-        newValidUpto: newValidity,
+        success: false,
+        error: 'NOT_CONFIGURED: e-way bill integration not configured; extend validity on ewaybillgst.gov.in',
       };
     } catch (error) {
       console.error('Error extending validity:', error);

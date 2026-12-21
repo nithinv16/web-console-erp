@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Category Profitability API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { businessIntelligenceService } from '@/lib/services/reports/business-intelligence'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -46,8 +46,7 @@ export async function GET(request: NextRequest) {
           success: false,
           error: {
             code: error.code,
-            message: error.message,
-            details: error.details,
+            message: publicErrorMessage(error, 'Request failed')
           },
         },
         { status: error.statusCode }

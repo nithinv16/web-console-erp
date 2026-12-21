@@ -1,7 +1,7 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { ReorderOptimizer } from '@/lib/services/forecasting/reorder-optimizer';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * Get reorder suggestions
@@ -91,7 +91,7 @@ export async function GET(request: NextRequest) {
     } catch (error: any) {
         console.error('Error fetching reorder suggestions:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to fetch reorder suggestions' },
+            { error: publicErrorMessage(error, 'Failed to fetch reorder suggestions') },
             { status: 500 }
         );
     }
@@ -142,7 +142,7 @@ export async function PATCH(request: NextRequest) {
     } catch (error: any) {
         console.error('Error updating reorder suggestion:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to update reorder suggestion' },
+            { error: publicErrorMessage(error, 'Failed to update reorder suggestion') },
             { status: 500 }
         );
     }

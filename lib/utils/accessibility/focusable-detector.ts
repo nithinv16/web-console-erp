@@ -86,6 +86,13 @@ export class FocusableDetector {
    * Remove focusability from an element
    */
   removeFocusability(element: HTMLElement): void {
+    // Store the original tabindex BEFORE overwriting it, so restoreFocusability can put it
+    // back. Not overwritten when called twice on the same element.
+    const originalTabIndex = element.getAttribute('tabindex');
+    if (originalTabIndex !== null && !element.hasAttribute('data-original-tabindex')) {
+      element.setAttribute('data-original-tabindex', originalTabIndex);
+    }
+
     // Set tabindex to -1
     element.setAttribute('tabindex', '-1');
 
@@ -97,11 +104,6 @@ export class FocusableDetector {
       element.setAttribute('aria-hidden', 'true');
     }
 
-    // Store original tabindex for potential restoration
-    const originalTabIndex = element.getAttribute('tabindex');
-    if (originalTabIndex && originalTabIndex !== '-1') {
-      element.setAttribute('data-original-tabindex', originalTabIndex);
-    }
   }
 
   /**
@@ -113,7 +115,7 @@ export class FocusableDetector {
 
     // Restore original tabindex
     const originalTabIndex = element.getAttribute('data-original-tabindex');
-    if (originalTabIndex) {
+    if (originalTabIndex !== null) {
       element.setAttribute('tabindex', originalTabIndex);
       element.removeAttribute('data-original-tabindex');
     } else {

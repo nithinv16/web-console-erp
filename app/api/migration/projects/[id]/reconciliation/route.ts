@@ -1,10 +1,10 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = await createClient();
@@ -19,12 +19,12 @@ export async function GET(
     const { data: reconciliation, error } = await supabase
       .from('migration_reconciliation')
       .select('*')
-      .eq('project_id', params.id)
+      .eq('project_id', (await params).id)
       .order('created_at', { ascending: false });
 
     if (error) {
       console.error('Error fetching reconciliation:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: publicErrorMessage(error, 'Request failed') }, { status: 500 });
     }
 
     return NextResponse.json(reconciliation);
@@ -39,7 +39,7 @@ export async function GET(
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = await createClient();
@@ -73,7 +73,7 @@ export async function POST(
     const { data: reconciliation, error } = await supabase
       .from('migration_reconciliation')
       .insert({
-        project_id: params.id,
+        project_id: (await params).id,
         recon_type,
         source_value,
         target_value,
@@ -87,7 +87,7 @@ export async function POST(
 
     if (error) {
       console.error('Error creating reconciliation:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: publicErrorMessage(error, 'Request failed') }, { status: 500 });
     }
 
     return NextResponse.json(reconciliation, { status: 201 });

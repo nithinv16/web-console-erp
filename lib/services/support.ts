@@ -1,4 +1,4 @@
-// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Support Service
  * 
@@ -8,13 +8,10 @@
  * Requirements: 7.8, 20.5
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface SupportTicket {
   id: string;
@@ -193,7 +190,7 @@ export class SupportService {
       }
 
       if (filters?.search) {
-        query = query.or(`ticket_number.ilike.%${filters.search}%,subject.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        query = query.or(`ticket_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,subject.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
 
       const { data, error } = await query;

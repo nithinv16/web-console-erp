@@ -103,15 +103,26 @@ class DatabaseManager {
    * Clear all data from database (for testing/reset)
    */
   async clearAllData(): Promise<void> {
+    if (!this.db) {
+      await this.initialize();
+    }
+    // Every table in CREATE_TABLES_SQL (schema.ts), children before parents so the
+    // foreign keys (PRAGMA foreign_keys = ON) don't block the deletes.
     const tables = [
-      'photos',
+      'delivery_notifications',
       'order_items',
       'orders',
+      'photos',
+      'customer_visits',
       'visits',
-      'sync_queue',
+      'payments',
+      'customer_ledgers',
       'product_prices',
       'price_lists',
       'schemes',
+      'sync_conflicts',
+      'sync_queue',
+      'sales_reps',
       'customers',
       'products'
     ];

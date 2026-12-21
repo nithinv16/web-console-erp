@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState } from 'react'
 import {
@@ -28,13 +27,15 @@ import {
   Save,
   PhotoCamera,
   Inventory,
-  AttachMoney,
+  CurrencyRupee,
   Category,
   Description
 } from '@mui/icons-material'
 import { useAuth } from '../../../../contexts/AuthContext'
 import { createClient } from '../../../../lib/supabase'
 import { useRouter } from 'next/navigation'
+import { setProductStock } from '@/lib/services/stock-ledger'
+import { useProductCategories } from '@/hooks/useProductCategories'
 
 interface ProductForm {
   name: string
@@ -44,7 +45,6 @@ interface ProductForm {
   unit: string
   stock_available: number | ''
   min_quantity: number | ''
-  max_quantity: number | ''
   image_url: string
   status: 'active' | 'inactive'
 }
@@ -57,27 +57,10 @@ interface ProductFormErrors {
   unit?: string
   stock_available?: string
   min_quantity?: string
-  max_quantity?: string
   image_url?: string
   status?: string
 }
 
-const categories = [
-  'Fruits & Vegetables',
-  'Grains & Cereals',
-  'Dairy Products',
-  'Meat & Poultry',
-  'Seafood',
-  'Spices & Condiments',
-  'Beverages',
-  'Snacks & Confectionery',
-  'Bakery Items',
-  'Frozen Foods',
-  'Canned & Packaged Foods',
-  'Personal Care',
-  'Household Items',
-  'Other'
-]
 
 const units = [
   'kg', 'g', 'lbs', 'oz',
@@ -88,6 +71,8 @@ const units = [
 ]
 
 export default function AddProduct() {
+  // Canonical marketplace categories; see hooks/useProductCategories.ts.
+  const { categories: categoryOptions } = useProductCategories()
   const { user } = useAuth()
   const router = useRouter()
   const [loading, setLoading] = useState(false)
@@ -101,7 +86,6 @@ export default function AddProduct() {
     unit: 'kg',
     stock_available: '',
     min_quantity: '',
-    max_quantity: '',
     image_url: '',
     status: 'active'
   })
@@ -144,10 +128,6 @@ export default function AddProduct() {
 
     if (formData.min_quantity === '' || formData.min_quantity < 0) {
       newErrors.min_quantity = 'Valid minimum quantity is required'
-    }
-
-    if (formData.max_quantity !== '' && formData.max_quantity < (formData.min_quantity as number)) {
-      newErrors.max_quantity = 'Maximum quantity must be greater than minimum quantity'
     }
 
     setErrors(newErrors)
@@ -241,17 +221,27 @@ export default function AddProduct() {
         name: formData.name.trim(),
         description: formData.description.trim() || null,
         category: formData.category,
+        // Only set when the name is canonical, so editing an old product does not clear it.
+        ...(categoryOptions.some((c) => c.name === formData.category)
+          ? { category_id: categoryOptions.find((c) => c.name === formData.category)!.id }
+          : {}),
         price: Number(formData.price),
         unit: formData.unit,
         stock_available: Number(formData.stock_available),
         min_quantity: Number(formData.min_quantity),
         image_url: formData.image_url || null,
-        status: formData.status
+        // The table carries both a `status` text column and an `is_active` boolean, and the
+        // product list reads `is_active` for its chip, its Active count and the dimming of
+        // inactive cards. Writing only `status` left new products looking deactivated.
+        status: formData.status,
+        is_active: formData.status === 'active'
       }
 
-      const { error } = await supabase
+      const { data: created, error } = await supabase
         .from('products')
         .insert([productData])
+        .select('id')
+        .single()
 
       if (error) {
         console.error('Error creating product:', error)
@@ -262,6 +252,20 @@ export default function AddProduct() {
         })
         return
       }
+
+      // Open the stock ledger with the initial quantity. Without an inventory_stock row
+      // the POS and invoice commands treat the product as having 0 in stock, and the
+      // first ledger movement would reset stock_available to that movement alone.
+      let stockWarning: string | null = null
+      if (created?.id && Number(formData.stock_available) > 0) {
+        try {
+          await setProductStock(supabase as any, user!.id, created.id, Number(formData.stock_available), 'Opening stock')
+        } catch (stockError: any) {
+          console.error('Could not post opening stock:', stockError)
+          stockWarning = 'Product saved, but its opening stock could not be recorded. Set it again from Inventory.'
+        }
+      }
+      if (stockWarning) alert(stockWarning)
 
       setSnackbar({
         open: true,
@@ -404,9 +408,14 @@ export default function AddProduct() {
                           </InputAdornment>
                         }
                       >
-                        {categories.map((category) => (
-                          <MenuItem key={category} value={category}>
-                            {category}
+                        {/* A product saved under an old, non-canonical name keeps it as an
+                            option, so opening the form does not blank the field. */}
+                        {formData.category && !categoryOptions.some((c) => c.name === formData.category) && (
+                          <MenuItem value={formData.category}>{formData.category} (old category)</MenuItem>
+                        )}
+                        {categoryOptions.map((category) => (
+                          <MenuItem key={category.id} value={category.name}>
+                            {category.name}
                           </MenuItem>
                         ))}
                       </Select>
@@ -453,7 +462,7 @@ export default function AddProduct() {
                       InputProps={{
                         startAdornment: (
                           <InputAdornment position="start">
-                            <AttachMoney />
+                            <CurrencyRupee />
                           </InputAdornment>
                         ),
                       }}
@@ -483,18 +492,6 @@ export default function AddProduct() {
                       error={!!errors.min_quantity}
                       helperText={errors.min_quantity || 'Alert when stock falls below this level'}
                       required
-                    />
-                  </Grid>
-                  
-                  <Grid item xs={12} sm={6}>
-                    <TextField
-                      fullWidth
-                      label="Maximum Quantity (Optional)"
-                      type="number"
-                      value={formData.max_quantity}
-                      onChange={handleInputChange('max_quantity')}
-                      error={!!errors.max_quantity}
-                      helperText={errors.max_quantity || 'Maximum quantity per order'}
                     />
                   </Grid>
                   

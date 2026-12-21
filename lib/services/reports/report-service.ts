@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Service
  * 
@@ -6,15 +5,12 @@
  * Requirements: 16.1
  */
 
-import { createClient } from '@supabase/supabase-js'
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { ReportDefinition, ReportParameter } from './report-definitions'
 import { ReportFilterOptions, reportFilterService } from './report-filters'
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
+const supabase = createSessionClient()
 
 export interface ReportExecutionParams {
   reportId: string

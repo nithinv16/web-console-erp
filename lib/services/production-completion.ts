@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Production Completion Service
  * 
@@ -9,6 +8,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { ApiError, ErrorCode } from '@/lib/utils/errors';
 
 export interface FinishedGoodsReceipt {
   id: string;
@@ -395,8 +395,28 @@ export class ProductionCompletionService {
         input.batch_number
       );
 
-      // 6. Update work order status and actual cost
-      await this.supabase
+      // Completion is now GATED on the finished goods actually reaching stock.
+      // Previously the work order was marked 'completed' even when this returned
+      // false, so production could be reported complete with no inventory to show
+      // for it. Leave the order open so the operation can be retried.
+      //
+      // NOTE: this service writes to `production_orders`, whereas the transactional
+      // erp_complete_production() function targets `work_orders`. Those two tables
+      // are competing definitions of the same concept; consolidate them and then
+      // move this method onto the RPC so the stock receipt and the status change
+      // share a single transaction.
+      if (!inventoryUpdated) {
+        throw new ApiError(
+          ErrorCode.DATABASE_ERROR,
+          'Finished goods could not be added to inventory; the work order was left open for retry',
+          { workOrderId, warehouseId: input.warehouse_id }
+        );
+      }
+
+      // 6. Update work order status and actual cost.
+      // Only transition from a non-terminal status, so a concurrent completion
+      // cannot be applied twice.
+      const { data: statusUpdate, error: statusError } = await this.supabase
         .from('production_orders')
         .update({
           status: 'completed',
@@ -404,7 +424,25 @@ export class ProductionCompletionService {
           quantity_produced: input.quantity_accepted,
           actual_cost: productionCost?.total_cost,
         })
-        .eq('id', workOrderId);
+        .eq('id', workOrderId)
+        .neq('status', 'completed')
+        .select('id');
+
+      if (statusError) {
+        throw new ApiError(
+          ErrorCode.DATABASE_ERROR,
+          'Finished goods were received but the work order status could not be updated; please reconcile this work order',
+          { originalError: statusError, workOrderId }
+        );
+      }
+
+      if (!statusUpdate || statusUpdate.length === 0) {
+        throw new ApiError(
+          ErrorCode.CONFLICT,
+          'Work order was completed concurrently; please review before retrying',
+          { workOrderId }
+        );
+      }
 
       const summary: ProductionCompletionSummary = {
         work_order: workOrder,

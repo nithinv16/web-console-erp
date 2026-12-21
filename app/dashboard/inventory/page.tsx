@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -38,6 +37,7 @@ import {
   Category,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { InventoryAnalyticsService } from '@/lib/services/inventory-analytics'
 import { WarehouseService } from '@/lib/services/warehouse'
 import { createClient } from '@/lib/supabase'
@@ -83,6 +83,9 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#FF6B9D'
 
 export default function InventoryAnalyticsDashboardPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tabValue, setTabValue] = useState(0)
@@ -103,13 +106,13 @@ export default function InventoryAnalyticsDashboardPage() {
   const warehouseService = new WarehouseService()
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadAnalyticsData()
     }
-  }, [user?.company_id, selectedWarehouse, periodDays])
+  }, [sellerId, selectedWarehouse, periodDays])
 
   const loadAnalyticsData = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
@@ -118,7 +121,7 @@ export default function InventoryAnalyticsDashboardPage() {
       const warehouseId = selectedWarehouse === 'all' ? undefined : selectedWarehouse
 
       // Load warehouses
-      const warehousesData = await warehouseService.getByCompany(user.company_id)
+      const warehousesData = await warehouseService.getByCompany(sellerId)
       setWarehouses(warehousesData)
 
       // Load all analytics data
@@ -130,12 +133,12 @@ export default function InventoryAnalyticsDashboardPage() {
         agingData,
         trendsData,
       ] = await Promise.all([
-        analyticsService.getAnalyticsSummary(user.company_id, warehouseId),
-        analyticsService.getStockTurnoverAnalysis(user.company_id, warehouseId, periodDays),
-        analyticsService.getABCAnalysis(user.company_id, warehouseId),
-        analyticsService.getSlowMovingStock(user.company_id, warehouseId),
-        analyticsService.getInventoryAging(user.company_id, warehouseId),
-        analyticsService.getValuationTrends(user.company_id, warehouseId, 6),
+        analyticsService.getAnalyticsSummary(sellerId, warehouseId),
+        analyticsService.getStockTurnoverAnalysis(sellerId, warehouseId, periodDays),
+        analyticsService.getABCAnalysis(sellerId, warehouseId),
+        analyticsService.getSlowMovingStock(sellerId, warehouseId),
+        analyticsService.getInventoryAging(sellerId, warehouseId),
+        analyticsService.getValuationTrends(sellerId, warehouseId, 6),
       ])
 
       setSummary(summaryData)

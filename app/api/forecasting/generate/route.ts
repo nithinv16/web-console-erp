@@ -1,7 +1,7 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { ForecastingService } from '@/lib/services/forecasting/forecasting-service';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * Generate demand forecast for a product
@@ -51,7 +51,7 @@ export async function POST(request: NextRequest) {
     } catch (error: any) {
         console.error('Error generating forecast:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to generate forecast' },
+            { error: publicErrorMessage(error, 'Failed to generate forecast') },
             { status: 500 }
         );
     }

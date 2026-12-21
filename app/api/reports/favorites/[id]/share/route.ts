@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Favorite Sharing API Routes
  * 
@@ -9,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export const dynamic = 'force-dynamic'
 
@@ -18,7 +18,7 @@ export const dynamic = 'force-dynamic'
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient()
@@ -47,7 +47,7 @@ export async function POST(
     const { data: favorite, error: favoriteError } = await supabase
       .from('user_favorite_reports')
       .select('id, user_id')
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .eq('user_id', user.id)
       .single()
 
@@ -62,7 +62,7 @@ export async function POST(
     await supabase
       .from('user_favorite_reports')
       .update({ is_shared: true })
-      .eq('id', params.id)
+      .eq('id', (await params).id)
 
     // Create sharing records
     const sharingRecords = []
@@ -70,7 +70,7 @@ export async function POST(
     if (sharedWithUserIds && Array.isArray(sharedWithUserIds)) {
       for (const userId of sharedWithUserIds) {
         sharingRecords.push({
-          favorite_id: params.id,
+          favorite_id: (await params).id,
           shared_by_user_id: user.id,
           shared_with_user_id: userId,
           access_level: accessLevel,
@@ -81,7 +81,7 @@ export async function POST(
     if (sharedWithTeamIds && Array.isArray(sharedWithTeamIds)) {
       for (const teamId of sharedWithTeamIds) {
         sharingRecords.push({
-          favorite_id: params.id,
+          favorite_id: (await params).id,
           shared_by_user_id: user.id,
           shared_with_team_id: teamId,
           access_level: accessLevel,
@@ -120,7 +120,7 @@ export async function POST(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }
@@ -138,7 +138,7 @@ export async function POST(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient()
@@ -156,7 +156,7 @@ export async function DELETE(
     const { data: favorite, error: favoriteError } = await supabase
       .from('user_favorite_reports')
       .select('id, user_id')
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .eq('user_id', user.id)
       .single()
 
@@ -171,14 +171,14 @@ export async function DELETE(
     await supabase
       .from('shared_report_favorites')
       .delete()
-      .eq('favorite_id', params.id)
+      .eq('favorite_id', (await params).id)
       .eq('shared_by_user_id', user.id)
 
     // Update favorite to mark as not shared
     await supabase
       .from('user_favorite_reports')
       .update({ is_shared: false })
-      .eq('id', params.id)
+      .eq('id', (await params).id)
 
     return NextResponse.json({
       success: true,
@@ -189,7 +189,7 @@ export async function DELETE(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       )
     }

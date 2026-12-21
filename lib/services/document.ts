@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Document Service
  * 
@@ -16,6 +15,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { BaseService } from './base';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { randomUUID, safeFileExtension } from '@/lib/utils/secure-random';
 import {
   DocumentAttachment,
   DocumentAccessLog,
@@ -26,6 +26,7 @@ import {
   DocumentVersion,
   DocumentAccessType,
 } from '@/types/erp';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 export class DocumentService extends BaseService<DocumentAttachment> {
   private readonly STORAGE_BUCKET = 'documents';
@@ -72,9 +73,9 @@ export class DocumentService extends BaseService<DocumentAttachment> {
       this.validateFile(file);
 
       // Generate unique file path
-      const fileExtension = file.name.split('.').pop() || '';
+      const fileExtension = safeFileExtension(file.name);
       const timestamp = Date.now();
-      const randomString = Math.random().toString(36).substring(7);
+      const randomString = randomUUID();
       const storagePath = `${companyId}/${timestamp}-${randomString}.${fileExtension}`;
 
       // Upload file to Supabase Storage
@@ -155,9 +156,9 @@ export class DocumentService extends BaseService<DocumentAttachment> {
       this.validateFile(file);
 
       // Generate unique file path
-      const fileExtension = file.name.split('.').pop() || '';
+      const fileExtension = safeFileExtension(file.name);
       const timestamp = Date.now();
-      const randomString = Math.random().toString(36).substring(7);
+      const randomString = randomUUID();
       const storagePath = `${companyId}/${timestamp}-${randomString}.${fileExtension}`;
 
       // Upload new file
@@ -459,7 +460,7 @@ export class DocumentService extends BaseService<DocumentAttachment> {
       const { data, error } = await this.supabase
         .from(this.tableName)
         .select('id, version, file_name, file_size, uploaded_by, created_at, is_latest_version')
-        .or(`id.eq.${parentId},parent_document_id.eq.${parentId}`)
+        .or(`id.eq.${escapeOrValue(parentId)},parent_document_id.eq.${escapeOrValue(parentId)}`)
         .order('version', { ascending: false });
 
       if (error) {

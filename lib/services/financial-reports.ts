@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Financial Reports Service
  * 
@@ -13,13 +12,11 @@
  * Requirements: 8.6, 11.4, 11.6, 11.7
  */
 
-import { createClient } from '@supabase/supabase-js';
-import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { createClient as createSessionClient } from '@/lib/supabase';
+import { ApiError, ErrorCode, NotImplementedError } from '@/lib/utils/errors';
+import { buildCsv } from '@/lib/utils/csv';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface ProfitLossReport {
   company_id: string;
@@ -669,32 +666,53 @@ export class FinancialReportsService {
   }
 
   private async exportToPDF(
-    report: any,
-    options: ReportExportOptions
+    _report: any,
+    _options: ReportExportOptions
   ): Promise<Blob> {
-    // TODO: Implement PDF export using a library like jsPDF or pdfmake
-    // This is a placeholder that returns a simple text blob
-    const content = JSON.stringify(report, null, 2);
-    return new Blob([content], { type: 'application/pdf' });
+    // Previously returned the report JSON labelled as application/pdf.
+    throw new NotImplementedError('PDF export of financial statements is not implemented; export as CSV');
   }
-
   private async exportToExcel(
-    report: any,
-    options: ReportExportOptions
+    _report: any,
+    _options: ReportExportOptions
   ): Promise<Blob> {
-    // TODO: Implement Excel export using a library like xlsx or exceljs
-    // This is a placeholder that returns a simple text blob
-    const content = JSON.stringify(report, null, 2);
-    return new Blob([content], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    // Previously returned the report JSON labelled as an .xlsx file.
+    throw new NotImplementedError('Excel export of financial statements is not implemented; export as CSV');
   }
-
   private async exportToCSV(report: any): Promise<Blob> {
-    // TODO: Implement CSV export
-    // This is a placeholder that returns a simple text blob
-    const content = JSON.stringify(report, null, 2);
-    return new Blob([content], { type: 'text/csv' });
+    const rows: unknown[][] = [];
+    const meta: Array<[string, unknown]> = [
+      ['Period start', report.period_start],
+      ['Period end', report.period_end],
+      ['As of', report.as_of_date],
+      ['Generated at', report.generated_at],
+    ];
+    meta.forEach(([label, value]) => {
+      if (value !== undefined && value !== null) rows.push([label, value]);
+    });
+    rows.push([]);
+    rows.push(['Section', 'Account code', 'Account / description', 'Amount']);
+    const label = (key: string) =>
+      key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    for (const [key, value] of Object.entries(report ?? {})) {
+      if (value && typeof value === 'object' && 'total' in (value as any)) {
+        const section = value as any;
+        const lines: any[] = section.accounts ?? section.items ?? [];
+        for (const line of lines) {
+          rows.push([
+            label(key),
+            line.account_code ?? '',
+            line.account_name ?? line.description ?? '',
+            line.amount,
+          ]);
+        }
+        rows.push([label(key), '', 'Total', section.total]);
+      } else if (typeof value === 'number') {
+        rows.push([label(key), '', '', value]);
+      }
+    }
+    return new Blob([buildCsv(rows)], { type: 'text/csv;charset=utf-8' });
   }
 }
-
 // Export singleton instance
 export const financialReportsService = new FinancialReportsService();

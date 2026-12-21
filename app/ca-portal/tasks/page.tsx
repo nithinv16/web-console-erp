@@ -1,7 +1,6 @@
-// @ts-nocheck
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import {
   Box,
   Container,
@@ -58,7 +57,7 @@ interface FilingTask {
   has_corrections: boolean;
 }
 
-export default function CATasksPage() {
+function CATasksPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [loading, setLoading] = useState(true);
@@ -351,5 +350,18 @@ export default function CATasksPage() {
         </CardContent>
       </Card>
     </Container>
+  );
+}
+
+/**
+ * useSearchParams() forces a client-side bailout, which Next.js requires to sit
+ * inside a Suspense boundary. Without it this route failed production
+ * prerendering with "useSearchParams() should be wrapped in a suspense boundary".
+ */
+export default function CATasksPage() {
+  return (
+    <Suspense fallback={null}>
+      <CATasksPageContent />
+    </Suspense>
   );
 }

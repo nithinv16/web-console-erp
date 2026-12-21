@@ -7,9 +7,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@/lib/api/client'
+import { authenticateRequest, createApiClient } from '@/lib/middleware/api-auth'
 import { SalesOrderService } from '@/lib/services/sales-order'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/v1/orders/:id
@@ -17,36 +18,25 @@ import { ApiError, ErrorCode } from '@/lib/utils/errors'
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createServerClient()
-    
-    // Verify authentication
-    const { data: { session }, error: authError } = await supabase.auth.getSession()
-    if (authError || !session) {
-      return NextResponse.json(
-        { error: 'Unauthorized', code: ErrorCode.AUTHENTICATION_ERROR },
-        { status: 401 }
-      )
+    // Seller-scoped auth (cookie session, Bearer token or API key) with the shared
+    // permission and rate-limit checks. The tenant comes from the verified caller, never
+    // from profiles.company_id (the deployed profiles table has no such column).
+    const authResult = await authenticateRequest(request, {
+      requireAuth: true,
+      rateLimit: { maxRequests: 1000, windowMs: 3600000 },
+    })
+    if (!authResult.success || !authResult.context) {
+      return authResult.response!
     }
-
-    // Get user's company_id
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id')
-      .eq('id', session.user.id)
-      .single()
-
-    if (!profile?.company_id) {
-      return NextResponse.json(
-        { error: 'Company not found', code: ErrorCode.NOT_FOUND },
-        { status: 404 }
-      )
-    }
+    const supabase = await createApiClient(request)
+    const profile = { company_id: authResult.context.companyId }
+    const session = { user: { id: authResult.context.userId ?? authResult.context.companyId } }
 
     const salesOrderService = new SalesOrderService(supabase)
-    const order = await salesOrderService.getSalesOrderById(profile.company_id, params.id)
+    const order = await salesOrderService.getSalesOrderById(profile.company_id, (await params).id)
 
     if (!order) {
       return NextResponse.json(
@@ -64,7 +54,7 @@ export async function GET(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.NOT_FOUND ? 404 : 400 }
       )
     }
@@ -82,37 +72,26 @@ export async function GET(
  */
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createServerClient()
-    
-    // Verify authentication
-    const { data: { session }, error: authError } = await supabase.auth.getSession()
-    if (authError || !session) {
-      return NextResponse.json(
-        { error: 'Unauthorized', code: ErrorCode.AUTHENTICATION_ERROR },
-        { status: 401 }
-      )
+    // Seller-scoped auth (cookie session, Bearer token or API key) with the shared
+    // permission and rate-limit checks. The tenant comes from the verified caller, never
+    // from profiles.company_id (the deployed profiles table has no such column).
+    const authResult = await authenticateRequest(request, {
+      requireAuth: true,
+      rateLimit: { maxRequests: 1000, windowMs: 3600000 },
+    })
+    if (!authResult.success || !authResult.context) {
+      return authResult.response!
     }
-
-    // Get user's company_id
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id')
-      .eq('id', session.user.id)
-      .single()
-
-    if (!profile?.company_id) {
-      return NextResponse.json(
-        { error: 'Company not found', code: ErrorCode.NOT_FOUND },
-        { status: 404 }
-      )
-    }
+    const supabase = await createApiClient(request)
+    const profile = { company_id: authResult.context.companyId }
+    const session = { user: { id: authResult.context.userId ?? authResult.context.companyId } }
 
     // Verify order belongs to user's company
     const salesOrderService = new SalesOrderService(supabase)
-    const existingOrder = await salesOrderService.getSalesOrderById(profile.company_id, params.id)
+    const existingOrder = await salesOrderService.getSalesOrderById(profile.company_id, (await params).id)
 
     if (!existingOrder) {
       return NextResponse.json(
@@ -126,7 +105,7 @@ export async function PUT(
 
     const order = await salesOrderService.updateSalesOrder(
       profile.company_id,
-      params.id,
+      (await params).id,
       {
         delivery_date: body.delivery_date,
         status: body.status,
@@ -149,7 +128,7 @@ export async function PUT(
         error.code === ErrorCode.NOT_FOUND ? 404 : 400
 
       return NextResponse.json(
-        { error: error.message, code: error.code, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: statusCode }
       )
     }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Fuzzy Match API Route
  * 
@@ -17,6 +16,7 @@ import {
   FuzzyMatcherConfig,
   getMatchStatistics 
 } from '@/lib/services/reconciliation';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export interface FuzzyMatchRequest {
   bankTransactions: BankTransaction[];
@@ -132,7 +132,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<FuzzyMatc
         autoMatchRate: 0,
         averageConfidence: 0,
       },
-      error: error instanceof Error ? error.message : 'Internal server error',
+      error: publicErrorMessage(error, 'Internal server error')
     }, { status: 500 });
   }
 }

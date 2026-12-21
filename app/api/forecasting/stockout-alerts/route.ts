@@ -1,7 +1,7 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { StockoutAlertSystem } from '@/lib/services/forecasting/stockout-alert-system';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * Get active stockout alerts
@@ -45,7 +45,7 @@ export async function GET(request: NextRequest) {
     } catch (error: any) {
         console.error('Error fetching stockout alerts:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to fetch stockout alerts' },
+            { error: publicErrorMessage(error, 'Failed to fetch stockout alerts') },
             { status: 500 }
         );
     }
@@ -97,7 +97,7 @@ export async function PATCH(request: NextRequest) {
     } catch (error: any) {
         console.error('Error updating alert:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to update alert' },
+            { error: publicErrorMessage(error, 'Failed to update alert') },
             { status: 500 }
         );
     }

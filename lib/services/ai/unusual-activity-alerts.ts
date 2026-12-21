@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Unusual Activity Alerts Service
  * 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Caching Metrics
  * 

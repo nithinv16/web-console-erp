@@ -1,47 +1,24 @@
-// @ts-nocheck
 /**
- * Model Serving Scale API Route
- * Proxies scaling requests to the Python ML service
+ * Model Serving Scale API Route (administrators only: scaling has a direct cost).
  */
-
-import { NextRequest, NextResponse } from 'next/server';
-
-const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://localhost:8000';
+import { NextRequest } from 'next/server';
+import { requireAdmin } from '@/lib/api/route-guard';
+import { invalidEndpointId, proxyToMl, readJsonBody } from '../../../_lib/ml-proxy';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { endpointId: string } }
+  { params }: { params: Promise<{ endpointId: string }> }
 ) {
-  try {
-    const { endpointId } = params;
-    const body = await request.json();
-
-    const response = await fetch(
-      `${ML_SERVICE_URL}/api/v1/serving/endpoints/${endpointId}/scale`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      }
-    );
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Unknown error' }));
-      return NextResponse.json(
-        { error: error.detail || 'Scaling failed' },
-        { status: response.status }
-      );
-    }
-
-    const data = await response.json();
-    return NextResponse.json(data);
-  } catch (error) {
-    console.error('Scaling failed:', error);
-    return NextResponse.json(
-      { error: 'Failed to connect to ML service' },
-      { status: 503 }
-    );
-  }
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
+  const { endpointId } = await params;
+  const invalid = invalidEndpointId(endpointId);
+  if (invalid) return invalid;
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return parsed.response;
+  return proxyToMl(
+    `/api/v1/serving/endpoints/${endpointId}/scale`,
+    { method: 'POST', body: parsed.body },
+    'Scaling failed'
+  );
 }

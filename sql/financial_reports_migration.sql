@@ -95,6 +95,7 @@ CREATE POLICY "Users can view report history for their company"
 
 CREATE POLICY "System can insert report history"
   ON report_history FOR INSERT
+  TO service_role
   WITH CHECK (true);
 
 -- Function to update updated_at timestamp

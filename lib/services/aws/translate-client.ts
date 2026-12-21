@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AWS Translate Client for Real Translation
  * 

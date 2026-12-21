@@ -3,6 +3,15 @@
  */
 
 import { AriaValidator } from '../aria-validator';
+import { installLayoutMock } from '@/lib/__tests__/helpers/layout-mock';
+
+// jsdom has no layout (offsetWidth/offsetHeight are always 0), which the
+// visibility checks under test rely on.
+let restoreLayout: () => void;
+beforeAll(() => {
+  restoreLayout = installLayoutMock();
+});
+afterAll(() => restoreLayout());
 
 describe('AriaValidator', () => {
   let validator: AriaValidator;

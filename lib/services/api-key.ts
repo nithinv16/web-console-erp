@@ -5,7 +5,7 @@
  * Handles generation, validation, and management of API keys for external integrations
  */
 
-import { createServerClient } from '@/lib/api/client'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import crypto from 'crypto'
 
@@ -41,9 +41,9 @@ export interface ApiKeyValidationResult {
 }
 
 export class ApiKeyService {
-  private supabase: ReturnType<typeof createServerClient>
+  private supabase: SupabaseClient
 
-  constructor(supabase: ReturnType<typeof createServerClient>) {
+  constructor(supabase: SupabaseClient) {
     this.supabase = supabase
   }
 

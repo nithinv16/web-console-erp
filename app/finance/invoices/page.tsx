@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -40,11 +39,15 @@ import {
 import { useRouter } from 'next/navigation';
 import { invoiceService, type Invoice, type InvoiceFilters } from '@/lib/services/invoice';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { formatCurrency } from '@/lib/utils/formatting';
 
 export default function InvoicesPage() {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedTab, setSelectedTab] = useState(0);
@@ -65,18 +68,18 @@ export default function InvoicesPage() {
   const [paymentReference, setPaymentReference] = useState('');
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadInvoices();
       loadStats();
     }
   }, [user, filters]);
 
   const loadInvoices = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
-      const data = await invoiceService.getInvoices(user.company_id, filters);
+      const data = await invoiceService.getInvoices(sellerId, filters);
       setInvoices(data);
     } catch (error) {
       console.error('Error loading invoices:', error);
@@ -86,11 +89,11 @@ export default function InvoicesPage() {
   };
 
   const loadStats = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       const invoiceType = filters.invoice_type || 'sales';
-      const data = await invoiceService.getInvoiceStats(user.company_id, invoiceType);
+      const data = await invoiceService.getInvoiceStats(sellerId, invoiceType);
       setStats(data);
     } catch (error) {
       console.error('Error loading stats:', error);

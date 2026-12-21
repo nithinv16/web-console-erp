@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'

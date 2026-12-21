@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Box,
   AppBar,
@@ -42,7 +42,17 @@ export default function MainLayout({ children, title }: MainLayoutProps) {
   
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-
+  // useMediaQuery reports `false` during SSR/hydration and the real value after mount,
+  // so the initial state above is the desktop one. Re-render once after mount and keep
+  // the drawer in sync with the breakpoint: open on desktop, closed on phones/tablets
+  // (otherwise the temporary drawer covers the page on first load).
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
+  useEffect(() => {
+    if (hydrated) setSidebarOpen(!isMobile);
+  }, [isMobile, hydrated]);
   const handleSidebarToggle = () => {
     setSidebarOpen(!sidebarOpen);
   };
@@ -57,8 +67,9 @@ export default function MainLayout({ children, title }: MainLayoutProps) {
 
   const handleSignOut = async () => {
     try {
-      await signOut();
-      router.push('/login');
+      const signedOut = await signOut();
+      // false = the user cancelled (unsynced bills) or sign-out failed: stay put.
+      if (signedOut !== false) router.push('/login');
     } catch (error) {
       toast.error('Failed to sign out');
     }

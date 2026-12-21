@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState, useEffect } from 'react'
 import {
@@ -29,13 +28,19 @@ import {
   TrendingDown,
   ShoppingCart,
   Inventory,
-  AttachMoney,
+  CurrencyRupee,
   People,
   ArrowBack,
   Refresh
 } from '@mui/icons-material'
 import { useAuth } from '../../../contexts/AuthContext'
 import { createClient } from '../../../lib/supabase'
+import {
+  buyerDisplayName,
+  buyerIdOf,
+  fetchBuyerProfiles,
+  orderLineItems,
+} from '../../../lib/repositories/order-buyers'
 import { useRouter } from 'next/navigation'
 import {
   LineChart,
@@ -119,10 +124,13 @@ export default function Analytics() {
       startDate.setDate(startDate.getDate() - daysAgo)
       const startDateStr = startDate.toISOString().split('T')[0]
 
-      // Fetch total revenue and orders
-      const { data: ordersData, error: ordersError } = await supabase
+      // One read of the period's orders. Buyer = orders.user_id (retailer_id on a few
+      // legacy rows), joined to profiles in memory: there is no FK to embed through.
+      // Line items are the orders.items JSONB (there is no order_items column).
+      const ORDER_COLUMNS = 'id, status, total_amount, created_at, items, user_id, retailer_id'
+      const { data: periodOrders, error: ordersError } = await supabase
         .from('orders')
-        .select('total_amount, created_at, status')
+        .select(ORDER_COLUMNS)
         .eq('seller_id', user?.id)
         .gte('created_at', startDateStr)
 
@@ -136,63 +144,43 @@ export default function Analytics() {
 
       if (productsError) throw productsError
 
-      // Fetch customers count
-      const { data: customersData, error: customersError } = await supabase
-        .from('orders')
-        .select('retailer_id')
-        .eq('seller_id', user?.id)
-        .gte('created_at', startDateStr)
+      // Rejected and cancelled orders are not sales: leave them out of every figure.
+      const isSale = (o: any) => !['cancelled', 'rejected'].includes(String(o.status))
+      const ordersData = (periodOrders || []).filter(isSale)
 
-      if (customersError) throw customersError
-
-      // Process top products from orders items
       const topProductsData: any[] = []
-      ordersData?.forEach((order: any) => {
-        if (order.order_items && Array.isArray(order.order_items)) {
-          order.order_items.forEach((item: any) => {
-            topProductsData.push({
-              product_id: item.product_id || item.id,
-              quantity: item.quantity,
-              price: item.price,
-              name: item.name
-            })
+      ordersData.forEach((order: any) => {
+        const raw = Array.isArray(order.items) ? order.items : []
+        orderLineItems(order).forEach((item, i) => {
+          topProductsData.push({
+            product_id: raw[i]?.product_id || item.name,
+            quantity: item.quantity,
+            price: item.price ?? 0,
+            name: item.name
           })
-        }
+        })
       })
 
-      // Fetch top customers
-      const { data: topCustomersData, error: topCustomersError } = await supabase
-        .from('orders')
-        .select(`
-          retailer_id,
-          total_amount,
-          profiles!retailer_id(business_name)
-        `)
-        .eq('seller_id', user?.id)
-        .gte('created_at', startDateStr)
-
-      if (topCustomersError) throw topCustomersError
-
-      // Process data
-      const totalRevenue = ordersData?.reduce((sum, order) => sum + (order.total_amount || 0), 0) || 0
-      const totalOrders = ordersData?.length || 0
+      const totalRevenue = ordersData.reduce((sum, order: any) => sum + (Number(order.total_amount) || 0), 0)
+      const totalOrders = ordersData.length
       const totalProducts = productsData?.length || 0
-      const uniqueCustomers = new Set(customersData?.map(order => order.retailer_id)).size
+      const uniqueCustomers = new Set(ordersData.map((order: any) => buyerIdOf(order)).filter(Boolean)).size
 
       // Calculate growth (compare with previous period)
       const prevStartDate = new Date(startDate)
       prevStartDate.setDate(prevStartDate.getDate() - daysAgo)
       const prevStartDateStr = prevStartDate.toISOString().split('T')[0]
 
-      const { data: prevOrdersData } = await supabase
+      const { data: prevOrdersRaw } = await supabase
         .from('orders')
-        .select('total_amount')
+        .select('total_amount, status')
         .eq('seller_id', user?.id)
         .gte('created_at', prevStartDateStr)
         .lt('created_at', startDateStr)
+      const prevOrdersData = (prevOrdersRaw || []).filter(isSale)
 
-      const prevRevenue = prevOrdersData?.reduce((sum, order) => sum + (order.total_amount || 0), 0) || 0
-      const prevOrders = prevOrdersData?.length || 0
+      const prevRevenue = prevOrdersData.reduce((sum, order: any) => sum + (Number(order.total_amount) || 0), 0)
+      const prevOrders = prevOrdersData.length
 
       const revenueGrowth = prevRevenue > 0 ? ((totalRevenue - prevRevenue) / prevRevenue) * 100 : 0
       const ordersGrowth = prevOrders > 0 ? ((totalOrders - prevOrders) / prevOrders) * 100 : 0
@@ -227,11 +215,13 @@ export default function Analytics() {
         .slice(0, 5)
 
       // Process top customers
+      const buyers = await fetchBuyerProfiles(supabase, ordersData)
       const customerStats = new Map()
-      topCustomersData?.forEach(order => {
-        const customerId = order.retailer_id
-        const customerName = (order.profiles as any)?.business_name || 'Unknown'
-        const amount = order.total_amount || 0
+      ordersData.forEach((order: any) => {
+        const customerId = buyerIdOf(order)
+        if (!customerId) return
+        const customerName = buyerDisplayName(buyers.get(customerId))
+        const amount = Number(order.total_amount) || 0
 
         if (customerStats.has(customerId)) {
           const existing = customerStats.get(customerId)
@@ -261,11 +251,11 @@ export default function Analytics() {
         date.setDate(date.getDate() - i)
         const dateStr = date.toISOString().split('T')[0]
         
-        const dayOrders = ordersData?.filter(order => 
+        const dayOrders = ordersData.filter((order: any) =>
           order.created_at?.startsWith(dateStr)
-        ) || []
-        
-        const dayRevenue = dayOrders.reduce((sum, order) => sum + (order.total_amount || 0), 0)
+        )
+
+        const dayRevenue = dayOrders.reduce((sum, order: any) => sum + (Number(order.total_amount) || 0), 0)
         
         revenueChart.push({
           date: date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
@@ -292,9 +282,10 @@ export default function Analytics() {
         count
       }))
 
-      // Generate order status chart
+      // Order status chart: every order of the period, rejected and cancelled included.
+      const allPeriodOrders = periodOrders || []
       const statusStats = new Map()
-      ordersData?.forEach(order => {
+      allPeriodOrders.forEach((order: any) => {
         const status = order.status || 'pending'
         statusStats.set(status, (statusStats.get(status) || 0) + 1)
       })
@@ -302,7 +293,7 @@ export default function Analytics() {
       const orderStatusChart = Array.from(statusStats.entries()).map(([status, count]) => ({
         status: status.charAt(0).toUpperCase() + status.slice(1),
         count,
-        percentage: totalOrders > 0 ? (count / totalOrders) * 100 : 0
+        percentage: allPeriodOrders.length > 0 ? (count / allPeriodOrders.length) * 100 : 0
       }))
 
       setAnalyticsData({
@@ -431,7 +422,7 @@ export default function Analytics() {
                       </Typography>
                       {formatGrowth(analyticsData.revenueGrowth)}
                     </Box>
-                    <AttachMoney sx={{ fontSize: 40, color: 'primary.main' }} />
+                    <CurrencyRupee sx={{ fontSize: 40, color: 'primary.main' }} />
                   </Box>
                 </CardContent>
               </Card>

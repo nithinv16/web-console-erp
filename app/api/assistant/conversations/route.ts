@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AI Assistant Conversations List API
  * 
@@ -58,7 +57,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Get conversations error:', error);
     return NextResponse.json(
-      { error: 'Failed to retrieve conversations', details: error instanceof Error ? error.message : 'Unknown error' },
+      { error: 'Failed to retrieve conversations', details: undefined },
       { status: 500 }
     );
   }

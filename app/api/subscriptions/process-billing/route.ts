@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Process Subscription Billing
  * Generates invoices for subscriptions due for billing
@@ -7,21 +6,14 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireCronSecret } from '@/lib/api/route-guard';
 import { subscriptionBillingService } from '@/lib/services/subscription-billing';
 
 export async function POST(request: NextRequest) {
   try {
-    // Verify cron secret to prevent unauthorized access
-    const authHeader = request.headers.get('authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
+    // Fails closed: 503 when CRON_SECRET is unset, 401 on a missing/wrong secret.
+    const cronAuthError = requireCronSecret(request);
+    if (cronAuthError) return cronAuthError;
     // Generate invoices for all due subscriptions
     const results = await subscriptionBillingService.generateDueInvoices();
 
@@ -33,7 +25,8 @@ export async function POST(request: NextRequest) {
       invoice_generation: {
         success: results.success,
         failed: results.failed,
-        errors: results.errors
+        // Per-item error strings stay in the server log; only the count is returned.
+        errors: Array.isArray(results.errors) ? results.errors.length : 0
       },
       payment_retry: {
         success: retryResults.success,
@@ -46,31 +39,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error: 'Failed to process subscription billing',
-        details: error instanceof Error ? error.message : 'Unknown error'
-      },
-      { status: 500 }
-    );
-  }
-}
-
-// Allow GET for manual testing
-export async function GET(request: NextRequest) {
-  try {
-    const results = await subscriptionBillingService.generateDueInvoices();
-    const retryResults = await subscriptionBillingService.retryFailedPayments();
-
-    return NextResponse.json({
-      success: true,
-      invoice_generation: results,
-      payment_retry: retryResults,
-      timestamp: new Date().toISOString()
-    });
-  } catch (error) {
-    console.error('Subscription billing error:', error);
-    return NextResponse.json(
-      {
-        error: 'Failed to process subscription billing',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

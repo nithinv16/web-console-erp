@@ -46,6 +46,11 @@ export enum ErrorCode {
   INTERNAL_ERROR = 'INTERNAL_ERROR',
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
   TIMEOUT = 'TIMEOUT',
+  // Integration errors
+  /** A feature needs an external integration (credentials/config) that is not set up. */
+  NOT_CONFIGURED = 'NOT_CONFIGURED',
+  /** A feature is declared but has no real implementation yet. */
+  NOT_IMPLEMENTED = 'NOT_IMPLEMENTED',
 }
 
 /**
@@ -116,7 +121,10 @@ export class ApiError extends Error {
         return 502
 
       case ErrorCode.SERVICE_UNAVAILABLE:
+      case ErrorCode.NOT_CONFIGURED:
         return 503
+      case ErrorCode.NOT_IMPLEMENTED:
+        return 501
 
       case ErrorCode.DATABASE_ERROR:
       case ErrorCode.QUERY_FAILED:
@@ -201,6 +209,26 @@ export class BusinessRuleError extends ApiError {
   }
 }
 
+/**
+ * Not Configured Error - an external integration (gateway, portal, email
+ * provider, ...) required by this feature has not been configured. Thrown
+ * instead of returning fabricated success/data.
+ */
+export class NotConfiguredError extends ApiError {
+  constructor(message: string, details?: Record<string, any>) {
+    super(ErrorCode.NOT_CONFIGURED, message, details, 503)
+    this.name = 'NotConfiguredError'
+  }
+}
+/**
+ * Not Implemented Error - the operation has no real implementation.
+ */
+export class NotImplementedError extends ApiError {
+  constructor(message: string, details?: Record<string, any>) {
+    super(ErrorCode.NOT_IMPLEMENTED, message, details, 501)
+    this.name = 'NotImplementedError'
+  }
+}
 /**
  * Error handler utility function
  */

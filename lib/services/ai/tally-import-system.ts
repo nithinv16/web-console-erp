@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tally Import System
  * 

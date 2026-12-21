@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Query Optimization Service
  * Provides utilities for database query optimization, monitoring, and maintenance

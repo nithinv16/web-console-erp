@@ -282,7 +282,7 @@ Get key rotation statistics.
 ### Key Storage
 
 **Master Key:**
-- Stored in environment variable `ENCRYPTION_MASTER_KEY`
+- Stored in environment variable `ENCRYPTION_KEY`
 - Never stored in database or logs
 - Should be stored in secure secrets manager in production
 - Different keys for dev/staging/production
@@ -355,7 +355,7 @@ Get key rotation statistics.
 ### Common Errors
 
 **"Master key not initialized"**
-- Cause: ENCRYPTION_MASTER_KEY not set
+- Cause: ENCRYPTION_KEY not set
 - Solution: Set environment variable
 
 **"Failed to encrypt data"**

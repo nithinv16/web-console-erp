@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * WhatsApp Payment Reminders Service
  * 

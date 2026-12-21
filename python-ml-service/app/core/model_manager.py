@@ -10,6 +10,12 @@ from datetime import datetime
 import asyncio
 
 from app.config import settings
+from app.core.security import (
+    validate_model_name,
+    safe_join,
+    record_trusted_model,
+    verify_trusted_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +45,12 @@ class ModelManager:
         model_type: str,
         model_path: Optional[str] = None
     ) -> Any:
-        """Load a model from disk"""
-        
+        """Load a model from disk.
+
+        Only files this service saved itself (sha256 recorded in the model manifest at save
+        time) are unpickled: joblib.load executes arbitrary code from the file.
+        """
+        validate_model_name(model_name)
         # Check if model is already loaded
         if model_name in self.models:
             logger.info(f"Using cached model: {model_name}")
@@ -55,11 +65,13 @@ class ModelManager:
         # Load model
         try:
             if model_path is None:
-                model_path = os.path.join(settings.MODEL_PATH, f"{model_name}.pkl")
-            
+                model_path = safe_join(settings.MODEL_PATH, f"{model_name}.pkl")
+            else:
+                # Explicit paths must still live directly under MODEL_PATH.
+                model_path = safe_join(settings.MODEL_PATH, os.path.basename(model_path))
             if not os.path.exists(model_path):
-                raise FileNotFoundError(f"Model file not found: {model_path}")
-            
+                raise FileNotFoundError(f"Model file not found: {model_name}")
+            verify_trusted_model(settings.MODEL_PATH, model_path)
             logger.info(f"Loading model: {model_name} from {model_path}")
             model = joblib.load(model_path)
             
@@ -87,13 +99,14 @@ class ModelManager:
         model_type: str,
         metadata: Optional[Dict[str, Any]] = None
     ) -> str:
-        """Save a model to disk"""
-        
+        """Save a model to disk and record its sha256 as trusted."""
+        validate_model_name(model_name)
         try:
-            model_path = os.path.join(settings.MODEL_PATH, f"{model_name}.pkl")
-            
+            os.makedirs(settings.MODEL_PATH, exist_ok=True)
+            model_path = safe_join(settings.MODEL_PATH, f"{model_name}.pkl")
             logger.info(f"Saving model: {model_name} to {model_path}")
             joblib.dump(model, model_path)
+            record_trusted_model(settings.MODEL_PATH, model_path)
             
             # Update cache
             self.models[model_name] = model

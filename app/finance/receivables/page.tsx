@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -39,6 +38,7 @@ import {
   FilterList as FilterIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { accountsReceivableService, CustomerInvoice, AgingReport } from '@/lib/services/accounts-receivable';
 import { formatCurrency, formatDate } from '@/lib/utils/formatting';
 
@@ -59,6 +59,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function ReceivablesPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [invoices, setInvoices] = useState<CustomerInvoice[]>([]);
   const [agingReport, setAgingReport] = useState<AgingReport[]>([]);
@@ -85,7 +88,7 @@ export default function ReceivablesPage() {
   }, [user, statusFilter, customerFilter, dateFromFilter, dateToFilter]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
@@ -98,8 +101,8 @@ export default function ReceivablesPage() {
       if (dateToFilter) filters.to_date = dateToFilter;
 
       const [invoicesData, agingData] = await Promise.all([
-        accountsReceivableService.getInvoices(user.company_id, filters),
-        accountsReceivableService.getAgingReport(user.company_id),
+        accountsReceivableService.getInvoices(sellerId, filters),
+        accountsReceivableService.getAgingReport(sellerId),
       ]);
 
       setInvoices(invoicesData);
@@ -130,7 +133,7 @@ export default function ReceivablesPage() {
   };
 
   const handleRecordPayment = async () => {
-    if (!user?.company_id || !user?.id || !selectedInvoice) return;
+    if (!sellerId || !user?.id || !selectedInvoice) return;
 
     try {
       const amount = parseFloat(paymentAmount);
@@ -145,7 +148,7 @@ export default function ReceivablesPage() {
       }
 
       await accountsReceivableService.recordPayment({
-        company_id: user.company_id,
+        company_id: sellerId,
         customer_id: selectedInvoice.customer_id,
         payment_date: paymentDate,
         amount,
@@ -172,10 +175,10 @@ export default function ReceivablesPage() {
   };
 
   const handleSendReminders = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
-      const count = await accountsReceivableService.sendPaymentReminders(user.company_id);
+      const count = await accountsReceivableService.sendPaymentReminders(sellerId);
       setSuccess(`Sent ${count} payment reminders`);
     } catch (err: any) {
       setError(err.message || 'Failed to send reminders');
@@ -183,10 +186,10 @@ export default function ReceivablesPage() {
   };
 
   const handleMarkOverdue = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
-      const count = await accountsReceivableService.markOverdueInvoices(user.company_id);
+      const count = await accountsReceivableService.markOverdueInvoices(sellerId);
       setSuccess(`Marked ${count} invoices as overdue`);
       loadData();
     } catch (err: any) {

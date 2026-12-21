@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Excel Import System
  * 
@@ -68,17 +67,27 @@ export class ExcelImportSystem {
   private XLSX: any = null;
 
   /**
-   * Initialize XLSX library
+   * Initialize the XLSX library.
+   *
+   * NOTE: the `xlsx` (SheetJS on npm) dependency was intentionally removed from
+   * this project: it carries unfixed prototype-pollution and ReDoS advisories and
+   * no patched npm release is available. This module has no route or UI consumer,
+   * so it was left in place rather than rewritten, and it fails loudly here.
+   *
+   * To re-enable it, port these call sites to `exceljs` (already a dependency, and
+   * used by lib/services/migration/bank-statement-parser.ts) rather than
+   * re-adding `xlsx`.
    */
   private async initXLSX(): Promise<void> {
     if (!this.XLSX) {
       try {
-        // @ts-ignore - xlsx is an optional dependency
+        // @ts-ignore - resolved dynamically; intentionally not a declared dependency
         this.XLSX = await import('xlsx');
       } catch (error) {
         throw new ApiError(
           ErrorCode.VALIDATION_ERROR,
-          'Excel library not available. Please install xlsx package.'
+          'Excel import is unavailable: the xlsx package was removed for security. ' +
+          'Port this feature to exceljs to re-enable it.'
         );
       }
     }

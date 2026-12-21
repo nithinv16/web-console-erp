@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Split Payment Handler for Bank Reconciliation
  * 
@@ -633,12 +632,14 @@ export class SplitPaymentHandler {
 
     for (const allocation of suggestion.allocations) {
       try {
-        // In a real implementation, this would update the database
-        // For now, we simulate the allocation
+        // Nothing is written to the database here, so never report the
+        // allocation as applied. Record each invoice payment through
+        // erp_record_payment instead.
         results.push({
           invoiceId: allocation.invoiceId,
           amount: allocation.allocatedAmount,
-          status: 'applied',
+          status: 'failed',
+          error: 'NOT_IMPLEMENTED: applying split allocations is not implemented; record the payment on each invoice',
         });
       } catch (error) {
         results.push({

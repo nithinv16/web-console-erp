@@ -1,4 +1,4 @@
-// @ts-nocheck - Supabase types not fully defined for all tables
+// @ts-nocheck
 /**
  * Smart Defaults and Auto-Fill Service
  * 
@@ -9,6 +9,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 
 // ============================================================================
 // Types and Interfaces
@@ -97,7 +98,7 @@ interface Product {
   sku: string;
   hsn_code?: string;
   price: number;
-  stock_quantity: number;
+  stock_available: number;
   category?: string;
 }
 
@@ -138,11 +139,12 @@ export class SmartDefaultsService {
     try {
       // Fetch customers from profiles table (retailers) - this is the actual customer data
       // The 'customers' table with company_id doesn't exist in the current schema
+      const safeInput = sanitizePostgRestFilterValue(input);
       const { data: customers, error } = await this.supabase
         .from('profiles')
         .select('id, phone_number, email, business_name, business_details, role, created_at')
         .eq('role', 'retailer')
-        .or(`business_name.ilike.%${input}%,phone_number.ilike.%${input}%,email.ilike.%${input}%`)
+        .or(`business_name.ilike.%${safeInput}%,phone_number.ilike.%${safeInput}%,email.ilike.%${safeInput}%`)
         .limit(20);
 
       if (error) throw error;
@@ -281,8 +283,10 @@ export class SmartDefaultsService {
       // Get all products
       const { data: allProducts, error } = await this.supabase
         .from('products')
-        .select('id, name, sku, hsn_code, price, stock_quantity, category')
-        .gt('stock_quantity', 0)
+        // `sku` does not exist on `products`, so this select failed with 42703.
+        // stock_available replaces the always-NULL stock_quantity.
+        .select('id, name, hsn_code, price, stock_available, category')
+        .gt('stock_available', 0)
         .limit(50);
 
       if (error) throw error;
@@ -301,7 +305,7 @@ export class SmartDefaultsService {
           name: product.name,
           sku: product.sku,
           price: product.price,
-          stock: product.stock_quantity,
+          stock: product.stock_available,
           matchScore: frequencyScore,
           matchReason: this.getProductMatchReason(product.id, purchaseHistory, frequentProducts),
           frequencyScore

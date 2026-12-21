@@ -6,8 +6,107 @@ import { createClient } from '@/lib/supabase'
 import { User as AppUser } from '@/types'
 import { Permission, Role } from '@/types/rbac'
 import { auditService } from '@/lib/services/audit'
+import {
+  cacheUserProfile,
+  clearCachedUserProfile,
+  getCachedUserProfile,
+  isOfflineLikeError,
+} from '@/lib/services/offline-profile'
+import { offlineStorage } from '@/lib/services/offline-storage'
 import toast from 'react-hot-toast'
 import { useRouter } from 'next/navigation'
+
+/** Path the mobile app opens to hand a session over to the web console. */
+export const SSO_PATH = '/auth/sso'
+
+/** Cache Storage buckets that hold rendered pages / RSC payloads for the signed-in seller. */
+const TENANT_CACHE_NAMES = ['pages', 'rsc-payloads']
+
+/** Pages a signed-out user may stay on; anywhere else, a sign-out redirects to /login. */
+const PUBLIC_PATH_PREFIXES = ['/login', '/signup', '/auth/', '/forgot-password', '/reset-password']
+
+export interface SignOutOptions {
+  /** Skip the "unsynced bills will be lost" confirmation (caller already asked). */
+  skipConfirm?: boolean
+  /**
+   * Keep this device's offline data. Used when refusing a non-seller account at login:
+   * that account never owned the data, so a seller's unsynced bills must not be wiped.
+   */
+  keepLocalData?: boolean
+  /** Suppress the success toast. */
+  silent?: boolean
+}
+
+/** Decode a JWT payload without verifying it (the server verifies in setSession). */
+function decodeJwtPayload(token: string): Record<string, any> | null {
+  try {
+    const part = token.split('.')[1]
+    if (!part) return null
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    return JSON.parse(atob(padded))
+  } catch {
+    return null
+  }
+}
+
+/** True when the token was issued by THIS Supabase project for a signed-in user. */
+function isTokenForThisProject(payload: Record<string, any> | null): boolean {
+  if (!payload) return false
+  const base = String(process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '')
+  if (!base) return false
+  const expectedIss = `${base}/auth/v1`
+  const aud = payload.aud
+  const audOk = Array.isArray(aud) ? aud.includes('authenticated') : aud === 'authenticated'
+  return payload.iss === expectedIss && audOk && typeof payload.sub === 'string'
+}
+
+/**
+ * Wipe tenant data cached on this device: the IndexedDB offline store (products,
+ * customers, invoices, the sync queue), the cached profile rows, and the service worker's
+ * page / RSC caches. Exported so the account-switch path in SSO can reuse it.
+ *
+ * Kept on purpose: the device id and the per-seller offline invoice counters in
+ * localStorage. They are bare integers, and resetting a counter while the device id stays
+ * the same would make this device reissue invoice numbers it has already sent to the
+ * server (a duplicate the server rejects).
+ */
+export async function clearTenantLocalData(): Promise<void> {
+  clearCachedUserProfile()
+
+  try {
+    await offlineStorage.clearAll()
+  } catch (error) {
+    console.error('[Auth] Could not clear offline storage on sign-out:', error)
+  }
+
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    await Promise.all(
+      TENANT_CACHE_NAMES.map((name) =>
+        window.caches.delete(name).catch((error) => {
+          console.error(`[Auth] Could not clear cache "${name}":`, error)
+          return false
+        })
+      )
+    )
+  }
+}
+
+/**
+ * Ask before throwing away queued writes. Returns false when the user cancels.
+ */
+async function confirmDiscardUnsynced(action: string): Promise<boolean> {
+  if (typeof window === 'undefined') return true
+  const unsynced = await offlineStorage.countUnsyncedActions()
+  if (unsynced === 0) return true
+  return window.confirm(
+    `${unsynced} bill${unsynced === 1 ? '' : 's'}/change${unsynced === 1 ? '' : 's'} on this device ` +
+      `${unsynced === 1 ? 'has' : 'have'} not been synced to the server yet.\n\n` +
+      `If you ${action} now, ${unsynced === 1 ? 'it' : 'they'} will be permanently lost. ` +
+      'Connect to the internet and wait for sync to finish to keep them.\n\n' +
+      `${action.charAt(0).toUpperCase()}${action.slice(1)} anyway?`
+  )
+}
 
 interface SellerDetails {
   id: string
@@ -35,7 +134,8 @@ interface AuthContextType {
   permissions: Permission[]
   roles: Role[]
   lastActivity: Date | null
-  signOut: () => Promise<void>
+  /** Resolves true when signed out, false when the user cancelled or sign-out failed. */
+  signOut: (options?: SignOutOptions) => Promise<boolean>
   refreshUser: () => Promise<void>
   updateActivity: () => void
 }
@@ -45,6 +145,30 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined)
 // Session timeout configuration - DISABLED: Users stay logged in until manual logout
 // const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 // const ACTIVITY_CHECK_INTERVAL_MS = 60 * 1000; // Check every minute
+
+const RBAC_UNAVAILABLE_KEY = 'dukaaon:rbac-unavailable'
+
+// Remembered per browser (not per tab) for a day, so every new tab does not repeat a
+// request that is known to fail; after a day it is checked again in case RBAC ships.
+const RBAC_RECHECK_MS = 24 * 60 * 60 * 1000
+
+function readRbacUnavailable(): boolean {
+  try {
+    if (typeof window === 'undefined') return false
+    const at = Number(window.localStorage.getItem(RBAC_UNAVAILABLE_KEY) || 0)
+    return at > 0 && Date.now() - at < RBAC_RECHECK_MS
+  } catch {
+    return false
+  }
+}
+
+function markRbacUnavailable(): void {
+  try {
+    window.localStorage.setItem(RBAC_UNAVAILABLE_KEY, String(Date.now()))
+  } catch {
+    // storage unavailable: the query just runs again next time
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null)
@@ -57,16 +181,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const activityTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const activityCheckRef = useRef<NodeJS.Timeout | null>(null)
   const ssoHandledRef = useRef<boolean>(false)
+  // Latest user, for callbacks registered once (onAuthStateChange) that would otherwise
+  // read the value from the first render.
+  const userRef = useRef<AppUser | null>(null)
+  // Set while this tab is running signOut, so the SIGNED_OUT event it triggers does not
+  // redirect underneath the caller.
+  const signingOutRef = useRef<boolean>(false)
+  // User id whose secondary data (permissions, seller details) was already fetched.
+  const secondaryFetchedForRef = useRef<string | null>(null)
   const supabase = createClient()
   const router = useRouter()
 
-  // Handle SSO login from mobile app
-  // Mobile app passes tokens via URL hash: #access_token=xxx&refresh_token=xxx&type=sso
-  const handleSSOLogin = useCallback(async (): Promise<boolean> => {
-    // Only run in browser
-    if (typeof window === 'undefined') return false
+  useEffect(() => {
+    userRef.current = user
+  }, [user])
 
-    // Prevent duplicate processing
+  // Handle SSO login from the mobile app.
+  //
+  // The mobile app opens /auth/sso#access_token=...&refresh_token=...&type=sso.
+  //
+  // Accepting tokens from ANY URL hash allowed login CSRF / session fixation: a link to
+  // any page of the console carrying an attacker's tokens silently signed the victim into
+  // the attacker's account, where anything they entered went to the attacker. Now:
+  //   - only on SSO_PATH;
+  //   - only tokens issued by THIS Supabase project for an authenticated user (iss/aud);
+  //   - if a different user is already signed in here, only after explicit confirmation
+  //     (and the previous seller's local data is cleared, with the usual unsynced warning).
+  const handleSSOLogin = useCallback(async (): Promise<boolean> => {
+    if (typeof window === 'undefined') return false
     if (ssoHandledRef.current) return false
 
     const hash = window.location.hash
@@ -74,52 +216,78 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return false
     }
 
-    console.log('🔐 SSO: Detected SSO tokens in URL hash')
+    const clearHash = () =>
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+
+    if (window.location.pathname !== SSO_PATH) {
+      // Never act on tokens outside the hand-off page, and do not leave them in the URL.
+      console.warn('[Auth] Ignoring SSO tokens outside ' + SSO_PATH)
+      clearHash()
+      return false
+    }
+
     ssoHandledRef.current = true
 
     try {
       const params = new URLSearchParams(hash.substring(1))
       const accessToken = params.get('access_token')
       const refreshToken = params.get('refresh_token')
+      clearHash()
 
       if (!accessToken || !refreshToken) {
-        console.error('🔐 SSO: Missing access_token or refresh_token')
-        toast.error('SSO login failed: Invalid tokens')
+        toast.error('SSO login failed: invalid sign-in link')
         return false
       }
 
-      console.log('🔐 SSO: Setting session with tokens...')
+      const payload = decodeJwtPayload(accessToken)
+      if (!isTokenForThisProject(payload)) {
+        console.error('[Auth] SSO token was not issued for this project')
+        toast.error('SSO login failed: this sign-in link is not for this console')
+        return false
+      }
+
+      const { data: current } = await supabase.auth.getSession()
+      const currentUserId = current?.session?.user?.id
+      if (currentUserId && currentUserId === payload!.sub) {
+        // Already signed in as this user; nothing to switch.
+        return true
+      }
+
+      if (currentUserId && currentUserId !== payload!.sub) {
+        const label =
+          current.session.user.phone || current.session.user.email || 'another account'
+        const ok = window.confirm(
+          `You are already signed in as ${label}. Switch to the account from the mobile app?`
+        )
+        if (!ok) return false
+        if (!(await confirmDiscardUnsynced('switch accounts'))) return false
+        await clearTenantLocalData()
+      }
+
       const { data, error } = await supabase.auth.setSession({
         access_token: accessToken,
-        refresh_token: refreshToken
+        refresh_token: refreshToken,
       })
 
       if (error) {
-        console.error('🔐 SSO: Error setting session:', error)
+        console.error('[Auth] SSO setSession failed:', error.message)
         toast.error('SSO login failed: ' + error.message)
-        ssoHandledRef.current = false // Allow retry
         return false
       }
 
       if (data.session) {
-        console.log('🔐 SSO: Session set successfully, user:', data.session.user.id)
-        toast.success('SSO login successful!')
-
-        // Clear hash fragment from URL for security (tokens should not remain visible)
-        window.history.replaceState(null, '', window.location.pathname + window.location.search)
-
+        toast.success('Signed in from the mobile app')
         // Session will be picked up by onAuthStateChange
         return true
       }
 
       return false
     } catch (error) {
-      console.error('🔐 SSO: Unexpected error:', error)
-      toast.error('SSO login failed: Unexpected error')
-      ssoHandledRef.current = false // Allow retry
+      console.error('[Auth] SSO: unexpected error:', (error as any)?.message ?? error)
+      toast.error('SSO login failed: unexpected error')
       return false
     }
-  }, [supabase, router])
+  }, [supabase])
 
   // Update activity timestamp
   const updateActivity = useCallback(() => {
@@ -130,6 +298,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Quick profile fetch - only gets essential data for auth check
   const fetchUserProfileQuick = async (userId: string) => {
+    // Applies the role gate to either a freshly fetched or a locally cached profile.
+    const acceptProfile = async (profile: any, fromCache: boolean) => {
+      // Only allow sellers, wholesalers, and manufacturers
+      if (!['seller', 'wholesaler', 'manufacturer'].includes((profile as any).role)) {
+        toast.error('Access denied. This console is only for sellers, wholesalers, and manufacturers.')
+        // Signing out needs the network; offline, just refuse to treat the user as signed in.
+        if (!fromCache) {
+          await signOut({ keepLocalData: true, skipConfirm: true, silent: true })
+        }
+        return false
+      }
+
+      setUser(profile as AppUser)
+      userRef.current = profile as AppUser
+      setLastActivity(new Date())
+      return true
+    }
+
+    // Fall back to the copy saved on this device. Only reached when the profile could not
+    // be fetched; identity still comes from the session cookie, which resolved to userId.
+    const applyCachedProfile = async (reason: string) => {
+      const cached = getCachedUserProfile(userId)
+      if (!cached) return false
+      console.warn(`[Auth] Using profile cached on this device (${reason})`)
+      return acceptProfile(cached, true)
+    }
+
     try {
       const { data: profile, error } = await supabase
         .from('profiles')
@@ -138,54 +333,77 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .single()
 
       if (error) {
-        console.error('Error fetching user profile:', error)
+        // PGRST116 = "no rows returned" from .single(). This is a NORMAL state, not a
+        // failure: during sign-up the auth.users row exists as soon as the OTP is
+        // verified, but the profiles row is only written at the final step
+        // (app/signup/page.tsx -> seller_signup_submit). onAuthStateChange fires in
+        // between, so this path is hit on every successful sign-up.
+        if ((error as any).code === 'PGRST116') {
+          console.info('[Auth] No profile row for this user yet — sign-up still in progress.')
+          return false
+        }
+
+        // A PostgrestError has non-enumerable fields, so logging it directly renders
+        // as `{}` and tells you nothing. Pull the fields out explicitly.
+        console.error('Error fetching user profile:', {
+          code: (error as any).code,
+          message: (error as any).message,
+          details: (error as any).details,
+          hint: (error as any).hint,
+        })
+        if (isOfflineLikeError(error)) {
+          return applyCachedProfile('profile request failed')
+        }
         return false
       }
 
-      // Only allow sellers, wholesalers, and manufacturers
-      if (!['seller', 'wholesaler', 'manufacturer'].includes((profile as any).role)) {
-        toast.error('Access denied. This console is only for sellers, wholesalers, and manufacturers.')
-        await signOut()
-        return false
-      }
-
-      setUser(profile as AppUser)
-      setLastActivity(new Date())
-      return true
+      cacheUserProfile(userId, profile)
+      return acceptProfile(profile, false)
     } catch (error) {
-      console.error('Error in fetchUserProfileQuick:', error)
+      console.error('Error in fetchUserProfileQuick:', (error as any)?.message ?? error)
+      if (isOfflineLikeError(error)) {
+        return applyCachedProfile('profile request threw')
+      }
       return false
     }
   }
 
-  // Secondary data fetch - runs in background after page loads
-  const fetchSecondaryUserData = async (userId: string) => {
+  // Secondary data fetch - runs in background after page loads.
+  //
+  // Takes the profile explicitly. It used to read the `user` state, but it runs from
+  // callbacks registered on the first render, where `user` is still null.
+  const fetchSecondaryUserData = async (userId: string, profile: AppUser | null = userRef.current) => {
     try {
-      // Get user profile again for company_id (or use cached user)
-      const currentUser = user
+      if (!profile || profile.id !== userId) return
+      // getInitialSession and the INITIAL_SESSION / SIGNED_IN event both land here on
+      // every page load; one fetch per user per mount is enough.
+      if (secondaryFetchedForRef.current === userId) return
+      secondaryFetchedForRef.current = userId
 
-      // Fetch permissions, seller details, and log activity in parallel
       const promises: Promise<any>[] = [
-        updateLastLogin(userId),
+        // Seller-scoped tenancy: the seller's own id is the scope.
+        fetchUserPermissions(userId, (profile as any).company_id || userId),
+        fetchSellerDetails(userId),
       ]
-
-      if (currentUser?.company_id) {
-        promises.push(fetchUserPermissions(userId, currentUser.company_id))
-      }
-
-      promises.push(fetchSellerDetails(userId))
 
       // Run in background without blocking
       Promise.all(promises).catch(error => {
         console.warn('Error fetching secondary user data:', error)
       })
 
-      // Log successful login (silently fails if audit table doesn't exist)
+      // Audit the login once per actual sign-in, not on every page load: this runs
+      // for every restored session too. last_sign_in_at changes only on a new login.
       try {
-        await auditService.logAuthEvent(userId, 'login', {
-          timestamp: new Date().toISOString(),
-          user_agent: navigator.userAgent,
-        })
+        const { data: { session: current } } = await supabase.auth.getSession()
+        const signedInAt = current?.user?.last_sign_in_at
+        const key = `dukaaon:login-audited:${userId}:${signedInAt ?? ''}`
+        if (signedInAt && typeof window !== 'undefined' && !window.localStorage.getItem(key)) {
+          window.localStorage.setItem(key, '1')
+          await auditService.logAuthEvent(userId, 'login', {
+            timestamp: signedInAt,
+            user_agent: navigator.userAgent,
+          })
+        }
       } catch (error) {
         // Audit logging is optional - ignore errors
       }
@@ -254,15 +472,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.log('Initial session loaded:', session ? 'User found' : 'No session')
         setSession(session)
 
+        let accepted = false
         if (session?.user) {
           // Fetch profile first (required for auth), but don't wait for secondary data
-          await fetchUserProfileQuick(session.user.id)
+          accepted = await fetchUserProfileQuick(session.user.id)
         }
 
         setLoading(false)
 
         // Fetch secondary data in background after loading is set to false
-        if (session?.user) {
+        if (session?.user && accepted) {
           fetchSecondaryUserData(session.user.id)
         }
       } catch (error) {
@@ -274,25 +493,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     getInitialSession()
 
-    // Listen for auth changes
+    // Listen for auth changes.
+    //
+    // This callback MUST stay synchronous and MUST NOT await any Supabase call.
+    //
+    // GoTrue invokes subscribers from inside its own auth lock: `initialize()` and
+    // `getSession()` both run under `_acquireLock(-1, ...)`, and `initialize()`
+    // awaits `_notifyAllSubscribers('SIGNED_IN', ...)`, which in turn awaits every
+    // subscriber callback (auth-js GoTrueClient, _notifyAllSubscribers ~line 1967).
+    // Meanwhile any PostgREST query resolves its bearer token through
+    // `auth.getSession()`, which re-enters `_acquireLock`. A nested acquire queues
+    // behind the outer operation, so awaiting a query in here makes the outer
+    // `initialize()` wait on us while we wait on it — a permanent deadlock with
+    // `acquireTimeout = -1`.
+    //
+    // Symptoms this caused: every page load with an existing session hung until the
+    // 5s "Auth session check timed out" guard fired, leaving user === null, and the
+    // login page's post-verifyOtp profile query never returned, so its spinner
+    // never cleared.
+    //
+    // Deferring with setTimeout(0) moves the work to a fresh task after the lock
+    // has been released, which is the pattern Supabase's own docs prescribe.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        console.log('Auth state changed:', event, session?.user?.id)
+      (event, session) => {
         setSession(session)
 
         if (session?.user) {
-          // Quick profile fetch for basic auth
-          await fetchUserProfileQuick(session.user.id)
-          setLoading(false)
-          // Secondary data in background
-          fetchSecondaryUserData(session.user.id)
+          const userId = session.user.id
+          // TOKEN_REFRESHED / USER_UPDATED for the same user need no profile refetch.
+          if (event === 'TOKEN_REFRESHED' && userRef.current?.id === userId) return
+          setTimeout(() => {
+            void (async () => {
+              let accepted = false
+              try {
+                accepted = await fetchUserProfileQuick(userId)
+              } finally {
+                setLoading(false)
+              }
+              if (accepted) fetchSecondaryUserData(userId)
+            })()
+          }, 0)
         } else {
+          userRef.current = null
+          secondaryFetchedForRef.current = null
           setUser(null)
           setSellerDetails(null)
           setPermissions([])
           setRoles([])
           setLastActivity(null)
           setLoading(false)
+
+          // Signed out elsewhere (another tab, or the session was revoked): leave the
+          // protected page. Local offline data is NOT wiped here — this event also fires
+          // when a refresh token is rejected, and silently deleting unsynced bills then
+          // would lose them. Only an explicit signOut() clears device data.
+          if (event === 'SIGNED_OUT' && !signingOutRef.current && typeof window !== 'undefined') {
+            const path = window.location.pathname
+            const isPublic = path === '/' || PUBLIC_PATH_PREFIXES.some((p) => path.startsWith(p))
+            if (!isPublic) router.replace('/login')
+          }
         }
       }
     )
@@ -342,31 +601,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Only allow sellers, wholesalers, and manufacturers
       if (!['seller', 'wholesaler', 'manufacturer'].includes(profile.role)) {
         toast.error('Access denied. This console is only for sellers, wholesalers, and manufacturers.')
-        await signOut()
+        await signOut({ keepLocalData: true, skipConfirm: true, silent: true })
         return
       }
 
       setUser(profile as AppUser)
 
-      // Parallelize fetching permissions and seller details since they only depend on userId
-      // updateLastLogin is fire-and-forget/background
+      userRef.current = profile as AppUser
+
+      // profiles has no company_id column: the tenant scope is the seller's own id.
       const promises: Promise<any>[] = [
-        fetchUserPermissions(userId, profile.company_id),
+        fetchUserPermissions(userId, userId),
         fetchSellerDetails(userId)
       ]
-
-      // Don't await updateLastLogin, just catch potential errors in background
-      updateLastLogin(userId).catch(err => console.error('Background last_login update failed:', err))
 
       // Wait for critical data
       await Promise.all(promises)
 
-      // Log successful login (silently fails if audit table doesn't exist)
-      // Run in background 
-      auditService.logAuthEvent(userId, 'login', {
-        timestamp: new Date().toISOString(),
-        user_agent: navigator.userAgent,
-      }).catch(() => { })
+      // No login audit here: this is a profile refresh, not a sign-in. The login is
+      // audited once per sign-in in fetchSecondaryUserData.
 
       // Initialize activity tracking
       setLastActivity(new Date())
@@ -375,20 +628,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const updateLastLogin = async (userId: string) => {
-    try {
-      await supabase
-        .from('profiles')
-        .update({ last_login: new Date().toISOString() })
-        .eq('id', userId)
-    } catch (error) {
-      console.error('Error updating last_login:', error)
-    }
-  }
+  // updateLastLogin() was removed: it wrote profiles.last_login, a column that does not
+  // exist, so every login issued a failing UPDATE.
 
   const fetchUserPermissions = async (userId: string, companyId?: string) => {
     try {
-      if (!companyId) {
+      // RBAC tables (user_roles / roles) are not deployed. Once a query has shown that,
+      // skip it for the rest of the browser session instead of failing on every page.
+      if (!companyId || readRbacUnavailable()) {
         setPermissions([])
         setRoles([])
         return
@@ -415,7 +662,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .eq('company_id', companyId)
 
       if (rolesError) {
-        console.error('Error fetching user roles:', rolesError)
+        // The deployed schema has no user_roles table yet; that is not an error worth
+        // shouting about on every login.
+        const missing = ['42P01', 'PGRST205', 'PGRST200'].includes(String((rolesError as any).code))
+        if (missing) markRbacUnavailable()
+        else console.error('Error fetching user roles:', rolesError.message)
+        setPermissions([])
+        setRoles([])
         return
       }
 
@@ -472,60 +725,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (error) {
         if (error.code === 'PGRST116') {
-          console.warn('⚠️ Seller details not found (PGRST116 - no rows). Checking profiles table...', {
-            userId,
-            errorCode: error.code,
-            errorMessage: error.message
-          })
-
-          // Try to get basic info from profiles table as fallback
-          const { data: profileData, error: profileError } = await supabase
-            .from('profiles')
-            .select('business_name, business_details, email')
-            .eq('id', userId)
-            .single()
-
-          console.log('📋 Profile fallback query result:', {
-            hasData: !!profileData,
-            error: profileError ? { code: profileError.code, message: profileError.message } : null
-          })
-
-          if (profileData && profileData.business_name) {
-            // Create a minimal sellerDetails object from profile data
-            const ownerName = profileData.email?.split('@')[0] || user?.email?.split('@')[0] || 'Owner'
-            const fallbackDetails: SellerDetails = {
-              id: userId,
-              user_id: userId,
-              business_name: profileData.business_name || 'Your Business',
-              owner_name: ownerName,
-              seller_type: 'wholesaler',
-              address: profileData.business_details?.address || {},
-              status: 'pending',
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            }
-            console.log('✅ Using fallback seller details from profile:', fallbackDetails)
-            setSellerDetails(fallbackDetails)
-          } else {
-            // No fallback available - check if table exists by trying a count query
-            console.warn('❌ No seller details or profile fallback available. Checking if seller_details table exists...')
-            const { count, error: countError } = await supabase
-              .from('seller_details')
-              .select('*', { count: 'exact', head: true })
-
-            console.log('🔢 Table check result:', {
-              count,
-              error: countError ? { code: countError.code, message: countError.message } : null
-            })
-
-            if (countError && countError.code === '42P01') {
-              console.error('❌ CRITICAL: seller_details table does not exist!')
-            } else if (count !== null && count === 0) {
-              console.warn('⚠️ seller_details table exists but is empty')
-            }
-
-            setSellerDetails(null)
-          }
+          // No seller_details row yet (sign-up incomplete). The old fallback selected
+          // profiles.business_name / profiles.email, columns that do not exist, so it
+          // always failed; the seller simply has no business details yet.
+          console.warn('[Auth] No seller_details row for this user yet')
+          setSellerDetails(null)
         } else if (error.code === '42501' || error.message?.includes('permission') || error.message?.includes('policy')) {
           console.error('❌ PERMISSION ERROR: Row Level Security (RLS) policy may be blocking access to seller_details table', {
             userId,
@@ -572,14 +776,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // OTP authentication is now handled directly in the login page
   // This context will automatically update when auth state changes
 
-  const signOut = async () => {
+  const signOut = async (options: SignOutOptions = {}): Promise<boolean> => {
+    const { skipConfirm = false, keepLocalData = false, silent = false } = options
+
+    // On a shared device the next person to sign in must not inherit this seller's
+    // cached products, customers, invoices or queued writes. Queued writes that have not
+    // synced are lost by clearing, so ask first.
+    if (!keepLocalData && !skipConfirm) {
+      const ok = await confirmDiscardUnsynced('sign out')
+      if (!ok) return false
+    }
+
+    signingOutRef.current = true
     try {
       setLoading(true)
+      const current = userRef.current
 
       // Log logout event before signing out (silently fails if audit table doesn't exist)
-      if (user) {
+      if (current) {
         try {
-          await auditService.logAuthEvent(user.id, 'logout', {
+          await auditService.logAuthEvent(current.id, 'logout', {
             timestamp: new Date().toISOString(),
           })
         } catch (error) {
@@ -589,29 +805,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const { error } = await supabase.auth.signOut()
       if (error) {
-        console.error('Error signing out:', error)
+        console.error('Error signing out:', error.message)
         toast.error('Error signing out')
-      } else {
-        setUser(null)
-        setSellerDetails(null)
-        setSession(null)
-        setPermissions([])
-        setRoles([])
-        setLastActivity(null)
-
-        // Clear activity tracking timers
-        if (activityTimeoutRef.current) {
-          clearTimeout(activityTimeoutRef.current)
-        }
-        if (activityCheckRef.current) {
-          clearInterval(activityCheckRef.current)
-        }
-
-        toast.success('Signed out successfully')
+        return false
       }
+
+      if (keepLocalData) {
+        clearCachedUserProfile(current?.id)
+      } else {
+        await clearTenantLocalData()
+      }
+
+      userRef.current = null
+      setUser(null)
+      setSellerDetails(null)
+      setSession(null)
+      setPermissions([])
+      setRoles([])
+      setLastActivity(null)
+
+      // Clear activity tracking timers
+      if (activityTimeoutRef.current) {
+        clearTimeout(activityTimeoutRef.current)
+      }
+      if (activityCheckRef.current) {
+        clearInterval(activityCheckRef.current)
+      }
+
+      if (!silent) toast.success('Signed out successfully')
+      return true
     } catch (error) {
-      console.error('Error in signOut:', error)
+      console.error('Error in signOut:', (error as any)?.message ?? error)
+      return false
     } finally {
+      signingOutRef.current = false
       setLoading(false)
     }
   }

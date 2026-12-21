@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -46,10 +45,14 @@ import {
 } from '@mui/icons-material'
 import { backupService, BackupConfig, BackupRecord } from '@/lib/services/backup'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import toast from 'react-hot-toast'
 
 export default function BackupSettingsPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [config, setConfig] = useState<Partial<BackupConfig>>({
     schedule_type: 'daily',
     schedule_time: '02:00',
@@ -72,23 +75,23 @@ export default function BackupSettingsPage() {
   }, [user])
 
   const loadData = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
       
       // Load config
-      const existingConfig = await backupService.getBackupConfig(user.company_id)
+      const existingConfig = await backupService.getBackupConfig(sellerId)
       if (existingConfig) {
         setConfig(existingConfig)
       }
 
       // Load history
-      const { data: history } = await backupService.getBackupHistory(user.company_id, 20)
+      const { data: history } = await backupService.getBackupHistory(sellerId, 20)
       setBackupHistory(history)
 
       // Load stats
-      const statistics = await backupService.getBackupStats(user.company_id)
+      const statistics = await backupService.getBackupStats(sellerId)
       setStats(statistics)
     } catch (error) {
       console.error('Error loading backup data:', error)
@@ -99,13 +102,13 @@ export default function BackupSettingsPage() {
   }
 
   const handleSaveConfig = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setSaving(true)
       await backupService.saveBackupConfig({
         ...config,
-        company_id: user.company_id
+        company_id: sellerId
       })
       toast.success('Backup configuration saved')
       loadData()
@@ -118,11 +121,11 @@ export default function BackupSettingsPage() {
   }
 
   const handleCreateBackup = async () => {
-    if (!user?.company_id || !user?.id) return
+    if (!sellerId || !user?.id) return
 
     try {
       setCreating(true)
-      await backupService.createManualBackup(user.company_id, user.id)
+      await backupService.createManualBackup(sellerId, user.id)
       toast.success('Backup started successfully')
       loadData()
     } catch (error) {
@@ -190,10 +193,10 @@ export default function BackupSettingsPage() {
   }
 
   const handleTestConfig = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
-      const result = await backupService.testBackupConfig(user.company_id)
+      const result = await backupService.testBackupConfig(sellerId)
       if (result.success) {
         toast.success(result.message)
       } else {

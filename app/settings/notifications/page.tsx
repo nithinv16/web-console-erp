@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -71,6 +70,7 @@ import {
   NotificationType,
 } from '@/lib/services/notification';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 // Notification trigger types
 interface NotificationTrigger {
@@ -172,6 +172,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function NotificationConfigurationPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [triggers, setTriggers] = useState<NotificationTrigger[]>([]);
   const [templates, setTemplates] = useState<NotificationTemplate[]>([]);
@@ -185,18 +188,18 @@ export default function NotificationConfigurationPage() {
   const [selectedTemplate, setSelectedTemplate] = useState<NotificationTemplate | null>(null);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData();
     }
-  }, [user?.company_id]);
+  }, [sellerId]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     setLoading(true);
     try {
       // Load templates
-      const templatesData = await notificationService.getTemplates(user.company_id);
+      const templatesData = await notificationService.getTemplates(sellerId);
       setTemplates(templatesData);
 
       // Initialize triggers from trigger types
@@ -277,7 +280,7 @@ export default function NotificationConfigurationPage() {
     setSelectedTemplate(
       template || {
         id: '',
-        company_id: user?.company_id || '',
+        company_id: sellerId || '',
         template_code: '',
         template_name: '',
         notification_type: 'email',
@@ -293,7 +296,7 @@ export default function NotificationConfigurationPage() {
   };
 
   const handleSaveTemplate = async () => {
-    if (!selectedTemplate || !user?.company_id) return;
+    if (!selectedTemplate || !sellerId) return;
 
     setSaving(true);
     setError(null);

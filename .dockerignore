@@ -1,0 +1,44 @@
+# Secrets: never send env files into the build context (pass NEXT_PUBLIC_* as build args).
+.env
+.env.*
+**/.env
+**/.env.*
+
+# VCS / tooling / editor state
+.git
+.github
+.husky
+.kiro
+.claude
+.agent
+.vscode
+.idea
+.swc
+.tmp-verify
+
+# Build output and dependencies (rebuilt inside the image)
+node_modules
+.next
+out
+build
+dist
+coverage
+.lighthouseci
+.lighthouse-results
+*.log
+*.tsbuildinfo
+
+# Separate projects / stale copies
+mobile-app
+python-ml-service
+dukaaon-web-console-main
+
+# Docs (README.md kept)
+*.md
+**/*.md
+!README.md
+
+# Docker files themselves
+Dockerfile*
+docker-compose*
+.dockerignore

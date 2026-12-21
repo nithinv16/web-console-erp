@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Transaction Audit Trail API
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { reconciliationAuditTrail } from '@/lib/services/reconciliation/reconciliation-audit-trail';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/reconciliation/audit-trail/transaction/[transactionId]
@@ -18,7 +18,7 @@ import { ApiError } from '@/lib/utils/errors';
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { transactionId: string } }
+  { params }: { params: Promise<{ transactionId: string }> }
 ) {
   try {
     const searchParams = request.nextUrl.searchParams;
@@ -41,7 +41,7 @@ export async function GET(
     }
 
     const trail = await reconciliationAuditTrail.getTransactionAuditTrail({
-      transactionId: params.transactionId,
+      transactionId: (await params).transactionId,
       transactionType,
       companyId,
     });
@@ -56,7 +56,7 @@ export async function GET(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.statusCode }
       );
     }

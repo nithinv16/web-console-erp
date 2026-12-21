@@ -61,7 +61,8 @@ export * from './competitive-intelligence';
 export * from './guided-workflows';
 export * from './virtual-assistant';
 export * from './smart-defaults';
-export * from './offline-manager';
+// ./offline-manager was deleted — an orphaned second offline queue with no consumers. The
+// real offline path is offline-sync.ts + the repositories. See OFFLINE_FIRST_QUICK_START.md.
 
 // WhatsApp Integration
 export * from './whatsapp-integration';

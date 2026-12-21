@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Share Invoice via WhatsApp
  * 
@@ -11,15 +10,21 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { invoiceSharing } from '@/lib/services/whatsapp/invoice-sharing';
-import { createClient } from '@/lib/supabase';
+import { requireUser } from '@/lib/api/route-guard';
+import { enforceRateLimit } from '@/lib/middleware/rate-limit';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createClient();
-    const invoiceId = params.id;
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    const limited = await enforceRateLimit('whatsapp-send', auth.context.userId, { capacity: 30 });
+    if (limited) return limited;
+    // Request-scoped client (RLS as the caller) and an explicit seller scope.
+    const { supabase, userId } = auth.context;
+    const invoiceId = (await params).id;
 
     // Get request body
     const body = await request.json();
@@ -55,7 +60,7 @@ export async function POST(
         );
       }
 
-      phone = customer.phone;
+      phone = customer.phone_number;
     }
 
     // Share invoice
@@ -68,9 +73,10 @@ export async function POST(
     });
 
     if (!result.success) {
+      console.error('Invoice WhatsApp share failed:', result.error);
       return NextResponse.json(
-        { error: result.error || 'Failed to share invoice' },
-        { status: 500 }
+        { error: 'Failed to share invoice', code: 'PROVIDER_ERROR' },
+        { status: 502 }
       );
     }
 
@@ -96,10 +102,10 @@ export async function POST(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const invoiceId = params.id;
+    const invoiceId = (await params).id;
 
     const history = await invoiceSharing.getSharingHistory(invoiceId);
 

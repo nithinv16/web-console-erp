@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Data Export Service
  * 
@@ -14,6 +13,7 @@
 
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import { formatCurrency, formatDate, formatNumber } from '@/lib/utils/formatting';
+import { escapeCsvValue } from '@/lib/utils/csv';
 
 // ============================================================================
 // Types and Interfaces
@@ -759,18 +759,10 @@ export class DataExportService {
   }
 
   private escapeCSV(value: any): string {
-    if (value === null || value === undefined) {
-      return '';
-    }
-
-    const str = String(value);
-    
-    // If contains comma, quote, or newline, wrap in quotes and escape quotes
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-
-    return str;
+    // Delegates to the shared helper so exported cells are also neutralized
+    // against spreadsheet formula injection (a leading = + - @ tab or CR),
+    // which plain RFC 4180 quoting does not address.
+    return escapeCsvValue(value);
   }
 
   // ============================================================================

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * CA Review Queue API
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { reconciliationAuditTrail } from '@/lib/services/reconciliation/reconciliation-audit-trail';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/reconciliation/ca-review
@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.statusCode }
       );
     }
@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.statusCode }
       );
     }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Query Processing Pipeline
  * 
@@ -18,6 +17,9 @@ import { EntityExtractor, ExtractedEntity } from './entity-extractor';
 import { BusinessPhraseMatcher, BUSINESS_PHRASE_DICTIONARY } from './business-phrase-dictionary';
 
 // Real NLP engine (optional, loaded dynamically)
+/** Politeness / command words that carry no intent ("check karo", "please batao"). */
+const INTENT_FILLER_WORDS = ['check', 'karo', 'kar', 'please', 'plz', 'batao', 'bata', 'zara', 'jara', 'abhi'];
+
 let RealNLPEngine: any = null;
 let realNLPInstance: any = null;
 
@@ -325,12 +327,14 @@ export class QueryProcessor {
     const cleanedText = this.preprocessor.cleanText(input.text);
     const normalizedText = this.preprocessor.normalizeText(cleanedText, detectedLanguage);
 
-    // Step 2: Intent Classification
-    const { intent, confidence } = await this.classifyIntent(normalizedText, detectedLanguage);
-
-    // Step 3: Entity Extraction
-    const extractedEntities = this.entityExtractor.extractEntities(normalizedText, detectedLanguage);
+    // Step 2: Entity Extraction. Uses the original text: cleanText() strips '/', '.', '@'
+    // (breaking invoice numbers, dates and emails) and normalizeText() lower-cases names.
+    // The patterns are case-insensitive.
+    const extractedEntities = this.entityExtractor.extractEntities(input.text, detectedLanguage);
     const entities = this.entitiesToObject(extractedEntities);
+
+    // Step 3: Intent Classification (names and filler words are ignored on a second pass)
+    const { intent, confidence } = await this.classifyIntent(normalizedText, detectedLanguage, extractedEntities);
 
     // Step 4: Context Enhancement
     if (input.userId) {
@@ -375,7 +379,8 @@ export class QueryProcessor {
    */
   private async classifyIntent(
     text: string,
-    language: Language
+    language: Language,
+    entities: ExtractedEntity[] = []
   ): Promise<{ intent: string; confidence: number }> {
     // Use phrase matcher for intent classification
     const match = this.phraseMatcher.findBestMatch(text);
@@ -387,6 +392,25 @@ export class QueryProcessor {
       };
     }
 
+    // Second pass: drop customer names and filler words ("customer Ramesh ka balance
+    // check karo" -> "customer ka balance") and match again, slightly less confident.
+    const names = entities
+      .filter(e => e.type === 'customer' && typeof e.value === 'string')
+      .flatMap(e => String(e.value).toLowerCase().split(/\s+/));
+    const ignored = new Set([...names, ...INTENT_FILLER_WORDS]);
+    const reduced = text
+      .split(/\s+/)
+      .filter(word => word && !ignored.has(word))
+      .join(' ');
+    if (reduced && reduced !== text) {
+      const retry = this.phraseMatcher.findBestMatch(reduced);
+      if (retry && retry.confidence > 0.6) {
+        return {
+          intent: retry.phrase.intent,
+          confidence: Math.round(retry.confidence * 0.95 * 100) / 100
+        };
+      }
+    }
     // Fallback to unknown intent
     return {
       intent: 'unknown',

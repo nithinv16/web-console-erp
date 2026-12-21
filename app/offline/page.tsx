@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import { Box, Container, Typography, Button, Paper } from '@mui/material';
@@ -44,15 +43,15 @@ export default function OfflinePage() {
           />
           
           <Typography variant="h4" gutterBottom>
-            You're Offline
+            You&apos;re Offline
           </Typography>
           
           <Typography variant="body1" color="text.secondary" paragraph>
-            It looks like you've lost your internet connection. Some features may not be available until you're back online.
+            It looks like you&apos;ve lost your internet connection. Some features may not be available until you&apos;re back online.
           </Typography>
           
           <Typography variant="body2" color="text.secondary" paragraph>
-            Don't worry! You can still view cached data and any changes you make will be synced when you reconnect.
+            Don&apos;t worry! You can still view cached data and any changes you make will be synced when you reconnect.
           </Typography>
           
           <Button

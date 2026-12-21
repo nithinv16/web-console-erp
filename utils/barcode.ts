@@ -1,3 +1,4 @@
+import { randomDigits } from '@/lib/utils/secure-random';
 // Barcode utility functions
 
 /**
@@ -162,58 +163,46 @@ export const generateTestBarcode = (format: string = 'EAN-13'): string => {
   }
 };
 
-const generateEAN13 = (): string => {
-  // Generate 12 random digits
-  let barcode = '';
-  for (let i = 0; i < 12; i++) {
-    barcode += Math.floor(Math.random() * 10);
+/**
+ * Check digit for a GTIN body (EAN-8, UPC-A, EAN-13, GTIN-14): weights 3,1,3,...
+ * counted from the rightmost body digit (GS1 mod-10).
+ */
+export const computeGTINCheckDigit = (body: string): number => {
+  if (!/^\d+$/.test(body)) {
+    throw new Error('GTIN body must contain only digits');
   }
-  
-  // Calculate check digit
-  const digits = barcode.split('').map(Number);
   let sum = 0;
-  for (let i = 0; i < digits.length; i++) {
-    sum += digits[i] * (i % 2 === 0 ? 1 : 3);
+  for (let i = body.length - 1, pos = 0; i >= 0; i--, pos++) {
+    sum += Number(body[i]) * (pos % 2 === 0 ? 3 : 1);
   }
-  
-  const checkDigit = (10 - (sum % 10)) % 10;
-  return barcode + checkDigit;
+  return (10 - (sum % 10)) % 10;
+};
+
+/** EAN-13 check digit for the first 12 digits. */
+export const computeEAN13CheckDigit = (first12: string): number => {
+  if (!/^\d{12}$/.test(first12)) {
+    throw new Error('EAN-13 body must be exactly 12 digits');
+  }
+  return computeGTINCheckDigit(first12);
+};
+
+// Random codes use the GS1 restricted-circulation prefix "2" (in-store use)
+// so they can never collide with a manufacturer-assigned GTIN, and draw
+// digits from the CSPRNG instead of Math.random.
+const generateEAN13 = (): string => {
+  const body = '2' + randomDigits(11);
+  return body + computeEAN13CheckDigit(body);
 };
 
 const generateEAN8 = (): string => {
-  // Generate 7 random digits
-  let barcode = '';
-  for (let i = 0; i < 7; i++) {
-    barcode += Math.floor(Math.random() * 10);
-  }
-  
-  // Calculate check digit
-  const digits = barcode.split('').map(Number);
-  let sum = 0;
-  for (let i = 0; i < digits.length; i++) {
-    sum += digits[i] * (i % 2 === 0 ? 3 : 1);
-  }
-  
-  const checkDigit = (10 - (sum % 10)) % 10;
-  return barcode + checkDigit;
+  const body = '2' + randomDigits(6);
+  return body + computeGTINCheckDigit(body);
 };
 
 const generateUPCA = (): string => {
-  // Generate 11 random digits
-  let barcode = '';
-  for (let i = 0; i < 11; i++) {
-    barcode += Math.floor(Math.random() * 10);
-  }
-  
-  // Calculate check digit
-  const digits = barcode.split('').map(Number);
-  let sum = 0;
-  for (let i = 0; i < digits.length; i++) {
-    sum += digits[i] * (i % 2 === 0 ? 3 : 1);
-  }
-  
-  const checkDigit = (10 - (sum % 10)) % 10;
-  return barcode + checkDigit;
+  // Number system 2 = random-weight / in-store items.
+  const body = '2' + randomDigits(10);
+  return body + computeGTINCheckDigit(body);
 };
 
 /**

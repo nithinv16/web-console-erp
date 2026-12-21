@@ -16,7 +16,9 @@ import { ApiError, ErrorCode } from '@/types/api'
  * Create a server-side Supabase client
  * Used in Server Components, API routes, and server actions
  */
-export const createServerClient = () => {
-  return createServerComponentClient<Database>({ cookies })
+export const createServerClient = async () => {
+  // Next.js 15: `cookies()` is async and must be awaited before use.
+  const cookieStore = await cookies()
+  return createServerComponentClient<Database>({ cookies: () => cookieStore } as any)
 }
 

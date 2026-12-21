@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2B Invoice Detail API Routes
  * 
@@ -8,13 +7,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { b2bInvoiceWorkflowService } from '@/lib/services/b2b-invoice-workflow';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const invoice = await b2bInvoiceWorkflowService.getB2BInvoiceDetails(params.id);
+    const invoice = await b2bInvoiceWorkflowService.getB2BInvoiceDetails((await params).id);
 
     if (!invoice) {
       return NextResponse.json(
@@ -29,7 +29,7 @@ export async function GET(
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: 500 }
       );
     }

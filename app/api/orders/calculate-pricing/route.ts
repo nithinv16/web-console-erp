@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { orderPricingService } from '@/lib/services/order-pricing';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -18,7 +18,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(result);
   } catch (error: any) {
     return NextResponse.json(
-      { error: error.message || 'Failed to calculate pricing' },
+      { error: publicErrorMessage(error, 'Failed to calculate pricing') },
       { status: 500 }
     );
   }

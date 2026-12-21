@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -27,6 +26,7 @@ import {
   Business as BusinessIcon,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { companyService } from '@/lib/services/company'
 import { useForm, Controller } from 'react-hook-form'
 import toast from 'react-hot-toast'
@@ -55,6 +55,9 @@ interface CompanyFormData {
 
 export default function CompanySettingsPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [company, setCompany] = useState<Company | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -69,17 +72,17 @@ export default function CompanySettingsPage() {
   } = useForm<CompanyFormData>()
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadCompanyData()
     }
-  }, [user?.company_id])
+  }, [sellerId])
 
   const loadCompanyData = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
-      const companyData = await companyService.getCompanyById(user.company_id)
+      const companyData = await companyService.getCompanyById(sellerId)
       setCompany(companyData)
       setLogoPreview(companyData.logo_url || null)
 
@@ -114,7 +117,7 @@ export default function CompanySettingsPage() {
   }
 
   const onSubmit = async (data: CompanyFormData) => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setSaving(true)
@@ -127,7 +130,7 @@ export default function CompanySettingsPage() {
       }
 
       // Update company basic info
-      await companyService.updateCompany(user.company_id, {
+      await companyService.updateCompany(sellerId, {
         name: data.name,
         registration_number: data.registration_number,
         gst_number: data.gst_number,
@@ -143,7 +146,7 @@ export default function CompanySettingsPage() {
       })
 
       // Update company settings
-      await companyService.updateCompanySettings(user.company_id, {
+      await companyService.updateCompanySettings(sellerId, {
         fiscal_year_start: data.fiscal_year_start,
         fiscal_year_end: data.fiscal_year_end,
         currency: data.currency,
@@ -162,12 +165,12 @@ export default function CompanySettingsPage() {
 
   const handleLogoUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
-    if (!file || !user?.company_id) return
+    if (!file || !sellerId) return
 
     try {
       setUploadingLogo(true)
 
-      const result = await companyService.uploadCompanyLogo(user.company_id, file)
+      const result = await companyService.uploadCompanyLogo(sellerId, file)
       setLogoPreview(result.url)
       toast.success('Company logo uploaded successfully')
       await loadCompanyData()
@@ -180,11 +183,11 @@ export default function CompanySettingsPage() {
   }
 
   const handleLogoDelete = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setUploadingLogo(true)
-      await companyService.deleteCompanyLogo(user.company_id)
+      await companyService.deleteCompanyLogo(sellerId)
       setLogoPreview(null)
       toast.success('Company logo deleted successfully')
       await loadCompanyData()

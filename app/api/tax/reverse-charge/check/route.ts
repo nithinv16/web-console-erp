@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Reverse Charge Check API
  * 

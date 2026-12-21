@@ -1,73 +1,36 @@
-// @ts-nocheck
 /**
  * API Route: Prepare GSTR-1
- * POST /api/gst-filing/prepare-gstr1
- * 
- * Automatically prepares GSTR-1 return for a tax period
+ * POST /api/gst-filing/prepare-gstr1   body: { tax_period: 'YYYY-MM-01', company_id? }
+ *
+ * Prepares (or re-prepares a draft) GSTR-1 for the authenticated seller. company_id is
+ * optional and, if sent, must be the caller's own id (403 otherwise).
  * Requirement 5.1: Prepare by 10th of every month
  */
-
 import { NextRequest, NextResponse } from 'next/server';
 import { gstFilingService } from '@/lib/services/gst-filing';
-import { createClient } from '@supabase/supabase-js';
+import { requireUser } from '@/lib/api/route-guard';
+import { apiErrorResponse } from '@/lib/api/api-error-response';
+import { TAX_PERIOD_PATTERN, companyMismatch, readJsonObject, validationError } from '../_lib/request';
 
 export async function POST(request: NextRequest) {
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+  const { userId } = auth.context;
+
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.response;
+  const { company_id, tax_period } = parsed.body;
+
+  const mismatch = companyMismatch(company_id, userId);
+  if (mismatch) return mismatch;
+  if (typeof tax_period !== 'string' || !TAX_PERIOD_PATTERN.test(tax_period)) {
+    return validationError('tax_period is required in YYYY-MM-01 format');
+  }
+
   try {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
-
-    // Get authenticated user
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
-    // Get request body
-    const body = await request.json();
-    const { company_id, tax_period } = body;
-
-    if (!company_id || !tax_period) {
-      return NextResponse.json(
-        { error: 'company_id and tax_period are required' },
-        { status: 400 }
-      );
-    }
-
-    // Verify user has access to company
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('company_id')
-      .eq('id', user.id)
-      .single();
-
-    if (profile?.company_id !== company_id) {
-      return NextResponse.json(
-        { error: 'Access denied to this company' },
-        { status: 403 }
-      );
-    }
-
-    // Prepare GSTR-1
-    const gstr1 = await gstFilingService.prepareGSTR1(company_id, tax_period);
-
-    return NextResponse.json({
-      success: true,
-      data: gstr1,
-      message: 'GSTR-1 prepared successfully',
-    });
-  } catch (error: any) {
-    console.error('Error preparing GSTR-1:', error);
-    return NextResponse.json(
-      { 
-        error: 'Failed to prepare GSTR-1',
-        details: error.message 
-      },
-      { status: 500 }
-    );
+    const gstr1 = await gstFilingService.prepareGSTR1(userId, tax_period);
+    return NextResponse.json({ success: true, data: gstr1, message: 'GSTR-1 prepared successfully' });
+  } catch (error) {
+    return apiErrorResponse(error, 'Failed to prepare GSTR-1', 'gst-filing/prepare-gstr1');
   }
 }

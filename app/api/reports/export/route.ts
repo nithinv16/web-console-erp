@@ -4,20 +4,30 @@ import { reportService } from '@/lib/services/reports/report-service'
 import { reportExportService, ExportFormat, ExportOptions } from '@/lib/services/reports/report-export'
 import { reportEmailService } from '@/lib/services/reports/report-email'
 import { ReportFilterOptions } from '@/lib/services/reports/report-filters'
+import { requireCompanyContext, forbidden } from '@/lib/api/route-guard'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/reports/export
  * Export a report to PDF, Excel, or CSV
  * Requirements: 16.4
  */
+/** Hard cap on email recipients to prevent this endpoint being used as a mailer. */
+const MAX_RECIPIENTS = 10
+
 export async function POST(request: NextRequest) {
   try {
+    // SECURITY: this route previously accepted an arbitrary `companyId` and
+    // arbitrary email recipients with no authentication, allowing cross-tenant
+    // report exfiltration to an attacker-chosen mailbox.
+    const auth = await requireCompanyContext()
+    if (!auth.ok) return auth.response
+
     const body = await request.json()
     const {
       reportId,
       parameters,
       filters,
-      companyId,
       format,
       exportOptions,
       emailDelivery,
@@ -31,12 +41,13 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    if (!companyId) {
-      return NextResponse.json(
-        { error: 'Company ID is required' },
-        { status: 400 }
-      )
+    // The tenant is always derived from the verified session. A caller-supplied
+    // companyId is only honoured when the caller is a member of it.
+    const requestedCompanyId = body?.companyId
+    if (requestedCompanyId && !auth.context.companyIds.includes(requestedCompanyId)) {
+      return forbidden('Requested company does not belong to the current user')
     }
+    const companyId = requestedCompanyId || auth.context.companyId
 
     if (!format || !['pdf', 'excel', 'csv'].includes(format)) {
       return NextResponse.json(
@@ -45,7 +56,41 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Execute report
+    if (emailDelivery?.enabled) {
+      const recipients = [
+        ...(emailDelivery.recipients || []),
+        ...(emailDelivery.cc || []),
+        ...(emailDelivery.bcc || []),
+      ]
+
+      if (recipients.length === 0) {
+        return NextResponse.json(
+          { error: 'At least one recipient is required for email delivery' },
+          { status: 400 }
+        )
+      }
+
+      if (recipients.length > MAX_RECIPIENTS) {
+        return NextResponse.json(
+          { error: `A maximum of ${MAX_RECIPIENTS} recipients is allowed` },
+          { status: 400 }
+        )
+      }
+
+      const invalid = recipients.filter(
+        (address: unknown) =>
+          typeof address !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)
+      )
+
+      if (invalid.length > 0) {
+        return NextResponse.json(
+          { error: 'One or more recipient addresses are invalid' },
+          { status: 400 }
+        )
+      }
+    }
+
+    // Execute report against the verified tenant
     const reportResult = await reportService.executeReport({
       reportId,
       parameters: parameters || {},
@@ -100,7 +145,7 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error('Error exporting report:', error)
     return NextResponse.json(
-      { error: error.message || 'Failed to export report' },
+      { error: publicErrorMessage(error, 'Failed to export report') },
       { status: 500 }
     )
   }

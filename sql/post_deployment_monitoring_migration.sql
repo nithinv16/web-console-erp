@@ -205,7 +205,7 @@ CREATE POLICY error_logs_select_policy ON error_logs
 
 CREATE POLICY error_logs_insert_policy ON error_logs
     FOR INSERT
-    WITH CHECK (true); -- Allow all inserts for error logging
+    TO authenticated WITH CHECK (user_id IS NULL OR user_id = auth.uid());
 
 CREATE POLICY error_logs_update_policy ON error_logs
     FOR UPDATE
@@ -229,6 +229,7 @@ CREATE POLICY user_adoption_metrics_select_policy ON user_adoption_metrics
 
 CREATE POLICY user_adoption_metrics_insert_policy ON user_adoption_metrics
     FOR INSERT
+    TO service_role
     WITH CHECK (true); -- Allow system to insert metrics
 
 -- Feature Usage Logs Policies
@@ -264,6 +265,7 @@ CREATE POLICY system_health_metrics_select_policy ON system_health_metrics
 
 CREATE POLICY system_health_metrics_insert_policy ON system_health_metrics
     FOR INSERT
+    TO service_role
     WITH CHECK (true); -- Allow system to insert metrics
 
 -- User Feedback Policies

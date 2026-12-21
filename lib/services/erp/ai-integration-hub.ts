@@ -20,6 +20,7 @@ import { fraudDetectionService } from '../ai/fraud-detection';
 import { smartPricingEngine } from '../ai/smart-pricing-engine';
 import { contextualSuggestions } from '../ai/contextual-suggestions';
 import { quickActionsService } from '../ai/quick-actions';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 // Types
 export interface AIContext {
@@ -863,18 +864,9 @@ export class ERPAIHub {
     }
 
     private async generateInvoiceNumber(companyId: string): Promise<string> {
-        const now = new Date();
-        const year = now.getFullYear().toString().slice(-2);
-        const month = (now.getMonth() + 1).toString().padStart(2, '0');
-
-        const { count } = await this.supabase
-            .from('invoices')
-            .select('*', { count: 'exact', head: true })
-            .eq('company_id', companyId)
-            .gte('created_at', new Date(now.getFullYear(), now.getMonth(), 1).toISOString());
-
-        const sequence = ((count || 0) + 1).toString().padStart(4, '0');
-        return `INV${year}${month}${sequence}`;
+        // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+        // company_id resolves to the seller (auth user) id in this deployment.
+        return nextDocumentNumber(this.supabase, companyId, 'invoice_fy', 'INV');
     }
 }
 

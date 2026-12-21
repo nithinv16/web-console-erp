@@ -15,6 +15,7 @@ import {
 import { Warehouse as WarehouseIcon, Warning as WarningIcon } from '@mui/icons-material'
 import { warehouseService } from '@/lib/services/warehouse'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import type { Database } from '@/types/database'
 
 type Warehouse = Database['public']['Tables']['warehouses']['Row']
@@ -43,23 +44,26 @@ export function WarehouseSelector({
   onlyActive = true
 }: WarehouseSelectorProps) {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadWarehouses()
     }
-  }, [user?.company_id, onlyActive])
+  }, [sellerId, onlyActive])
 
   const loadWarehouses = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
     
     try {
       setLoading(true)
       const data = onlyActive
-        ? await warehouseService.getActiveByCompany(user.company_id)
-        : await warehouseService.getByCompany(user.company_id)
+        ? await warehouseService.getActiveByCompany(sellerId)
+        : await warehouseService.getByCompany(sellerId)
       setWarehouses(data)
     } catch (error) {
       console.error('Failed to load warehouses:', error)

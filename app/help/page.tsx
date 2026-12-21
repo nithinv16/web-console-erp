@@ -17,6 +17,7 @@ import {
   Avatar,
   List,
   ListItem,
+  ListItemButton,
   ListItemIcon,
   ListItemText,
   Divider,
@@ -329,7 +330,7 @@ export default function HelpPage() {
       <Card sx={{ mb: 4 }}>
         <CardContent>
           <List>
-            <ListItem button>
+            <ListItemButton>
               <ListItemIcon>
                 <PlayCircleIcon color="primary" />
               </ListItemIcon>
@@ -337,9 +338,9 @@ export default function HelpPage() {
                 primary="Getting Started with Dukaaon Seller Console"
                 secondary="Learn the basics of using the Dukaaon seller console as a wholesaler"
               />
-            </ListItem>
+            </ListItemButton>
             <Divider />
-            <ListItem button>
+            <ListItemButton>
               <ListItemIcon>
                 <PlayCircleIcon color="primary" />
               </ListItemIcon>
@@ -347,9 +348,9 @@ export default function HelpPage() {
                 primary="Managing Your Inventory"
                 secondary="How to add, edit, and organize your product inventory"
               />
-            </ListItem>
+            </ListItemButton>
             <Divider />
-            <ListItem button>
+            <ListItemButton>
               <ListItemIcon>
                 <PlayCircleIcon color="primary" />
               </ListItemIcon>
@@ -357,7 +358,7 @@ export default function HelpPage() {
                 primary="Handling Orders & Deliveries"
                 secondary="Process orders and manage deliveries efficiently"
               />
-            </ListItem>
+            </ListItemButton>
           </List>
         </CardContent>
       </Card>

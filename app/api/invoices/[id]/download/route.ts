@@ -8,14 +8,14 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { InvoicePDFGenerator } from '@/lib/services/pdf/invoice-pdf-generator'
-import { createServerClient } from '@/lib/api/client'
+import { requireUser } from '@/lib/api/route-guard'
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const invoiceId = params.id
+    const invoiceId = (await params).id
     const searchParams = request.nextUrl.searchParams
     const template = (searchParams.get('template') as 'modern' | 'classic' | 'minimal') || 'modern'
 
@@ -26,19 +26,11 @@ export async function GET(
       )
     }
 
-    // Get authenticated user
-    const supabase = createServerClient()
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
+    // Authenticate and resolve the caller's verified company memberships.
+    const auth = await requireCompanyContext()
+    if (!auth.ok) return auth.response
 
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      )
-    }
+    const { supabase, companyIds } = auth.context
 
     // Fetch invoice data with related information
     const { data: invoiceData, error: invoiceError } = await supabase
@@ -59,17 +51,12 @@ export async function GET(
       )
     }
 
-    // Verify user has access to this invoice (check company_id)
-    const { data: companyData } = await supabase
-      .from('companies')
-      .select('id')
-      .eq('id', invoiceData.company_id)
-      .single()
-
-    if (!companyData) {
+    // Authorize: the invoice must belong to a company the caller is a member of.
+    // Checking only that the company row exists (previous behaviour) authorized nothing.
+    if (!invoiceData.company_id || !companyIds.includes(invoiceData.company_id)) {
       return NextResponse.json(
-        { error: 'Access denied' },
-        { status: 403 }
+        { error: 'Invoice not found' },
+        { status: 404 }
       )
     }
 
@@ -93,7 +80,7 @@ export async function GET(
   } catch (error) {
     console.error('Error generating invoice PDF:', error)
     return NextResponse.json(
-      { error: 'Failed to generate PDF', details: (error as Error).message },
+      { error: 'Failed to generate PDF', details: undefined },
       { status: 500 }
     )
   }

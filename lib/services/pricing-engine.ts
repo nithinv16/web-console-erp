@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Pricing Engine Service
  * 
@@ -9,6 +8,7 @@
  */
 
 import { supabase } from '@/lib/supabase';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 // =====================================================
 // TYPES
@@ -318,9 +318,9 @@ export class PricingRuleEvaluator {
         .eq('product_id', product_id)
         .eq('price_list_id', priceListId)
         .lte('min_quantity', quantity)
-        .or(`max_quantity.is.null,max_quantity.gte.${quantity}`)
+        .or(`max_quantity.is.null,max_quantity.gte.${escapeOrValue(quantity)}`)
         .lte('effective_from', effectiveDate)
-        .or(`effective_to.is.null,effective_to.gte.${effectiveDate}`)
+        .or(`effective_to.is.null,effective_to.gte.${escapeOrValue(effectiveDate)}`)
         .order('min_quantity', { ascending: false })
         .limit(1);
 

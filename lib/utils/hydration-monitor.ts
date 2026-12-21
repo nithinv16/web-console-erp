@@ -307,7 +307,9 @@ class HydrationMonitor {
   private logToConsole(error: HydrationError): void {
     // Use original console methods to avoid infinite loop
     const group = this.originalConsoleGroup || console.group;
-    const log = this.originalConsoleError || console.error;
+    // warn, not error: React has already reported this hydration error itself. Re-logging
+    // it with console.error made the dev overlay count each one four more times.
+    const log = console.warn;
     const groupEnd = this.originalConsoleGroupEnd || console.groupEnd;
 
     group.call(console, '🔴 Hydration Error Detected');

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Inventory Service Tests
  * Tests for inventory transaction recording, stock adjustments, and transfers
@@ -7,23 +6,27 @@
 import { InventoryService, StockAdjustmentData, StockTransferData } from '../inventory'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { SupabaseClient } from '@supabase/supabase-js'
+import { createSupabaseMock } from '@/lib/__tests__/helpers/supabase-mock'
 
 // Mock Supabase client
 const mockSupabase = {
   from: jest.fn(),
 } as unknown as SupabaseClient
 
-describe('InventoryService', () => {
-  let inventoryService: InventoryService
-  const companyId = 'company-123'
-  const userId = 'user-123'
-  const productId = 'product-123'
-  const warehouseId = 'warehouse-123'
+// Shared by every describe block in this file (the Batch/Expiry/Reorder blocks
+// sit at the top level, so these must not be scoped to 'InventoryService').
+let inventoryService: InventoryService
+const companyId = 'company-123'
+const userId = 'user-123'
+const productId = 'product-123'
+const warehouseId = 'warehouse-123'
 
-  beforeEach(() => {
-    inventoryService = new InventoryService(mockSupabase)
-    jest.clearAllMocks()
-  })
+beforeEach(() => {
+  inventoryService = new InventoryService(mockSupabase)
+  jest.clearAllMocks()
+})
+
+describe('InventoryService', () => {
 
   describe('recordTransaction', () => {
     it('should record an inbound transaction successfully', async () => {
@@ -293,22 +296,38 @@ describe('InventoryService', () => {
   })
 
   describe('reserveInventory', () => {
-    it('should reserve inventory successfully', async () => {
-      jest.spyOn(inventoryService, 'getAvailableQuantity').mockResolvedValue(100)
-
-      const mockFrom = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: {
-            id: 'inv-123',
-            quantity: 100,
-            reserved_quantity: 20,
-          },
-          error: null,
-        }),
-        update: jest.fn().mockReturnThis(),
+    /**
+     * Reservation now performs an optimistic compare-and-set: it reads the row,
+     * then updates conditional on reserved_quantity/quantity being unchanged and
+     * verifies a row actually matched via .select(). These mocks reflect that.
+     */
+    const mockInventoryRow = (
+      row: { id: string; quantity: number; reserved_quantity: number },
+      updatedRows: Array<{ id: string }> | null = [{ id: 'inv-123' }]
+    ) => {
+      const chain: any = {
+        select: jest.fn(),
+        eq: jest.fn(),
+        single: jest.fn().mockResolvedValue({ data: row, error: null }),
+        update: jest.fn(),
       }
+      // Read path: .select().eq().eq().eq().single()
+      chain.select.mockImplementation(() => chain)
+      chain.eq.mockImplementation(() => chain)
+      // Write path: .update().eq()...eq().select('id') resolves to affected rows
+      chain.update.mockImplementation(() => {
+        chain.select.mockResolvedValue({ data: updatedRows, error: null })
+        return chain
+      })
+      return chain
+    }
+
+    it('should reserve inventory successfully', async () => {
+      const mockFrom = mockInventoryRow({
+        id: 'inv-123',
+        quantity: 100,
+        reserved_quantity: 20,
+      })
 
       ;(mockSupabase.from as jest.Mock).mockReturnValue(mockFrom)
 
@@ -322,19 +341,82 @@ describe('InventoryService', () => {
     })
 
     it('should throw error when insufficient inventory for reservation', async () => {
-      jest.spyOn(inventoryService, 'getAvailableQuantity').mockResolvedValue(20)
+      // 100 on hand, 90 already reserved -> only 10 available
+      const mockFrom = mockInventoryRow({
+        id: 'inv-123',
+        quantity: 100,
+        reserved_quantity: 90,
+      })
+
+      ;(mockSupabase.from as jest.Mock).mockReturnValue(mockFrom)
 
       await expect(
         inventoryService.reserveInventory(companyId, productId, warehouseId, 50)
       ).rejects.toThrow('Insufficient inventory available for reservation')
+
+      expect(mockFrom.update).not.toHaveBeenCalled()
+    })
+
+    it('should use the transactional RPC when it is available', async () => {
+      // With the migration applied, reservation must go through the single-
+      // transaction command and must NOT touch the table directly.
+      const rpc = jest.fn().mockResolvedValue({
+        data: { reserved_quantity: 50, available_quantity: 50 },
+        error: null,
+      })
+      const client: any = { rpc, from: jest.fn() }
+      const service = new InventoryService(client)
+
+      await service.reserveInventory(companyId, productId, warehouseId, 30)
+
+      // The tenant argument is a seller_details.id.
+      expect(rpc).toHaveBeenCalledWith('erp_reserve_inventory', {
+        p_seller_id: companyId,
+        p_product_id: productId,
+        p_warehouse_id: warehouseId,
+        p_quantity: 30,
+      })
+      expect(client.from).not.toHaveBeenCalled()
+    })
+
+    it('should surface an RPC business error without falling back', async () => {
+      // Falling back here would re-run the reservation through the legacy path.
+      const rpc = jest.fn().mockResolvedValue({
+        data: null,
+        error: { code: '23514', message: 'Insufficient inventory available for reservation' },
+      })
+      const client: any = { rpc, from: jest.fn() }
+      const service = new InventoryService(client)
+
+      await expect(
+        service.reserveInventory(companyId, productId, warehouseId, 30)
+      ).rejects.toThrow('Insufficient inventory available for reservation')
+
+      expect(client.from).not.toHaveBeenCalled()
+    })
+
+    it('should raise a conflict when the row changed concurrently', async () => {
+      // Zero rows matched the compare-and-set predicate.
+      const mockFrom = mockInventoryRow(
+        { id: 'inv-123', quantity: 100, reserved_quantity: 20 },
+        []
+      )
+
+      ;(mockSupabase.from as jest.Mock).mockReturnValue(mockFrom)
+
+      await expect(
+        inventoryService.reserveInventory(companyId, productId, warehouseId, 30)
+      ).rejects.toThrow('Inventory changed while reserving; please retry')
     })
   })
 
   describe('releaseReservedInventory', () => {
     it('should release reserved inventory successfully', async () => {
-      const mockFrom = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
+      // Release also uses an optimistic compare-and-set and checks the affected
+      // row count, so .select() must resolve to the matched rows.
+      const mockFrom: any = {
+        select: jest.fn(),
+        eq: jest.fn(),
         single: jest.fn().mockResolvedValue({
           data: {
             id: 'inv-123',
@@ -343,8 +425,14 @@ describe('InventoryService', () => {
           },
           error: null,
         }),
-        update: jest.fn().mockReturnThis(),
+        update: jest.fn(),
       }
+      mockFrom.select.mockImplementation(() => mockFrom)
+      mockFrom.eq.mockImplementation(() => mockFrom)
+      mockFrom.update.mockImplementation(() => {
+        mockFrom.select.mockResolvedValue({ data: [{ id: 'inv-123' }], error: null })
+        return mockFrom
+      })
 
       ;(mockSupabase.from as jest.Mock).mockReturnValue(mockFrom)
 
@@ -764,7 +852,11 @@ describe('InventoryService', () => {
         }))
         .sort((a, b) => {
           const urgencyOrder = { critical: 0, warning: 1, normal: 2 }
-          return urgencyOrder[a.urgency] - urgencyOrder[b.urgency]
+          // Same urgency: the lower the stock relative to its minimum, the more urgent.
+          return (
+            urgencyOrder[a.urgency] - urgencyOrder[b.urgency] ||
+            a.current_quantity / a.min_stock_level - b.current_quantity / b.min_stock_level
+          )
         })
 
       expect(alerts).toHaveLength(3)
@@ -826,3 +918,66 @@ describe('InventoryService', () => {
     })
   })
 
+
+describe('InventoryService transactional path (erp_apply_stock_movement)', () => {
+  it('records the movement through the RPC and returns the ledger row', async () => {
+    const db = createSupabaseMock({
+      rpc: { erp_apply_stock_movement: { data: { transaction_id: 'txn-9' } } },
+      tables: { inventory_transactions: { data: { id: 'txn-9', quantity: 5, batch_number: 'B1' } } },
+    })
+    const service = new InventoryService(db)
+
+    const result = await service.recordTransaction(
+      companyId,
+      { product_id: productId, warehouse_id: warehouseId, transaction_type: 'in' as any, quantity: 5, batch_number: 'B1' },
+      userId
+    )
+
+    expect(result).toEqual({ id: 'txn-9', quantity: 5, batch_number: 'B1' })
+    expect(db.rpcCalls('erp_apply_stock_movement')[0].args).toMatchObject({
+      p_seller_id: companyId,
+      p_product_id: productId,
+      p_warehouse_id: warehouseId,
+      p_transaction_type: 'in',
+      p_quantity: 5,
+      p_batch_number: 'B1',
+      p_created_by: userId,
+    })
+    // the ledger row is written by the RPC, not by a separate insert
+    expect(db.queriesFor('inventory_transactions', 'insert')).toHaveLength(0)
+  })
+
+  it('maps business rejections from the RPC instead of falling back', async () => {
+    const db = createSupabaseMock({
+      rpc: { erp_apply_stock_movement: { error: { code: '23514', message: 'insufficient stock' } } },
+    })
+    const service = new InventoryService(db)
+
+    await expect(
+      service.recordTransaction(
+        companyId,
+        { product_id: productId, warehouse_id: warehouseId, transaction_type: 'out' as any, quantity: 500 },
+        userId
+      )
+    ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_ERROR, message: 'insufficient stock' })
+    expect(db.queriesFor('inventory_transactions', 'insert')).toHaveLength(0)
+  })
+
+  it('falls back to the multi-statement path only when the RPC is not installed', async () => {
+    const db = createSupabaseMock({
+      rpc: { erp_apply_stock_movement: { error: { code: 'PGRST202', message: 'Could not find the function' } } },
+      tables: { inventory_transactions: { data: { id: 'txn-legacy' } } },
+    })
+    const service = new InventoryService(db)
+    jest.spyOn(service as any, 'updateInventoryBalance').mockResolvedValue(undefined)
+
+    const result = await service.recordTransaction(
+      companyId,
+      { product_id: productId, warehouse_id: warehouseId, transaction_type: 'in' as any, quantity: 1 },
+      userId
+    )
+
+    expect(result).toEqual({ id: 'txn-legacy' })
+    expect(db.queriesFor('inventory_transactions', 'insert')[0].payload).toMatchObject({ company_id: companyId, created_by: userId })
+  })
+})

@@ -1,0 +1,228 @@
+'use client';
+/**
+ * Line items for ERP documents (quotations, purchase orders, RFQs).
+ *
+ * Pick a catalogue product (fills description, unit, price and GST rate) or type a
+ * free-text line. Totals shown here are a preview: the server recomputes every figure
+ * when the document is saved (erp_resolve_lines), so what is stored never depends on
+ * this arithmetic.
+ */
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Autocomplete,
+  Box,
+  Button,
+  IconButton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { Add, Delete } from '@mui/icons-material';
+import { fetchProductsOnline } from '@/lib/repositories/products-repository';
+
+export interface EditableLine {
+  key: string;
+  product_id: string | null;
+  description: string;
+  unit: string;
+  quantity: string;
+  unit_price: string;
+  discount_percentage: string;
+  tax_rate: string;
+}
+
+export const emptyLine = (): EditableLine => ({
+  key: Math.random().toString(36).slice(2),
+  product_id: null,
+  description: '',
+  unit: '',
+  quantity: '1',
+  unit_price: '',
+  discount_percentage: '0',
+  tax_rate: '',
+});
+
+export function lineFromRow(row: any): EditableLine {
+  return {
+    key: row.id || Math.random().toString(36).slice(2),
+    product_id: row.product_id ?? null,
+    description: row.description ?? '',
+    unit: row.unit ?? '',
+    quantity: String(row.quantity ?? 1),
+    unit_price: row.unit_price != null ? String(row.unit_price) : '',
+    discount_percentage: String(row.discount_percentage ?? 0),
+    tax_rate: row.tax_rate != null ? String(row.tax_rate) : '',
+  };
+}
+
+/** Lines ready for the server: blank rows dropped, numbers parsed. */
+export function toDocLines(lines: EditableLine[], withPrices = true) {
+  return lines
+    .filter((l) => (l.product_id || l.description.trim()) && Number(l.quantity) > 0)
+    .map((l) => ({
+      product_id: l.product_id,
+      description: l.description.trim() || null,
+      unit: l.unit.trim() || null,
+      quantity: Number(l.quantity),
+      ...(withPrices
+        ? {
+            unit_price: l.unit_price === '' ? null : Number(l.unit_price),
+            discount_percentage: Number(l.discount_percentage) || 0,
+            tax_rate: l.tax_rate === '' ? null : Number(l.tax_rate),
+          }
+        : {}),
+    }));
+}
+
+function preview(l: EditableLine) {
+  const gross = (Number(l.quantity) || 0) * (Number(l.unit_price) || 0);
+  const taxable = gross * (1 - (Number(l.discount_percentage) || 0) / 100);
+  const tax = (taxable * (Number(l.tax_rate) || 0)) / 100;
+  return { taxable, tax, total: taxable + tax };
+}
+
+const money = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export default function LineItemsEditor({
+  sellerId,
+  lines,
+  onChange,
+  showPrices = true,
+  readOnly = false,
+  priceLabel = 'Rate (excl. GST)',
+}: {
+  sellerId: string;
+  lines: EditableLine[];
+  onChange: (lines: EditableLine[]) => void;
+  showPrices?: boolean;
+  readOnly?: boolean;
+  priceLabel?: string;
+}) {
+  const [products, setProducts] = useState<any[]>([]);
+  useEffect(() => {
+    if (!sellerId) return;
+    fetchProductsOnline(sellerId).then(setProducts).catch(() => setProducts([]));
+  }, [sellerId]);
+
+  const update = (key: string, patch: Partial<EditableLine>) =>
+    onChange(lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+
+  const totals = useMemo(
+    () =>
+      lines.reduce(
+        (acc, l) => {
+          const p = preview(l);
+          return { taxable: acc.taxable + p.taxable, tax: acc.tax + p.tax, total: acc.total + p.total };
+        },
+        { taxable: 0, tax: 0, total: 0 }
+      ),
+    [lines]
+  );
+
+  return (
+    <Box>
+      <Table size="small">
+        <TableHead>
+          <TableRow>
+            <TableCell sx={{ minWidth: 260 }}>Item</TableCell>
+            <TableCell sx={{ width: 110 }}>Qty</TableCell>
+            <TableCell sx={{ width: 90 }}>Unit</TableCell>
+            {showPrices && (
+              <>
+                <TableCell sx={{ width: 130 }}>{priceLabel}</TableCell>
+                <TableCell sx={{ width: 90 }}>Disc %</TableCell>
+                <TableCell sx={{ width: 90 }}>GST %</TableCell>
+                <TableCell align="right" sx={{ width: 130 }}>Amount</TableCell>
+              </>
+            )}
+            {!readOnly && <TableCell sx={{ width: 48 }} />}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {lines.map((l) => (
+            <TableRow key={l.key}>
+              <TableCell>
+                {readOnly ? (
+                  l.description
+                ) : (
+                  <Autocomplete
+                    freeSolo
+                    size="small"
+                    options={products}
+                    getOptionLabel={(o: any) => (typeof o === 'string' ? o : o.name)}
+                    value={l.product_id ? products.find((p) => p.id === l.product_id) || l.description : l.description}
+                    onChange={(_, v: any) => {
+                      if (v && typeof v === 'object') {
+                        update(l.key, {
+                          product_id: v.id,
+                          description: v.name,
+                          unit: v.unit || '',
+                          unit_price: v.price != null ? String(v.price) : '',
+                          tax_rate: v.tax_rate != null ? String(v.tax_rate) : '',
+                        });
+                      } else {
+                        update(l.key, { product_id: null, description: v || '' });
+                      }
+                    }}
+                    onInputChange={(_, v, reason) => {
+                      if (reason === 'input') update(l.key, { product_id: null, description: v });
+                    }}
+                    renderInput={(params) => <TextField {...params} placeholder="Product or description" />}
+                  />
+                )}
+              </TableCell>
+              <TableCell>
+                <TextField size="small" type="number" value={l.quantity} disabled={readOnly}
+                  inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, { quantity: e.target.value })} />
+              </TableCell>
+              <TableCell>
+                <TextField size="small" value={l.unit} disabled={readOnly} onChange={(e) => update(l.key, { unit: e.target.value })} />
+              </TableCell>
+              {showPrices && (
+                <>
+                  <TableCell>
+                    <TextField size="small" type="number" value={l.unit_price} disabled={readOnly}
+                      inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, { unit_price: e.target.value })} />
+                  </TableCell>
+                  <TableCell>
+                    <TextField size="small" type="number" value={l.discount_percentage} disabled={readOnly}
+                      inputProps={{ min: 0, max: 100 }} onChange={(e) => update(l.key, { discount_percentage: e.target.value })} />
+                  </TableCell>
+                  <TableCell>
+                    <TextField size="small" type="number" value={l.tax_rate} disabled={readOnly} placeholder="auto"
+                      inputProps={{ min: 0, max: 28 }} onChange={(e) => update(l.key, { tax_rate: e.target.value })} />
+                  </TableCell>
+                  <TableCell align="right">{money(preview(l).total)}</TableCell>
+                </>
+              )}
+              {!readOnly && (
+                <TableCell>
+                  <IconButton size="small" aria-label="Remove line" disabled={lines.length === 1}
+                    onClick={() => onChange(lines.filter((x) => x.key !== l.key))}>
+                    <Delete fontSize="small" />
+                  </IconButton>
+                </TableCell>
+              )}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mt: 2 }}>
+        {!readOnly ? (
+          <Button startIcon={<Add />} onClick={() => onChange([...lines, emptyLine()])}>Add line</Button>
+        ) : <span />}
+        {showPrices && (
+          <Box sx={{ textAlign: 'right' }}>
+            <Typography variant="body2" color="text.secondary">Taxable: {money(totals.taxable)}</Typography>
+            <Typography variant="body2" color="text.secondary">GST: {money(totals.tax)}</Typography>
+            <Typography variant="subtitle1" fontWeight={600}>Total: {money(totals.total)}</Typography>
+          </Box>
+        )}
+      </Box>
+    </Box>
+  );
+}

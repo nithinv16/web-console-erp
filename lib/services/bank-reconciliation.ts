@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Bank Reconciliation Service
  * 
@@ -14,6 +13,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { readSheetRows, cellToDate, cellToNumber, cellToString } from '@/lib/utils/excel';
 
 export interface BankAccount {
   id: string;
@@ -250,43 +250,70 @@ export class BankReconciliationService {
   }
 
   /**
-   * Parse Excel bank statement
-   * Note: Requires xlsx library to be installed: npm install xlsx
+   * Parse Excel bank statement.
+   *
+   * Expected column order: Date, Description, Reference, Debit, Credit,
+   * Balance, Cheque No. Amounts are parsed tolerantly (currency symbols,
+   * thousands separators and `(123)` negatives all occur in real bank exports)
+   * and dates accept JS dates, Excel serials and DD/MM/YYYY text.
    */
   async parseExcelStatement(fileBuffer: ArrayBuffer): Promise<ImportedTransaction[]> {
+    let rows: unknown[][];
+
     try {
-      // Dynamic import to avoid bundling if not used
-      // @ts-ignore - xlsx is an optional dependency
-      const XLSX = await import('xlsx');
-      
-      const workbook = XLSX.read(fileBuffer, { type: 'array' });
-      const sheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[sheetName];
-      const data = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
-
-      const transactions: ImportedTransaction[] = [];
-
-      // Skip header row
-      for (let i = 1; i < data.length; i++) {
-        const row = data[i];
-        if (row.length >= 5) {
-          transactions.push({
-            date: this.excelDateToString(row[0]),
-            description: String(row[1] || '').trim(),
-            reference: row[2] ? String(row[2]).trim() : undefined,
-            debit: parseFloat(row[3]) || 0,
-            credit: parseFloat(row[4]) || 0,
-            balance: parseFloat(row[5]) || 0,
-            cheque_number: row[6] ? String(row[6]).trim() : undefined,
-          });
-        }
-      }
-
-      return transactions;
+      ({ rows } = await readSheetRows(fileBuffer, { hasHeader: true }));
     } catch (error) {
       console.error('Error parsing Excel file:', error);
-      throw new Error('Failed to parse Excel file. Please ensure xlsx library is installed.');
+      throw new Error(
+        `Failed to parse Excel file: ${
+          error instanceof Error ? error.message : 'unrecognised or corrupt workbook'
+        }`
+      );
     }
+
+    const transactions: ImportedTransaction[] = [];
+    const skipped: number[] = [];
+
+    rows.forEach((row, index) => {
+      const date = cellToDate(row[0]);
+      const description = cellToString(row[1]).trim();
+
+      // A statement row without a readable date is not a transaction (it is a
+      // subtotal, a page header, or a footnote). Skipping silently would make
+      // the imported statement quietly incomplete, so track and report them.
+      if (!date) {
+        if (description || row.some((v) => v !== null && v !== '')) {
+          skipped.push(index + 2); // +2 => 1-based row number including header
+        }
+        return;
+      }
+
+      transactions.push({
+        date: date.toISOString().split('T')[0],
+        description,
+        reference: cellToString(row[2]).trim() || undefined,
+        debit: cellToNumber(row[3]),
+        credit: cellToNumber(row[4]),
+        balance: cellToNumber(row[5]),
+        cheque_number: cellToString(row[6]).trim() || undefined,
+      });
+    });
+
+    if (transactions.length === 0) {
+      throw new Error(
+        'No transactions could be read from the statement. Expected columns: ' +
+          'Date, Description, Reference, Debit, Credit, Balance, Cheque No.'
+      );
+    }
+
+    if (skipped.length > 0) {
+      console.warn(
+        `[bank-reconciliation] Skipped ${skipped.length} row(s) with no readable date ` +
+          `(sheet rows: ${skipped.slice(0, 20).join(', ')}${skipped.length > 20 ? ', …' : ''})`
+      );
+    }
+
+    return transactions;
   }
 
   /**
@@ -780,19 +807,6 @@ export class BankReconciliationService {
 
     result.push(current);
     return result;
-  }
-
-  /**
-   * Helper: Convert Excel date to string
-   */
-  private excelDateToString(excelDate: any): string {
-    if (typeof excelDate === 'string') {
-      return excelDate;
-    }
-
-    // Excel dates are stored as days since 1900-01-01
-    const date = new Date((excelDate - 25569) * 86400 * 1000);
-    return date.toISOString().split('T')[0];
   }
 }
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Opening Balances Validation API
  * 
@@ -9,10 +8,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { openingBalancesImporter, OpeningBalancesImportConfig } from '@/lib/services/migration/opening-balances-importer';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -26,7 +26,7 @@ export async function POST(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
     const body = await request.json();
 
     // Verify project exists and user has access
@@ -68,7 +68,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Opening balances validation error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to validate opening balances' },
+      { error: publicErrorMessage(error, 'Failed to validate opening balances') },
       { status: 500 }
     );
   }

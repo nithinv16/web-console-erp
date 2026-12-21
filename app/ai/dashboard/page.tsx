@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -62,6 +61,7 @@ import {
   type BusinessInsight
 } from '@/lib/services/ai/business-intelligence';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { MainLayout } from '@/components/layout';
 
 // ============================================================================
@@ -72,6 +72,9 @@ export default function AIBusinessDashboard() {
   const router = useRouter();
   const theme = useTheme();
   const { user, loading: authLoading, sellerDetails } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [insights, setInsights] = useState<BusinessInsight[]>([]);
   const [loading, setLoading] = useState(true);
@@ -96,7 +99,7 @@ export default function AIBusinessDashboard() {
     }
 
     // Get company_id from user or use user.id as fallback for single-user businesses
-    const companyId = user.company_id || user.id;
+    const companyId = sellerId || user.id;
 
     try {
       if (!silent) {

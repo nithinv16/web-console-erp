@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Slow Moving Stock Analyzer
  * 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Reorder Optimizer Service
  * 

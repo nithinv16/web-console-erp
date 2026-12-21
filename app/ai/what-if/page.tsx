@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -14,6 +13,7 @@
  */
 
 import { useState } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   businessIntelligenceService,
   type WhatIfScenario,
@@ -21,6 +21,7 @@ import {
 } from '@/lib/services/ai/business-intelligence';
 
 export default function WhatIfAnalysisPage() {
+  const { user } = useAuth();
   const [scenario, setScenario] = useState<WhatIfScenario>({
     name: '',
     description: '',
@@ -74,12 +75,20 @@ export default function WhatIfAnalysisPage() {
       return;
     }
 
+    if (!user?.id) {
+      setError(language === 'hi' ? 'कृपया फिर से साइन इन करें' : 'Please sign in again');
+      return;
+    }
+
     try {
       setLoading(true);
       setError(null);
 
-      // In real implementation, get companyId from auth context
-      const companyId = 'company-123';
+      // businessIntelligenceService names this parameter `companyId`, but every query
+      // it feeds uses it as `orders.seller_id`, so the signed-in seller's id is the
+      // correct value. It was hardcoded to the placeholder 'company-123', which failed
+      // with `22P02 invalid input syntax for type uuid`.
+      const companyId = user.id;
 
       const analysisResult = await businessIntelligenceService.runWhatIfAnalysis(
         companyId,

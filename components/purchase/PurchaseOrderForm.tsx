@@ -32,6 +32,7 @@ import { createClient } from '@/lib/api/client';
 const productService = new ProductService(createClient());
 import { formatCurrency } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 interface PurchaseOrderFormProps {
   purchaseOrderId?: string;
@@ -52,6 +53,9 @@ interface OrderItem {
 export default function PurchaseOrderForm({ purchaseOrderId, mode }: PurchaseOrderFormProps) {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -82,12 +86,12 @@ export default function PurchaseOrderForm({ purchaseOrderId, mode }: PurchaseOrd
 
   const loadDropdownData = async () => {
     try {
-      if (!user?.company_id) return;
+      if (!sellerId) return;
 
       const [suppliersData, warehousesData, productsResult] = await Promise.all([
-        supplierService.getSuppliers(user.company_id, { status: 'active' }),
-        warehouseService.getByCompany(user.company_id),
-        productService.getProducts({ company_id: user.company_id, status: 'active' }),
+        supplierService.getSuppliers(sellerId, { status: 'active' }),
+        warehouseService.getByCompany(sellerId),
+        productService.getProducts({ company_id: sellerId, status: 'active' }),
       ]);
 
       setSuppliers(suppliersData);
@@ -204,7 +208,7 @@ export default function PurchaseOrderForm({ purchaseOrderId, mode }: PurchaseOrd
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!user?.company_id) {
+    if (!sellerId) {
       setError('Company ID not found');
       return;
     }
@@ -230,7 +234,7 @@ export default function PurchaseOrderForm({ purchaseOrderId, mode }: PurchaseOrd
       setError(null);
 
       const request: CreatePurchaseOrderRequest = {
-        company_id: user.company_id,
+        company_id: sellerId,
         supplier_id: supplierId,
         warehouse_id: warehouseId,
         order_date: orderDate,
@@ -245,7 +249,7 @@ export default function PurchaseOrderForm({ purchaseOrderId, mode }: PurchaseOrd
         })),
         notes,
         terms_and_conditions: termsAndConditions,
-        created_by: user.id,
+        created_by: sellerId,
       };
 
       if (mode === 'create') {

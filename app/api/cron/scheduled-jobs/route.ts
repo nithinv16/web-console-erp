@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Scheduled Jobs API Endpoint
  * 
@@ -13,46 +12,90 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { schedulerService } from '@/lib/services/scheduler/scheduler-service';
+import { requireCronSecret } from '@/lib/api/route-guard';
 
-// Secret key for cron endpoint protection
-const CRON_SECRET = process.env.CRON_SECRET;
-
+/**
+ * GET is read-only: it lists jobs. Job execution now requires POST so that
+ * scheduled work cannot be triggered by a plain link, prefetch or crawler.
+ */
 export async function GET(request: NextRequest) {
     try {
-        // Verify cron secret (optional but recommended)
-        const authHeader = request.headers.get('authorization');
-        if (CRON_SECRET && authHeader !== `Bearer ${CRON_SECRET}`) {
-            return NextResponse.json(
-                { error: 'Unauthorized' },
-                { status: 401 }
-            );
+        // Fails closed, including when CRON_SECRET is unset.
+        const unauthorized = requireCronSecret(request);
+        if (unauthorized) return unauthorized;
+
+        const jobs = schedulerService.getJobs();
+        return NextResponse.json({
+            message: 'Use POST with { "job": "<name>" } to execute a job',
+            availableJobs: jobs.map(j => j.name),
+            jobs,
+        });
+
+    } catch (error) {
+        console.error('[Cron] Error listing jobs:', error);
+        return NextResponse.json(
+            { error: 'Failed to list jobs' },
+            { status: 500 }
+        );
+    }
+}
+
+// POST endpoint for job triggering
+export async function POST(request: NextRequest) {
+    try {
+        // Fails closed, including when CRON_SECRET is unset. The secret is only
+        // accepted from the Authorization header, never from the JSON body, so it
+        // cannot leak into request logs or be sent cross-site by a form post.
+        const unauthorized = requireCronSecret(request);
+        if (unauthorized) return unauthorized;
+
+        let body: any = {};
+        try {
+            body = await request.json();
+        } catch {
+            body = {};
         }
 
-        const { searchParams } = new URL(request.url);
-        const jobName = searchParams.get('job');
+        const jobName = body?.job;
 
         if (!jobName) {
-            // Return list of available jobs
-            const jobs = schedulerService.getJobs();
-            return NextResponse.json({
-                message: 'Specify a job to run using ?job=<name>',
-                availableJobs: jobs.map(j => j.name),
-                jobs,
-            });
+            return NextResponse.json(
+                { error: 'Missing job name in request body' },
+                { status: 400 }
+            );
         }
 
         if (jobName === 'all') {
-            // Run all enabled jobs
+            // Run all enabled jobs. Failures are reported per job rather than
+            // rejecting the whole batch.
             const jobs = schedulerService.getJobs().filter(j => j.enabled);
-            const results = await Promise.all(
+            const settled = await Promise.allSettled(
                 jobs.map(j => schedulerService.executeJob(j.name))
             );
 
-            return NextResponse.json({
-                success: true,
-                message: `Executed ${results.length} jobs`,
-                results,
-            });
+            const results = settled.map((outcome, index) =>
+                outcome.status === 'fulfilled'
+                    ? outcome.value
+                    : {
+                        success: false,
+                        job: jobs[index]?.name,
+                        error: outcome.reason instanceof Error
+                            ? outcome.reason.message
+                            : 'Job threw an unknown error',
+                    }
+            );
+
+            const failed = results.filter((r: any) => !r?.success);
+
+            return NextResponse.json(
+                {
+                    success: failed.length === 0,
+                    executed: results.length,
+                    failed: failed.length,
+                    results,
+                },
+                { status: failed.length === 0 ? 200 : 500 }
+            );
         }
 
         // Run specific job
@@ -74,45 +117,7 @@ export async function GET(request: NextRequest) {
     } catch (error) {
         console.error('[Cron] Error executing job:', error);
         return NextResponse.json(
-            { error: error instanceof Error ? error.message : 'Unknown error' },
-            { status: 500 }
-        );
-    }
-}
-
-// POST endpoint for more complex job triggering
-export async function POST(request: NextRequest) {
-    try {
-        const body = await request.json();
-        const { job, secret, options } = body;
-
-        // Verify secret
-        if (CRON_SECRET && secret !== CRON_SECRET) {
-            return NextResponse.json(
-                { error: 'Invalid secret' },
-                { status: 401 }
-            );
-        }
-
-        if (!job) {
-            return NextResponse.json(
-                { error: 'Missing job name in request body' },
-                { status: 400 }
-            );
-        }
-
-        const result = await schedulerService.executeJob(job);
-
-        return NextResponse.json({
-            success: result.success,
-            message: result.success ? `Job '${job}' executed` : result.error,
-            result,
-        });
-
-    } catch (error) {
-        console.error('[Cron] Error:', error);
-        return NextResponse.json(
-            { error: error instanceof Error ? error.message : 'Unknown error' },
+            { error: 'Failed to execute job' },
             { status: 500 }
         );
     }

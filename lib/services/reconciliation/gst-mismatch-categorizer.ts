@@ -20,8 +20,9 @@
  * - Cancelled Invoice: Invoice cancelled but appearing in GSTR
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { buildCsv } from '@/lib/utils/csv';
 import type { 
   GSTR2Entry, 
   PurchaseInvoice, 
@@ -30,10 +31,7 @@ import type {
   MismatchType 
 } from './gst-reconciliation';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // =====================================================
 // TYPE DEFINITIONS
@@ -1059,10 +1057,12 @@ export class GSTMismatchCategorizer {
         m.itcImpact.toString(),
         m.resolutionStatus,
         m.suggestedActions[0]?.description || '',
-      ].map(v => `"${v}"`).join(',');
+      ];
     });
 
-    return [headers.join(','), ...rows].join('\n');
+    // Supplier names and suggested actions are free text, so cells must be
+    // neutralized against spreadsheet formula injection, not merely quoted.
+    return buildCsv([headers, ...rows]);
   }
 }
 

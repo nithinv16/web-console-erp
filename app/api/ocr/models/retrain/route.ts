@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * OCR Model Retraining API
  * 

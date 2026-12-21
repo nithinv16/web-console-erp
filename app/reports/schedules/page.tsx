@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -56,6 +55,7 @@ import {
   Refresh as RefreshIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import {
   reportSchedulerService,
   type ScheduleWithDetails,
@@ -86,6 +86,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function ReportSchedulesPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [activeTab, setActiveTab] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -109,13 +112,13 @@ export default function ReportSchedulesPage() {
   const [historyItems, setHistoryItems] = useState<ReportHistoryItem[]>([]);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData();
     }
-  }, [user?.company_id, activeTab]);
+  }, [sellerId, activeTab]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     setLoading(true);
     setError(null);
@@ -123,23 +126,23 @@ export default function ReportSchedulesPage() {
     try {
       switch (activeTab) {
         case 0: // Schedules
-          const schedulesData = await reportSchedulerService.getSchedules(user.company_id);
+          const schedulesData = await reportSchedulerService.getSchedules(sellerId);
           setSchedules(schedulesData);
           break;
         case 1: // Distribution Lists
-          const listsData = await reportSchedulerService.getDistributionLists(user.company_id);
+          const listsData = await reportSchedulerService.getDistributionLists(sellerId);
           setDistributionLists(listsData);
           break;
         case 2: // Queue
           const [queueData, statsData] = await Promise.all([
-            reportSchedulerService.getQueueItems(user.company_id),
-            reportSchedulerService.getQueueStatistics(user.company_id),
+            reportSchedulerService.getQueueItems(sellerId),
+            reportSchedulerService.getQueueStatistics(sellerId),
           ]);
           setQueueItems(queueData);
           setQueueStats(statsData);
           break;
         case 3: // History
-          const historyData = await reportSchedulerService.getReportHistory(user.company_id);
+          const historyData = await reportSchedulerService.getReportHistory(sellerId);
           setHistoryItems(historyData);
           break;
       }
@@ -617,10 +620,10 @@ export default function ReportSchedulesPage() {
           {selectedSchedule ? 'Edit Schedule' : 'New Schedule'}
         </DialogTitle>
         <DialogContent>
-          {user?.company_id && user?.id && (
+          {sellerId && user?.id && (
             <ScheduleForm
               schedule={selectedSchedule}
-              companyId={user.company_id}
+              companyId={sellerId}
               userId={user.id}
               onSave={() => {
                 setScheduleDialogOpen(false);
@@ -638,10 +641,10 @@ export default function ReportSchedulesPage() {
           {selectedList ? 'Edit Distribution List' : 'New Distribution List'}
         </DialogTitle>
         <DialogContent>
-          {user?.company_id && user?.id && (
+          {sellerId && user?.id && (
             <DistributionListForm
               list={selectedList}
-              companyId={user.company_id}
+              companyId={sellerId}
               userId={user.id}
               onSave={() => {
                 setListDialogOpen(false);

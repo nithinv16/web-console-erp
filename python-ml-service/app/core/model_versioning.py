@@ -11,6 +11,7 @@ from datetime import datetime
 from enum import Enum
 import hashlib
 import shutil
+from app.core.security import validate_model_name, sanitize_artifact_name, safe_join
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +171,7 @@ class ModelRegistry:
         Returns:
             ModelVersion: The registered model version
         """
+        validate_model_name(model_name)
         # Get next version number
         if model_name not in self.models:
             self.models[model_name] = {}
@@ -188,9 +190,10 @@ class ModelRegistry:
             description=description
         )
         
-        # Copy artifacts to registry
-        registry_artifact_path = os.path.join(
-            self.registry_path, "artifacts", model_name, f"v{next_version}"
+        # Copy artifacts to registry (path verified to stay inside registry/artifacts).
+        registry_artifact_path = safe_join(
+            os.path.join(self.registry_path, "artifacts"),
+            os.path.join(model_name, f"v{next_version}"),
         )
         os.makedirs(registry_artifact_path, exist_ok=True)
         
@@ -556,9 +559,10 @@ class ExperimentTracker:
         )
         os.makedirs(run_artifacts_path, exist_ok=True)
         
-        # Copy artifact
-        artifact_name = artifact_name or os.path.basename(artifact_path)
-        dest_path = os.path.join(run_artifacts_path, artifact_name)
+        # Copy artifact. The name is client-controlled: basename + strict charset, and the
+        # resolved destination must stay inside this run's artifacts directory.
+        artifact_name = sanitize_artifact_name(artifact_name or os.path.basename(artifact_path))
+        dest_path = safe_join(run_artifacts_path, artifact_name)
         
         if os.path.isfile(artifact_path):
             shutil.copy2(artifact_path, dest_path)
@@ -604,9 +608,13 @@ class ExperimentTracker:
         if run_id in self.active_runs:
             return self.active_runs[run_id]
         
-        # Load from disk
-        run_file = os.path.join(
-            self.tracking_path, experiment_id, run_id, "run_data.json"
+        # Load from disk: only runs that belong to a known experiment (both ids are
+        # client-supplied path segments).
+        experiment = self.experiments.get(experiment_id)
+        if not experiment or run_id not in experiment.get("runs", []):
+            return None
+        run_file = safe_join(
+            self.tracking_path, os.path.join(experiment_id, run_id, "run_data.json")
         )
         if os.path.exists(run_file):
             with open(run_file, "r") as f:

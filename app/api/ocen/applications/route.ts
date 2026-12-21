@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { NextResponse } from 'next/server'
 import { cookies } from 'next/headers'
 import { createRouteHandlerClient } from '@supabase/auth-helpers-nextjs'
@@ -15,7 +14,8 @@ export async function POST(req: Request) {
       }
     }
 
-    const supabase = createRouteHandlerClient<Database>({ cookies })
+    const cookieStore = await cookies();
+    const supabase = createRouteHandlerClient<Database>({ cookies: () => cookieStore } as any)
     const { data: { user } } = await supabase.auth.getUser()
     const userId = user?.id || null
     if (!userId) {
@@ -74,11 +74,13 @@ export async function POST(req: Request) {
         const mock = { id: crypto.randomUUID(), ...insertPayload }
         return NextResponse.json({ success: true, application: mock }, { status: 201 })
       }
-      return NextResponse.json({ error: error.message }, { status: 400 })
+      console.error("[ocen] application insert failed:", error)
+      return NextResponse.json({ error: "Failed to submit application", code: "DATABASE_ERROR" }, { status: 500 })
     }
 
     return NextResponse.json({ success: true, application: data }, { status: 201 })
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Server error' }, { status: 500 })
+    console.error("[ocen] application error:", err)
+    return NextResponse.json({ error: "Server error", code: "INTERNAL_ERROR" }, { status: 500 })
   }
 }

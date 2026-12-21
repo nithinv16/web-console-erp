@@ -1,4 +1,5 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database';
 
 const supabase = createClientComponentClient<Database>();
@@ -255,7 +256,7 @@ export class CommunicationApi {
       query = query.lte('created_at', filters.date_to);
     }
     if (filters?.search) {
-      query = query.or(`subject.ilike.%${filters.search}%,body.ilike.%${filters.search}%`);
+      query = query.or(`subject.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,body.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
     }
 
     const { data, error } = await query;
@@ -681,7 +682,7 @@ export class CommunicationApi {
       query = query.eq('category', filters.category);
     }
     if (filters?.search) {
-      query = query.or(`name.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+      query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
     }
 
     const { data, error } = await query;
@@ -831,7 +832,7 @@ export class CommunicationApi {
     const { data, error } = await supabase
       .from('emails')
       .select('id, subject, from_email, to_emails, created_at, status')
-      .or(`subject.ilike.%${query}%,body.ilike.%${query}%`)
+      .or(`subject.ilike.%${sanitizePostgRestFilterValue(query)}%,body.ilike.%${sanitizePostgRestFilterValue(query)}%`)
       .order('created_at', { ascending: false })
       .limit(limit);
 
@@ -843,7 +844,7 @@ export class CommunicationApi {
     const { data, error } = await supabase
       .from('conversations')
       .select('id, name, type, description, participant_count, last_message_at')
-      .or(`name.ilike.%${query}%,description.ilike.%${query}%`)
+      .or(`name.ilike.%${sanitizePostgRestFilterValue(query)}%,description.ilike.%${sanitizePostgRestFilterValue(query)}%`)
       .order('last_message_at', { ascending: false })
       .limit(limit);
 

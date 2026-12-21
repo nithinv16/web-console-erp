@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState, useEffect } from 'react'
 import {
@@ -162,13 +161,22 @@ export default function WholesalerDashboard() {
 
   const fetchBusinessStats = async () => {
     try {
+      // Local midnight, not UTC midnight: "today" is the seller's day.
+      const now = new Date()
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000)
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+
       const [ordersResponse, productsResponse, revenueResponse] = await Promise.all([
-        supabase.from('orders').select('*').eq('seller_id', user?.id),
-        supabase.from('products').select('*').eq('seller_id', user?.id),
+        supabase.from('orders').select('id, status, total_amount, created_at').eq('seller_id', user?.id),
+        supabase.from('products').select('id, stock_available, min_quantity').eq('seller_id', user?.id),
+        // Yesterday and today, so today's figure can be compared with something real.
+        // Cancelled orders are not revenue.
         supabase.from('orders')
-          .select('total_amount')
+          .select('total_amount, created_at')
           .eq('seller_id', user?.id)
-          .gte('created_at', new Date().toISOString().split('T')[0]),
+          .neq('status', 'cancelled')
+          .gte('created_at', yesterdayStart.toISOString()),
       ])
 
       if (ordersResponse.error) {
@@ -186,15 +194,36 @@ export default function WholesalerDashboard() {
         return
       }
 
+      const recent = revenueResponse.data || []
+      const sumWhere = (pred: (t: Date) => boolean) =>
+        recent
+          .filter((o: any) => pred(new Date(o.created_at)))
+          .reduce((sum: number, o: any) => sum + (parseFloat(o.total_amount) || 0), 0)
+      const today = sumWhere((t) => t >= todayStart)
+      const yesterday = sumWhere((t) => t >= yesterdayStart && t < todayStart)
+
+      const thisMonth = (ordersResponse.data || [])
+        .filter((o: any) => o.status !== 'cancelled' && new Date(o.created_at) >= monthStart)
+        .reduce((sum: number, o: any) => sum + (parseFloat(o.total_amount) || 0), 0)
+
       setStats({
         totalOrders: ordersResponse.data?.length || 0,
-        pendingOrders: ordersResponse.data?.filter(o => o.status === 'pending').length || 0,
+        pendingOrders: ordersResponse.data?.filter(o => o.status === 'pending' || o.status === 'placed').length || 0,
         totalProducts: productsResponse.data?.length || 0,
-        lowStockProducts: productsResponse.data?.filter(p => p.stock_available > 0 && p.stock_available <= p.min_order_quantity).length || 0,
+        // products has min_quantity (there is no min_order_quantity); 10 when unset.
+        lowStockProducts:
+          productsResponse.data?.filter((p: any) => {
+            const stock = Number(p.stock_available) || 0
+            if (stock <= 0) return false
+            return p.min_quantity != null ? stock <= Number(p.min_quantity) : stock < 10
+          }).length || 0,
         revenue: {
-          today: revenueResponse.data?.reduce((sum, order) => sum + (parseFloat(order.total_amount) || 0), 0) || 0,
-          thisMonth: 0,
-        },
+          today,
+          yesterday,
+          // null when yesterday had no sales, so no percentage is invented.
+          changePct: yesterday > 0 ? Math.round(((today - yesterday) / yesterday) * 100) : null,
+          thisMonth,
+        } as any,
       })
     } catch (error) {
       console.error('Error in fetchBusinessStats:', error)
@@ -204,8 +233,14 @@ export default function WholesalerDashboard() {
   const fetchDeliveries = async () => {
     try {
       setLoadingDeliveries(true)
+      // Reads `delivery_orders`, not `deliveries`. The two tables are different:
+      // `deliveries` is keyed by wholesaler_id and has status/delivery_date, while the
+      // Delivery shape used below (and /deliveries/create, which writes the rows) uses
+      // delivery_orders' seller_id, delivery_status and estimated_delivery_time.
+      // Querying `deliveries` failed with `42703 column deliveries.seller_id does not
+      // exist`, so the dashboard's Recent Deliveries panel was always empty.
       const { data, error } = await supabase
-        .from('deliveries')
+        .from('delivery_orders')
         .select('*')
         .eq('seller_id', user?.id)
         .order('created_at', { ascending: false })
@@ -230,7 +265,8 @@ export default function WholesalerDashboard() {
         .from('notifications')
         .select('id')
         .eq('user_id', user?.id)
-        .eq('read', false)
+        // The column is is_read; `read` does not exist, so the badge never loaded.
+        .eq('is_read', false)
 
       if (error) {
         console.error('Error fetching notifications:', error)
@@ -272,7 +308,7 @@ export default function WholesalerDashboard() {
           Welcome back, {sellerDetails?.owner_name || 'Wholesaler'}!
         </Typography>
         <Typography variant="body1" color="text.secondary">
-          Here's what's happening with your wholesale business today
+          Here&apos;s what&apos;s happening with your wholesale business today
         </Typography>
       </Box>
 
@@ -341,14 +377,24 @@ export default function WholesalerDashboard() {
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Box>
                   <Typography color="text.secondary" gutterBottom>
-                    Today's Revenue
+                    Today&apos;s Revenue
                   </Typography>
                   <Typography variant="h4">
                     ₹{stats.revenue.today.toLocaleString()}
                   </Typography>
-                  <Typography variant="body2" color="success.main">
-                    +12% from yesterday
-                  </Typography>
+                  {(stats.revenue as any).changePct != null ? (
+                    <Typography
+                      variant="body2"
+                      color={(stats.revenue as any).changePct >= 0 ? 'success.main' : 'error.main'}
+                    >
+                      {(stats.revenue as any).changePct >= 0 ? '+' : ''}
+                      {(stats.revenue as any).changePct}% vs yesterday
+                    </Typography>
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      Excludes cancelled orders
+                    </Typography>
+                  )}
                 </Box>
                 <TrendingUp color="success" sx={{ fontSize: 40 }} />
               </Box>
@@ -505,7 +551,7 @@ export default function WholesalerDashboard() {
                   cursor: 'pointer',
                   '&:hover': { bgcolor: 'action.hover' }
                 }}
-                onClick={() => router.push('/wholesaler/delivery/book')}
+                onClick={() => router.push('/deliveries/create')}
               >
                 <LocalShipping color="primary" sx={{ fontSize: 32, mb: 1 }} />
                 <Typography variant="body2">Book Delivery</Typography>
@@ -524,7 +570,7 @@ export default function WholesalerDashboard() {
             </Typography>
             <Button 
               variant="text"
-              onClick={() => router.push('/wholesaler/deliveries')}
+              onClick={() => router.push('/deliveries')}
             >
               View All
             </Button>
@@ -547,11 +593,11 @@ export default function WholesalerDashboard() {
                   No upcoming deliveries
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                  You haven't placed any orders for delivery
+                  You haven&apos;t placed any orders for delivery
                 </Typography>
                 <Button 
                   variant="outlined"
-                  onClick={() => router.push('/wholesaler/delivery/book')}
+                  onClick={() => router.push('/deliveries/create')}
                 >
                   Book a Delivery
                 </Button>
@@ -561,7 +607,7 @@ export default function WholesalerDashboard() {
                 <Card 
                   key={delivery.id}
                   sx={{ mb: 2, cursor: 'pointer' }}
-                  onClick={() => router.push(`/wholesaler/delivery/${delivery.id}`)}
+                  onClick={() => router.push('/deliveries')}
                 >
                   <CardContent>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

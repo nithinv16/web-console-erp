@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * WhatsApp Product Catalog Sharing Service
  * 

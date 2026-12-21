@@ -6,10 +6,15 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: python-ml-service
+    # Loopback only; callers on other hosts must go through the Next.js proxy.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      - ENVIRONMENT=development
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      # Required: every endpoint except GET /health returns 503 without it.
+      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY:?set ML_SERVICE_API_KEY}
+      # Required in production (the service refuses to start with the default).
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY}
       - DATABASE_URL=postgresql://user:password@postgres:5432/erp_db
       - REDIS_URL=redis://redis:6379/0
       - MODEL_PATH=/app/models
@@ -30,8 +35,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: ml-redis
-    ports:
-      - "6379:6379"
+    # Not published to the host; reachable by ml-service over ml-network only.
     volumes:
       - redis-data:/data
     networks:

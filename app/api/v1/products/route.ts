@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Products API Endpoint
  * 
@@ -10,10 +9,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@/lib/api/client'
 import { ProductService } from '@/lib/services/product'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
-import { authenticateRequest } from '@/lib/middleware/api-auth'
+import { authenticateRequest, createApiClient } from '@/lib/middleware/api-auth'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/v1/products
@@ -35,7 +34,7 @@ export async function GET(request: NextRequest) {
       return authResult.response!
     }
 
-    const supabase = createServerClient()
+    const supabase = await createApiClient(request)
     const companyId = authResult.context.companyId
 
     // Parse query parameters
@@ -77,7 +76,7 @@ export async function GET(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.NOT_FOUND ? 404 : 400 }
       )
     }
@@ -109,7 +108,7 @@ export async function POST(request: NextRequest) {
       return authResult.response!
     }
 
-    const supabase = createServerClient()
+    const supabase = await createApiClient(request)
     const companyId = authResult.context.companyId
 
     // Parse request body
@@ -146,7 +145,7 @@ export async function POST(request: NextRequest) {
         error.code === ErrorCode.NOT_FOUND ? 404 : 400
 
       return NextResponse.json(
-        { error: error.message, code: error.code, details: error.details },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: statusCode }
       )
     }

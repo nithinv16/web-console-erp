@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -507,7 +506,7 @@ export default function ReportBuilderPage() {
           </Box>
           {filters.length === 0 ? (
             <Alert severity="info">
-              No filters added. Click "Add Filter" to create filter conditions.
+              No filters added. Click &quot;Add Filter&quot; to create filter conditions.
             </Alert>
           ) : (
             <Grid container spacing={2}>

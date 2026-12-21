@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState, useEffect } from 'react'
 import {
@@ -41,17 +40,23 @@ import {
   Email,
   LocationOn,
   ShoppingCart,
-  AttachMoney,
+  CurrencyRupee,
   ArrowBack,
   Refresh,
   Visibility,
-  Block,
-  CheckCircle,
-  People
-} from '@mui/icons-material'
+  People,
+  CheckCircle
+} from "@mui/icons-material"
 import { useAuth } from '../../../contexts/AuthContext'
 import { createClient } from '../../../lib/supabase'
 import { useRouter } from 'next/navigation'
+import {
+  buyerAddress,
+  buyerDisplayName,
+  buyerIdOf,
+  buyerOwnerName,
+  fetchBuyerProfiles,
+} from '../../../lib/repositories/order-buyers'
 
 interface Customer {
   id: string
@@ -92,24 +97,12 @@ export default function Customers() {
         setLoading(true)
       }
 
-      // Fetch all customers who have placed orders with this seller
+      // Buyers who ordered from this seller. The buyer is orders.user_id (retailer_id on
+      // a few legacy rows) and has no foreign key to profiles, so the old
+      // profiles!orders_retailer_id_fkey embed failed the whole query. Join in memory.
       const { data: ordersData, error: ordersError } = await supabase
         .from('orders')
-        .select(`
-          retailer_id,
-          total_amount,
-          created_at,
-          profiles!orders_retailer_id_fkey(
-            id,
-            business_name,
-            owner_name,
-            email,
-            phone,
-            address,
-            created_at,
-            is_active
-          )
-        `)
+        .select('user_id, retailer_id, status, total_amount, created_at')
         .eq('seller_id', user?.id)
         .order('created_at', { ascending: false })
 
@@ -123,37 +116,77 @@ export default function Customers() {
         return
       }
 
-      // Process customer data
+      const buyers = await fetchBuyerProfiles(supabase, ordersData || [])
+      // Rejected and cancelled orders were never sold.
+      const spent = (order: any) =>
+        ['cancelled', 'rejected'].includes(String(order.status)) ? 0 : Number(order.total_amount) || 0
+
       const customerMap = new Map<string, Customer>()
-      
+
       ordersData?.forEach(order => {
-        const profile = order.profiles as any
-        const customerId = profile.id
-        
+        const customerId = buyerIdOf(order)
+        if (!customerId) return
+        const profile = buyers.get(customerId)
+
         if (customerMap.has(customerId)) {
           const existing = customerMap.get(customerId)!
           customerMap.set(customerId, {
             ...existing,
             total_orders: existing.total_orders + 1,
-            total_spent: existing.total_spent + (order.total_amount || 0),
+            total_spent: existing.total_spent + spent(order),
             last_order_date: order.created_at > (existing.last_order_date || '') ? order.created_at : existing.last_order_date
           })
         } else {
           customerMap.set(customerId, {
             id: customerId,
-            business_name: profile.business_name || '',
-            owner_name: profile.owner_name || '',
-            email: profile.email || '',
-            phone: profile.phone || '',
-            address: profile.address,
-            created_at: profile.created_at,
-            is_active: profile.is_active ?? true,
+            business_name: buyerDisplayName(profile),
+            owner_name: buyerOwnerName(profile) || '',
+            email: '',
+            phone: profile?.phone_number || '',
+            address: buyerAddress(profile),
+            created_at: order.created_at,
+            is_active: true,
             total_orders: 1,
-            total_spent: order.total_amount || 0,
+            total_spent: spent(order),
             last_order_date: order.created_at
           })
         }
       })
+
+      // Direct customers kept in the ERP (POS, manual invoices). Marketplace buyers are
+      // already above; linked copies of them (customer_type 'retailer') are skipped so
+      // nobody appears twice. ERP-only sellers see only these.
+      const { data: direct } = await supabase
+        .from('customers')
+        .select('id, business_name, owner_name, phone_number, email, address, location_address, status, created_at')
+        .eq('seller_id', user?.id)
+        .eq('customer_type', 'manual')
+      const directIds = (direct || []).map((c: any) => c.id)
+      const { data: directInvoices } = directIds.length
+        ? await supabase
+            .from('invoices')
+            .select('customer_id, total_amount, invoice_date, status')
+            .eq('seller_id', user?.id)
+            .eq('invoice_type', 'sales')
+            .in('customer_id', directIds)
+        : { data: [] as any[] }
+      for (const c of direct || []) {
+        const bills = (directInvoices || []).filter((i: any) => i.customer_id === c.id && !['draft', 'cancelled'].includes(i.status))
+        customerMap.set(`erp:${c.id}`, {
+          id: c.id,
+          business_name: c.business_name || '',
+          owner_name: c.owner_name || '',
+          email: c.email || '',
+          phone: c.phone_number || '',
+          address: c.address || c.location_address,
+          created_at: c.created_at,
+          is_active: c.status !== 'inactive' && c.status !== 'blocked',
+          // Credit notes carry negative totals, so the sum is net of returns.
+          total_orders: bills.filter((i: any) => Number(i.total_amount) > 0).length,
+          total_spent: bills.reduce((sum: number, i: any) => sum + (Number(i.total_amount) || 0), 0),
+          last_order_date: bills.map((i: any) => i.invoice_date).sort().pop() || null,
+        })
+      }
 
       const customersArray = Array.from(customerMap.values())
         .sort((a, b) => b.total_spent - a.total_spent)
@@ -202,44 +235,8 @@ export default function Customers() {
 
   const handleViewDetails = () => {
     setDetailsOpen(true)
-    handleMenuClose()
-  }
-
-  const handleToggleStatus = async () => {
-    if (!selectedCustomer) return
-
-    try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({ is_active: !selectedCustomer.is_active })
-        .eq('id', selectedCustomer.id)
-
-      if (error) {
-        console.error('Error updating customer status:', error)
-        setSnackbar({
-          open: true,
-          message: 'Error updating customer status',
-          severity: 'error'
-        })
-        return
-      }
-
-      setSnackbar({
-        open: true,
-        message: `Customer ${selectedCustomer.is_active ? 'blocked' : 'activated'} successfully`,
-        severity: 'success'
-      })
-      
-      fetchCustomers(true)
-    } catch (error) {
-      console.error('Error in handleToggleStatus:', error)
-      setSnackbar({
-        open: true,
-        message: 'Error updating customer status',
-        severity: 'error'
-      })
-    }
-    handleMenuClose()
+    // Close the menu but keep the selection the dialog works on.
+    setMenuAnchor(null)
   }
 
   const formatCurrency = (amount: number) => {
@@ -371,7 +368,7 @@ export default function Customers() {
                     {formatCurrency(customers.reduce((sum, c) => sum + c.total_spent, 0))}
                   </Typography>
                 </Box>
-                <AttachMoney sx={{ fontSize: 40, color: 'warning.main' }} />
+                <CurrencyRupee sx={{ fontSize: 40, color: 'warning.main' }} />
               </Box>
             </CardContent>
           </Card>
@@ -512,13 +509,9 @@ export default function Customers() {
           <Visibility sx={{ mr: 1 }} />
           View Details
         </MenuItem>
-        <MenuItem onClick={handleToggleStatus}>
-          {selectedCustomer?.is_active ? (
-            <><Block sx={{ mr: 1 }} />Block Customer</>
-          ) : (
-            <><CheckCircle sx={{ mr: 1 }} />Activate Customer</>
-          )}
-        </MenuItem>
+        {/* No "Block customer" here: it updated the buyer's shared profiles row (a
+            column that does not exist), i.e. it tried to disable the buyer's DukaaOn
+            account for every seller. Per-seller blocking needs its own table. */}
       </Menu>
 
       {/* Customer Details Dialog */}

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -63,6 +62,7 @@ import {
 import { SupportTicket, supportService, TicketFilters, TicketStats } from '@/lib/services/support';
 import { formatDate, formatDateTime } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import dynamic from 'next/dynamic';
 
 const TicketForm = dynamic(() => import('@/components/crm/TicketForm'), {
@@ -71,6 +71,9 @@ const TicketForm = dynamic(() => import('@/components/crm/TicketForm'), {
 
 export default function SupportPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,19 +92,19 @@ export default function SupportPage() {
   });
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadTickets();
       loadStats();
     }
-  }, [user?.company_id, filters]);
+  }, [sellerId, filters]);
 
   const loadTickets = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
       setError(null);
-      const data = await supportService.getTickets(user.company_id, filters);
+      const data = await supportService.getTickets(sellerId, filters);
       setTickets(data);
     } catch (err: any) {
       setError(err.message || 'Failed to load tickets');
@@ -111,10 +114,10 @@ export default function SupportPage() {
   };
 
   const loadStats = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
-      const data = await supportService.getTicketStats(user.company_id);
+      const data = await supportService.getTicketStats(sellerId);
       setStats(data);
     } catch (err: any) {
       console.error('Failed to load stats:', err);

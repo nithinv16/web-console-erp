@@ -554,7 +554,8 @@ export default function NotificationsPage() {
         )}
         <MenuItem onClick={() => {
           setDetailDialog(true)
-          handleMenuClose()
+          // Close the menu but keep the selection the dialog works on.
+          setMenuAnchor(null)
         }}>
           <ListItemIcon>
             <Info fontSize="small" />

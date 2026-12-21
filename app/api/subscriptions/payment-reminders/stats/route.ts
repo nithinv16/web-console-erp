@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Subscription Payment Reminder Statistics
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { subscriptionPaymentRemindersService } from '@/lib/services/subscription-payment-reminders';
 import { subDays, format } from 'date-fns';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Error getting subscription reminder stats:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
+      { error: publicErrorMessage(error, 'Unknown error') },
       { status: 500 }
     );
   }

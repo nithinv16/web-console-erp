@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Invoice AI Suggestions API
  * 
@@ -25,7 +24,8 @@ interface AISuggestion {
 // GET - Get AI Suggestions
 export async function GET(request: NextRequest) {
     try {
-        const supabase = createRouteHandlerClient<Database>({ cookies });
+        const cookieStore = await cookies();
+        const supabase = createRouteHandlerClient<Database>({ cookies: () => cookieStore } as any);
 
         const { data: { user }, error: authError } = await supabase.auth.getUser();
         if (authError || !user) {
@@ -201,7 +201,8 @@ export async function GET(request: NextRequest) {
 // POST - Execute AI Action
 export async function POST(request: NextRequest) {
     try {
-        const supabase = createRouteHandlerClient<Database>({ cookies });
+        const cookieStore = await cookies();
+        const supabase = createRouteHandlerClient<Database>({ cookies: () => cookieStore } as any);
 
         const { data: { user }, error: authError } = await supabase.auth.getUser();
         if (authError || !user) {

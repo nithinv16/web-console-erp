@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { PriceListManager } from '@/lib/services/pricing-engine';
 import { supabase } from '@/lib/supabase';
@@ -9,10 +8,10 @@ import { supabase } from '@/lib/supabase';
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const productPrices = await PriceListManager.getProductPrices(params.id);
+    const productPrices = await PriceListManager.getProductPrices((await params).id);
     
     // Fetch product details for each price
     const productIds = productPrices.map(pp => pp.product_id);
@@ -43,7 +42,7 @@ export async function GET(
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const body = await request.json();
@@ -64,7 +63,7 @@ export async function POST(
     }
 
     // Get company_id from price list
-    const priceList = await PriceListManager.getPriceListById(params.id);
+    const priceList = await PriceListManager.getPriceListById((await params).id);
     if (!priceList) {
       return NextResponse.json(
         { error: 'Price list not found' },
@@ -75,7 +74,7 @@ export async function POST(
     const productPrice = await PriceListManager.addProductPrice({
       company_id: priceList.company_id,
       product_id,
-      price_list_id: params.id,
+      price_list_id: (await params).id,
       price,
       min_quantity,
       max_quantity,

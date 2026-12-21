@@ -10,6 +10,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { whatsappAPI } from './whatsapp-business-api';
 import { orderStatusTemplate } from './message-templates';
 
@@ -123,11 +124,12 @@ export class OrderStatusService {
     try {
       // Normalize phone number
       const normalized = phoneNumber.replace(/\D/g, '');
+      const safePhone = sanitizePostgRestFilterValue(phoneNumber);
 
       const { data } = await this.supabase
         .from('customers')
         .select('id')
-        .or(`phone.eq.${normalized},phone.eq.${phoneNumber}`)
+        .or(`phone.eq.${normalized},phone.eq.${safePhone}`)
         .single();
 
       return data?.id || null;
@@ -141,13 +143,14 @@ export class OrderStatusService {
    */
   private async getOrderByNumber(orderNumber: string, customerId?: string | null): Promise<any | null> {
     try {
+      const safeOrderNumber = sanitizePostgRestFilterValue(orderNumber);
       let query = this.supabase
         .from('sales_orders')
         .select(`
           *,
           customer:customers(name, phone)
         `)
-        .or(`order_number.eq.${orderNumber},order_number.ilike.%${orderNumber}%`);
+        .or(`order_number.eq.${safeOrderNumber},order_number.ilike.%${safeOrderNumber}%`);
 
       if (customerId) {
         query = query.eq('customer_id', customerId);

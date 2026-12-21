@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { PriceListManager } from '@/lib/services/pricing-engine';
 import { supabase } from '@/lib/supabase';

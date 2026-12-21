@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Mobile Batch Upload API Route
  * 
@@ -10,31 +9,35 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { BatchProcessor } from '@/lib/services/ocr/batch-processor';
+import { requireUser } from '@/lib/api/route-guard';
+import { enforceRateLimit } from '@/lib/middleware/rate-limit';
+import { OCR_ALLOWED_MIME_TYPES, checkDeclaredBodySize, checkFiles } from '@/lib/middleware/upload-limits';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    const limited = await enforceRateLimit('ocr-batch', auth.context.userId, { capacity: 10 });
+    if (limited) return limited;
+
+    // Refuse oversized bodies before formData() buffers them.
+    const sizeError = checkDeclaredBodySize(request);
+    if (sizeError) return sizeError;
+
     const formData = await request.formData();
-    const files = formData.getAll('files') as File[];
-    const deviceId = formData.get('deviceId') as string;
-    const userId = formData.get('userId') as string;
+    const rawDeviceId = formData.get('deviceId');
+    // deviceId only labels item ids; keep it short and inert. The caller's userId comes
+    // from the session, never from form input.
+    const deviceId =
+      typeof rawDeviceId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawDeviceId) ? rawDeviceId : 'unknown';
 
-    if (!files || files.length === 0) {
-      return NextResponse.json(
-        { error: 'No files provided' },
-        { status: 400 }
-      );
-    }
-
-    // Mobile uploads limited to 20 files per batch
-    if (files.length > 20) {
-      return NextResponse.json(
-        { error: 'Maximum 20 files allowed per mobile batch' },
-        { status: 400 }
-      );
-    }
+    // Count, per-file size (File.size) and total size are checked before reading bytes.
+    const checked = checkFiles(formData.getAll('files'), { allowedTypes: OCR_ALLOWED_MIME_TYPES });
+    if (!checked.ok) return checked.response;
+    const files = checked.files;
 
     // Convert files to buffers
     const fileBuffers = await Promise.all(
@@ -44,7 +47,6 @@ export async function POST(request: NextRequest) {
         filename: file.name,
       }))
     );
-
     const batchProcessor = new BatchProcessor({
       maxConcurrency: 2, // Lower concurrency for mobile
       retryFailures: true,
@@ -83,7 +85,7 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error('Mobile batch upload error:', error);
     return NextResponse.json(
-      { error: error.message || 'Mobile batch processing failed' },
+      { error: 'Mobile batch processing failed' },
       { status: 500 }
     );
   }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Email Batch Processing API Route
  * 
@@ -10,6 +9,15 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { BatchProcessor } from '@/lib/services/ocr/batch-processor';
+import { requireUser } from '@/lib/api/route-guard';
+import { enforceRateLimit } from '@/lib/middleware/rate-limit';
+import {
+  UPLOAD_MAX_FILES,
+  UPLOAD_MAX_FILE_BYTES,
+  UPLOAD_MAX_TOTAL_BYTES,
+  base64DecodedLength,
+  checkDeclaredBodySize,
+} from '@/lib/middleware/upload-limits';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -29,24 +37,44 @@ interface EmailData {
 
 export async function POST(request: NextRequest) {
   try {
-    const emailData: EmailData = await request.json();
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    const limited = await enforceRateLimit('ocr-batch', auth.context.userId, { capacity: 10 });
+    if (limited) return limited;
 
-    if (!emailData.attachments || emailData.attachments.length === 0) {
+    // base64 inflates by 4/3; allow that plus JSON framing before buffering the body.
+    const sizeError = checkDeclaredBodySize(request, Math.ceil((UPLOAD_MAX_TOTAL_BYTES * 4) / 3) + 1024 * 1024);
+    if (sizeError) return sizeError;
+
+    let emailData: EmailData;
+    try {
+      emailData = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+
+    if (!emailData || !Array.isArray(emailData.attachments) || emailData.attachments.length === 0) {
       return NextResponse.json(
         { error: 'No attachments found in email' },
+        { status: 400 }
+      );
+    }
+    if (emailData.attachments.length > UPLOAD_MAX_FILES) {
+      return NextResponse.json(
+        { error: `Maximum ${UPLOAD_MAX_FILES} attachments allowed per email` },
         { status: 400 }
       );
     }
 
     // Filter for image and PDF attachments
     const validAttachments = emailData.attachments.filter(att => {
+      if (!att || typeof att.content !== 'string' || typeof att.contentType !== 'string') return false;
       const contentType = att.contentType.toLowerCase();
       return (
-        contentType.includes('image/') ||
-        contentType.includes('application/pdf')
+        contentType.startsWith('image/') ||
+        contentType.startsWith('application/pdf')
       );
     });
-
     if (validAttachments.length === 0) {
       return NextResponse.json(
         { error: 'No valid invoice attachments found (images or PDFs only)' },
@@ -54,11 +82,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Size check on the encoded length before any base64 decoding.
+    let totalBytes = 0;
+    for (const att of validAttachments) {
+      const decoded = base64DecodedLength(att.content);
+      if (decoded > UPLOAD_MAX_FILE_BYTES) {
+        return NextResponse.json(
+          { error: `Each attachment must be at most ${UPLOAD_MAX_FILE_BYTES / (1024 * 1024)}MB` },
+          { status: 413 }
+        );
+      }
+      totalBytes += decoded;
+      if (totalBytes > UPLOAD_MAX_TOTAL_BYTES) {
+        return NextResponse.json({ error: 'Attachments exceed the maximum allowed size' }, { status: 413 });
+      }
+    }
+
     // Convert attachments to buffers
     const attachmentBuffers = validAttachments.map((att, index) => ({
       id: `email_${Date.now()}_${index}`,
       buffer: Buffer.from(att.content, 'base64'),
-      filename: att.filename,
+      filename: typeof att.filename === 'string' ? att.filename.slice(0, 255) : `attachment_${index}`,
       emailFrom: emailData.from,
       emailSubject: emailData.subject,
     }));
@@ -118,7 +162,7 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error('Email batch processing error:', error);
     return NextResponse.json(
-      { error: error.message || 'Email batch processing failed' },
+      { error: 'Email batch processing failed' },
       { status: 500 }
     );
   }

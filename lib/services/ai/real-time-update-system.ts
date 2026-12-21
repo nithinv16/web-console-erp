@@ -178,8 +178,10 @@ export class RealTimeUpdateSystem extends BaseAIService {
     const updates: ModuleUpdate[] = [];
 
     // Generate updates for each affected module
-    for (const module of event.affectedModules) {
-      const moduleUpdates = await this.generateModuleUpdates(module, event, links);
+    // `moduleName` rather than `module`: binding that name shadows the CommonJS
+    // `module` object in a bundled scope (@next/next/no-assign-module-variable).
+    for (const moduleName of event.affectedModules) {
+      const moduleUpdates = await this.generateModuleUpdates(moduleName, event, links);
       updates.push(...moduleUpdates);
     }
 

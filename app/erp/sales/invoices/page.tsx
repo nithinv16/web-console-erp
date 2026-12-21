@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -57,10 +56,12 @@ import {
     WhatsApp,
     Email,
     ContentCopy,
+    AssignmentReturn,
+    Block,
     Refresh,
     TrendingUp,
     TrendingDown,
-    AttachMoney,
+    CurrencyRupee,
     Schedule,
     CheckCircle,
     Warning,
@@ -71,14 +72,20 @@ import {
 } from '@mui/icons-material';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { createClient } from '@/lib/supabase';
 import { toast } from 'react-hot-toast';
 import MobileTableWrapper from '@/components/common/MobileResponsive';
+import PageShell from '@/components/erp/PageShell';
+import CreditNoteDialog from '@/components/finance/CreditNoteDialog';
+import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog';
 
 // Types
 interface Invoice {
     id: string;
     invoice_number: string;
+    /** Set on credit notes: the invoice this one reverses. */
+    reverses_invoice_id?: string | null;
     invoice_type: 'sales' | 'purchase';
     customer_id?: string;
     customer_name?: string;
@@ -89,7 +96,12 @@ interface Invoice {
     subtotal: number;
     tax_amount: number;
     total_amount: number;
+    paid_amount: number;
+    credited_amount: number;
+    /** Never negative. When credits exceed what was still owed, the surplus is in refund_due. */
     balance_due: number;
+    /** Paid more than the credited invoice now owes: money the seller owes back. */
+    refund_due: number;
     status: 'draft' | 'sent' | 'paid' | 'partial' | 'overdue' | 'cancelled';
     created_at: string;
     e_invoice_status?: string;
@@ -99,11 +111,26 @@ interface Invoice {
 interface InvoiceStats {
     totalInvoices: number;
     totalAmount: number;
+    creditedAmount: number;
     paidAmount: number;
     pendingAmount: number;
+    /** Share of the amount billed net of credit notes that is no longer outstanding. */
+    collectedPct: number;
     overdueAmount: number;
     overdueCount: number;
 }
+
+/** A credit note reverses an invoice; it is never money owed, so it is never overdue. */
+const isCreditNote = (inv: { reverses_invoice_id?: string | null }) => !!inv.reverses_invoice_id;
+
+const isOverdue = (inv: Invoice, today = new Date()) =>
+    !isCreditNote(inv) &&
+    !['paid', 'draft', 'cancelled'].includes(inv.status) &&
+    inv.balance_due > 0 &&
+    (inv.status === 'overdue' || (!!inv.due_date && new Date(inv.due_date) < today));
+
+const inr = (n: number) =>
+    new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(n);
 
 interface AISuggestion {
     id: string;
@@ -129,6 +156,9 @@ const getStatusColor = (status: string): 'default' | 'primary' | 'success' | 'wa
 export default function InvoicesPage() {
     const router = useRouter();
     const { user, loading: authLoading } = useAuth();
+    // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+    // never passed and the page spun forever.
+    const { sellerId } = useSellerScope();
     const [invoices, setInvoices] = useState<Invoice[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -137,10 +167,15 @@ export default function InvoicesPage() {
     const [tabValue, setTabValue] = useState(0);
     const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
     const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
+    // Dialog targets outlive the menu, which clears selectedInvoice on close.
+    const [creditTarget, setCreditTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
+    const [cancelTarget, setCancelTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
     const [stats, setStats] = useState<InvoiceStats>({
         totalInvoices: 0,
         totalAmount: 0,
+        creditedAmount: 0,
         paidAmount: 0,
+        collectedPct: 0,
         pendingAmount: 0,
         overdueAmount: 0,
         overdueCount: 0,
@@ -156,7 +191,7 @@ export default function InvoicesPage() {
 
     // Fetch company ID from user
     const getCompanyId = useCallback(() => {
-        return user?.company_id || user?.id;
+        return sellerId || user?.id;
     }, [user]);
 
 
@@ -170,7 +205,9 @@ export default function InvoicesPage() {
             // Query invoices directly using seller_id pattern (like other pages)
             let query = supabase
                 .from('invoices')
-                .select('*')
+                // invoices stores ids, not names: embed the party so the list does not
+                // show "N/A" for every customer.
+                .select('*, customer:customers(business_name), supplier:suppliers(name)')
                 .eq('seller_id', user.id)
                 .order('created_at', { ascending: false })
                 .limit(100);
@@ -198,18 +235,31 @@ export default function InvoicesPage() {
                 invoice_number: inv.invoice_number || 'N/A',
                 invoice_type: inv.invoice_type || 'sales',
                 customer_id: inv.customer_id,
-                customer_name: inv.customer_name || 'N/A',
+                customer_name: inv.customer?.business_name || (inv.customer_id ? 'N/A' : 'Walk-in customer'),
                 supplier_id: inv.supplier_id,
-                supplier_name: inv.supplier_name,
+                supplier_name: inv.supplier?.name,
                 invoice_date: inv.invoice_date || inv.created_at,
                 due_date: inv.due_date,
                 subtotal: inv.subtotal || 0,
                 tax_amount: inv.tax_amount || 0,
                 total_amount: inv.total_amount || 0,
-                balance_due: inv.balance_due || inv.total_amount || 0,
+                // The column is balance_amount; there is no balance_due. Falling back to the
+                // total showed a fully paid bill as still owing its whole amount.
+                // balance_amount is generated (total - paid - credited). On a credit note
+                // row it is just the negative total, not money owed, so show 0 there.
+                // A paid invoice that is later credited goes negative: that is a refund owed
+                // to the customer, not a negative balance.
+                ...(() => {
+                    const raw = inv.reverses_invoice_id ? 0 : Number(inv.balance_amount ?? (Number(inv.total_amount || 0) - Number(inv.paid_amount || 0))) || 0;
+                    return { balance_due: Math.max(0, raw), refund_due: Math.max(0, -raw) };
+                })(),
+                paid_amount: Number(inv.paid_amount || 0),
+                credited_amount: Number(inv.credited_amount || 0),
                 status: inv.status || 'draft',
+                reverses_invoice_id: inv.reverses_invoice_id ?? null,
                 created_at: inv.created_at,
-                e_invoice_status: inv.e_invoice_status,
+                // E-invoicing (IRN) applies to B2B supplies only; a walk-in or B2C bill has none.
+                e_invoice_status: inv.e_invoice_status ?? (inv.supply_segment && inv.supply_segment !== 'b2b' ? 'Not required' : undefined),
                 e_waybill_status: inv.e_waybill_status,
             }));
 
@@ -227,14 +277,25 @@ export default function InvoicesPage() {
     // Calculate stats
     const calculateStats = (data: Invoice[]) => {
         const today = new Date();
+        // Receivables only: issued sales invoices. Credit notes are counted through the
+        // credited_amount of the invoice they reverse, so adding their negative totals
+        // here as well would cancel the invoices out.
+        const issued = data.filter(inv =>
+            inv.invoice_type === 'sales' && !isCreditNote(inv) && !['draft', 'cancelled'].includes(inv.status));
+        const totalAmount = issued.reduce((sum, inv) => sum + inv.total_amount, 0);
+        const creditedAmount = issued.reduce((sum, inv) => sum + inv.credited_amount, 0);
+        const pendingAmount = issued.reduce((sum, inv) => sum + inv.balance_due, 0);
+        const net = totalAmount - creditedAmount;
+        const overdue = issued.filter(inv => isOverdue(inv, today));
         const stats: InvoiceStats = {
-            totalInvoices: data.length,
-            totalAmount: data.reduce((sum, inv) => sum + (inv.total_amount || 0), 0),
-            paidAmount: data.filter(inv => inv.status === 'paid').reduce((sum, inv) => sum + (inv.total_amount || 0), 0),
-            pendingAmount: data.filter(inv => ['sent', 'partial'].includes(inv.status)).reduce((sum, inv) => sum + (inv.balance_due || 0), 0),
-            overdueAmount: data.filter(inv => inv.due_date && new Date(inv.due_date) < today && inv.status !== 'paid')
-                .reduce((sum, inv) => sum + (inv.balance_due || 0), 0),
-            overdueCount: data.filter(inv => inv.due_date && new Date(inv.due_date) < today && inv.status !== 'paid').length,
+            totalInvoices: issued.length,
+            totalAmount,
+            creditedAmount,
+            paidAmount: issued.reduce((sum, inv) => sum + inv.paid_amount, 0),
+            pendingAmount,
+            collectedPct: net > 0 ? Math.round(Math.max(0, Math.min(1, (net - pendingAmount) / net)) * 100) : 100,
+            overdueAmount: overdue.reduce((sum, inv) => sum + inv.balance_due, 0),
+            overdueCount: overdue.length,
         };
         setStats(stats);
     };
@@ -353,20 +414,25 @@ export default function InvoicesPage() {
         setSelectedInvoice(null);
     };
 
+    // There is no invoice detail page; "View" opens the GST invoice PDF, which is the
+    // document itself. Download / Print used to show a success toast and do nothing.
+    const invoicePdfUrl = (invoice: Invoice) => `/api/invoices/${encodeURIComponent(invoice.id)}/pdf`;
+
     const handleViewInvoice = (invoice: Invoice) => {
-        router.push(`/erp/sales/invoices/${invoice.id}`);
+        window.open(invoicePdfUrl(invoice), '_blank', 'noopener');
         handleMenuClose();
     };
 
     const handleDownloadPDF = async (invoice: Invoice) => {
-        toast.success(`Downloading PDF for ${invoice.invoice_number}`);
+        const link = document.createElement('a');
+        link.href = invoicePdfUrl(invoice);
+        link.download = `Invoice_${invoice.invoice_number}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
         handleMenuClose();
     };
 
-    const handleSendInvoice = async (invoice: Invoice, method: 'email' | 'whatsapp') => {
-        toast.success(`Sending invoice via ${method}...`);
-        handleMenuClose();
-    };
 
     const handleAIAction = (action: string) => {
         switch (action) {
@@ -398,8 +464,7 @@ export default function InvoicesPage() {
             case 1: return filteredInvoices.filter(inv => inv.status === 'draft');
             case 2: return filteredInvoices.filter(inv => inv.status === 'sent');
             case 3: return filteredInvoices.filter(inv => inv.status === 'paid');
-            case 4: return filteredInvoices.filter(inv => inv.status === 'overdue' ||
-                (inv.due_date && new Date(inv.due_date) < new Date() && inv.status !== 'paid'));
+            case 4: return filteredInvoices.filter(inv => isOverdue(inv));
             default: return filteredInvoices;
         }
     };
@@ -450,10 +515,10 @@ export default function InvoicesPage() {
                                 Total Invoiced
                             </Typography>
                             <Typography className="erp-stat-value">
-                                {new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(stats.totalAmount)}
+                                {inr(stats.totalAmount)}
                             </Typography>
                             <Typography variant="caption" sx={{ color: 'var(--accent-secondary)' }}>
-                                {stats.totalInvoices} invoices
+                                {stats.totalInvoices} invoices{stats.creditedAmount > 0 ? ` · ${inr(stats.creditedAmount)} credited` : ''}
                             </Typography>
                         </Box>
                         <Avatar sx={{ bgcolor: 'var(--obsidian-border)', color: 'var(--accent-secondary)', width: 40, height: 40, borderRadius: '6px' }}>
@@ -474,7 +539,7 @@ export default function InvoicesPage() {
                             <Box sx={{ display: 'flex', alignItems: 'center' }}>
                                 <TrendingUp fontSize="small" sx={{ color: 'var(--status-success-text)', fontSize: 14 }} />
                                 <Typography variant="caption" sx={{ color: 'var(--status-success-text)', ml: 0.5 }}>
-                                    {stats.totalAmount > 0 ? ((stats.paidAmount / stats.totalAmount) * 100).toFixed(0) : 0}% collected
+                                    {stats.collectedPct}% collected
                                 </Typography>
                             </Box>
                         </Box>
@@ -620,13 +685,23 @@ export default function InvoicesPage() {
                             </FormControl>
                         </Grid>
                         <Grid item xs={12} md={4}>
+                            {/* Neither control is implemented. Rendered disabled with a
+                                reason so they don't read as working features. */}
                             <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-                                <Button startIcon={<Download />} size="small" sx={{ color: 'var(--accent-secondary)', borderColor: 'var(--obsidian-border)' }} variant="outlined">
-                                    Export
-                                </Button>
-                                <Button startIcon={<FilterList />} size="small" sx={{ color: 'var(--accent-secondary)', borderColor: 'var(--obsidian-border)' }} variant="outlined">
-                                    Filters
-                                </Button>
+                                <Tooltip title="Invoice export isn't available yet">
+                                    <span>
+                                        <Button startIcon={<Download />} size="small" sx={{ color: 'var(--accent-secondary)', borderColor: 'var(--obsidian-border)' }} variant="outlined" disabled>
+                                            Export
+                                        </Button>
+                                    </span>
+                                </Tooltip>
+                                <Tooltip title="Additional filters aren't available yet">
+                                    <span>
+                                        <Button startIcon={<FilterList />} size="small" sx={{ color: 'var(--accent-secondary)', borderColor: 'var(--obsidian-border)' }} variant="outlined" disabled>
+                                            Filters
+                                        </Button>
+                                    </span>
+                                </Tooltip>
                             </Box>
                         </Grid>
                     </Grid>
@@ -677,7 +752,7 @@ export default function InvoicesPage() {
                                                 <Typography
                                                     variant="body2"
                                                     sx={{
-                                                        color: new Date(invoice.due_date) < new Date() && invoice.status !== 'paid' ? 'var(--status-error-text)' : 'var(--accent-secondary)'
+                                                        color: isOverdue(invoice) ? 'var(--status-error-text)' : 'var(--accent-secondary)'
                                                     }}
                                                 >
                                                     {new Date(invoice.due_date).toLocaleDateString()}
@@ -686,7 +761,7 @@ export default function InvoicesPage() {
                                         </TableCell>
                                         <TableCell align="right">
                                             <Typography variant="body2" sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>
-                                                ₹{invoice.total_amount?.toLocaleString()}
+                                                {inr(invoice.total_amount)}
                                             </Typography>
                                         </TableCell>
                                         <TableCell align="right">
@@ -697,14 +772,19 @@ export default function InvoicesPage() {
                                                     color: invoice.balance_due > 0 ? 'var(--status-error-text)' : 'var(--status-success-text)'
                                                 }}
                                             >
-                                                ₹{invoice.balance_due?.toLocaleString()}
+                                                ₹{invoice.balance_due.toLocaleString('en-IN')}
                                             </Typography>
+                                            {invoice.refund_due > 0 && (
+                                                <Typography variant="caption" sx={{ color: 'var(--status-warning-text)' }}>
+                                                    Refund due ₹{invoice.refund_due.toLocaleString('en-IN')}
+                                                </Typography>
+                                            )}
                                         </TableCell>
                                         <TableCell>
                                             <Chip
-                                                label={invoice.status.charAt(0).toUpperCase() + invoice.status.slice(1)}
+                                                label={isCreditNote(invoice) ? 'Credit note' : invoice.status.charAt(0).toUpperCase() + invoice.status.slice(1)}
                                                 size="small"
-                                                className={`erp-chip ${invoice.status === 'paid' ? 'erp-chip-success' :
+                                                className={`erp-chip ${isCreditNote(invoice) ? '' : invoice.status === 'paid' ? 'erp-chip-success' :
                                                     invoice.status === 'overdue' ? 'erp-chip-error' :
                                                         invoice.status === 'sent' ? 'erp-chip-warning' : ''
                                                     }`}
@@ -775,28 +855,51 @@ export default function InvoicesPage() {
                     <ListItemIcon><Download fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
                     <ListItemText>Download PDF</ListItemText>
                 </MenuItem>
-                <MenuItem onClick={() => selectedInvoice && handleSendInvoice(selectedInvoice, 'email')} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
-                    <ListItemIcon><Email fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
-                    <ListItemText>Send via Email</ListItemText>
-                </MenuItem>
-                <MenuItem onClick={() => selectedInvoice && handleSendInvoice(selectedInvoice, 'whatsapp')} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
-                    <ListItemIcon><WhatsApp fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
-                    <ListItemText>Send via WhatsApp</ListItemText>
-                </MenuItem>
-                <MenuItem onClick={() => toast.success('Printing...')} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
+                <MenuItem onClick={() => selectedInvoice && handleViewInvoice(selectedInvoice)} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
                     <ListItemIcon><Print fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
                     <ListItemText>Print</ListItemText>
                 </MenuItem>
                 <Divider sx={{ borderColor: 'var(--obsidian-border)' }} />
-                <MenuItem onClick={() => selectedInvoice && router.push(`/erp/sales/invoices/${selectedInvoice.id}/edit`)} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
-                    <ListItemIcon><Edit fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
-                    <ListItemText>Edit</ListItemText>
-                </MenuItem>
-                <MenuItem onClick={() => toast.success('Duplicating...')} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
-                    <ListItemIcon><ContentCopy fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
-                    <ListItemText>Duplicate</ListItemText>
-                </MenuItem>
+                {selectedInvoice && !selectedInvoice.reverses_invoice_id &&
+                    !['draft', 'cancelled'].includes(selectedInvoice.status) && [
+                    <Divider key="cn-divider" sx={{ borderColor: 'var(--obsidian-border)' }} />,
+                    <MenuItem
+                        key="credit-note"
+                        onClick={() => {
+                            setCreditTarget({ id: selectedInvoice.id, invoice_number: selectedInvoice.invoice_number });
+                            handleMenuClose();
+                        }}
+                        sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}
+                    >
+                        <ListItemIcon><AssignmentReturn fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
+                        <ListItemText>Create credit note</ListItemText>
+                    </MenuItem>,
+                    <MenuItem
+                        key="cancel"
+                        onClick={() => {
+                            setCancelTarget({ id: selectedInvoice.id, invoice_number: selectedInvoice.invoice_number });
+                            handleMenuClose();
+                        }}
+                        sx={{ color: 'error.main', '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}
+                    >
+                        <ListItemIcon><Block fontSize="small" color="error" /></ListItemIcon>
+                        <ListItemText>Cancel invoice</ListItemText>
+                    </MenuItem>,
+                ]}
             </Menu>
+
+            <CreditNoteDialog
+                open={Boolean(creditTarget)}
+                invoice={creditTarget}
+                onClose={() => setCreditTarget(null)}
+                onCreated={() => fetchInvoices()}
+            />
+            <CancelInvoiceDialog
+                open={Boolean(cancelTarget)}
+                invoice={cancelTarget}
+                onClose={() => setCancelTarget(null)}
+                onCancelled={() => fetchInvoices()}
+            />
 
             {/* AI Drawer */}
             <Drawer
@@ -901,7 +1004,7 @@ export default function InvoicesPage() {
                             <Box className="erp-panel" sx={{ p: 2 }}>
                                 <Typography variant="caption" sx={{ color: 'var(--accent-secondary)' }}>Collection Rate</Typography>
                                 <Typography variant="h6" sx={{ color: 'var(--accent-primary)' }}>
-                                    {stats.totalAmount > 0 ? ((stats.paidAmount / stats.totalAmount) * 100).toFixed(0) : 0}%
+                                    {stats.collectedPct}%
                                 </Typography>
                             </Box>
                         </Grid>
@@ -909,7 +1012,7 @@ export default function InvoicesPage() {
                             <Box className="erp-panel" sx={{ p: 2 }}>
                                 <Typography variant="caption" sx={{ color: 'var(--accent-secondary)' }}>Avg. Invoice</Typography>
                                 <Typography variant="h6" sx={{ color: 'var(--accent-primary)' }}>
-                                    ₹{stats.totalInvoices > 0 ? (stats.totalAmount / stats.totalInvoices / 1000).toFixed(0) : 0}K
+                                    {inr(stats.totalInvoices > 0 ? stats.totalAmount / stats.totalInvoices : 0)}
                                 </Typography>
                             </Box>
                         </Grid>

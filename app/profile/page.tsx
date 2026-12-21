@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect, useCallback } from 'react'
@@ -38,6 +37,14 @@ import { useRouter } from 'next/navigation'
 import { useAuth } from '@/contexts/AuthContext'
 import { createClient } from '@/lib/supabase'
 
+/**
+ * Where each field lives in the deployed schema (shared with the retailer app):
+ *   seller_details: business_name, owner_name, location_address, address (jsonb), gst_number
+ *   profiles:       phone_number (login identity), role, status, location_address,
+ *                   business_details (jsonb: shopName, ownerName, address, email, ...)
+ * There is no profiles.business_name / owner_name / email / address column; writing them
+ * failed the whole update.
+ */
 interface Profile {
   id: string
   business_name: string
@@ -48,12 +55,14 @@ interface Profile {
   role: string
   is_active: boolean
   created_at: string
-  updated_at: string
+  updated_at?: string | null
+  business_details?: Record<string, any> | null
+  seller_details?: any
 }
 
 export default function ProfilePage() {
   const router = useRouter()
-  const { user, sellerDetails } = useAuth()
+  const { user, sellerDetails, refreshUser } = useAuth()
   const [profile, setProfile] = useState<Profile | null>(null)
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState(false)
@@ -70,46 +79,51 @@ export default function ProfilePage() {
   const supabase = createClient()
 
   const fetchProfile = useCallback(async () => {
+    if (!user?.id) {
+      setLoading(false)
+      return
+    }
     try {
       setLoading(true)
-      
-      // Fetch profile data
-      const { data: profileData, error: profileError } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', user?.id)
-        .single()
 
-      if (profileError) {
-        console.error('Error fetching profile:', profileError)
+      const [{ data: profileData, error: profileError }, { data: sellerData }] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+        supabase.from('seller_details').select('*').eq('user_id', user.id).maybeSingle(),
+      ])
+
+      if (profileError || !profileData) {
+        console.error('Error fetching profile:', profileError?.message)
         setError('Failed to load profile')
         return
       }
 
-      // Fetch seller details if user is a seller/wholesaler
-      let sellerData = null
-      if (profileData.role === 'seller' || profileData.role === 'wholesaler' || profileData.role === 'manufacturer') {
-        const { data: sellerDetails, error: sellerError } = await supabase
-          .from('seller_details')
-          .select('*')
-          .eq('user_id', user?.id)
-          .single()
-        
-        if (!sellerError && sellerDetails) {
-          sellerData = sellerDetails
-        }
-      }
+      const bd = (profileData.business_details && typeof profileData.business_details === 'object')
+        ? profileData.business_details
+        : {}
 
-      // Combine profile and seller data
-      const combinedProfile = {
+      const addressText =
+        sellerData?.location_address ||
+        (sellerData?.address && typeof sellerData.address === 'object'
+          ? [sellerData.address.street, sellerData.address.city, sellerData.address.state, sellerData.address.pincode]
+              .filter(Boolean)
+              .join(', ')
+          : '') ||
+        profileData.location_address ||
+        (typeof bd.address === 'string' ? bd.address : '') ||
+        ''
+
+      const combinedProfile: Profile = {
         ...profileData,
-        // Use seller_details data if available, otherwise fall back to profile data
-        business_name: sellerData?.business_name || profileData.business_details?.shopName || profileData.business_name || '',
-        owner_name: sellerData?.owner_name || profileData.business_details?.ownerName || profileData.owner_name || '',
-        email: profileData.email || '',
+        business_name: sellerData?.business_name || bd.shopName || '',
+        owner_name: sellerData?.owner_name || bd.ownerName || '',
+        email: bd.email || '',
         phone: profileData.phone_number || '',
-        address: sellerData?.location_address || profileData.business_details?.address || profileData.address || '',
-        seller_details: sellerData
+        address: addressText,
+        is_active:
+          String(profileData.status ?? '').toLowerCase() === 'active' ||
+          sellerData?.status === 'approved',
+        business_details: bd,
+        seller_details: sellerData ?? null,
       }
 
       setProfile(combinedProfile)
@@ -118,10 +132,10 @@ export default function ProfilePage() {
         owner_name: combinedProfile.owner_name,
         email: combinedProfile.email,
         phone: combinedProfile.phone,
-        address: typeof combinedProfile.address === 'object' ? JSON.stringify(combinedProfile.address) : combinedProfile.address || ''
+        address: combinedProfile.address || ''
       })
     } catch (error) {
-      console.error('Error in fetchProfile:', error)
+      console.error('Error in fetchProfile:', (error as any)?.message ?? error)
       setError('Failed to load profile')
     } finally {
       setLoading(false)
@@ -129,10 +143,8 @@ export default function ProfilePage() {
   }, [user?.id, supabase])
 
   useEffect(() => {
-    if (user?.id) {
-      fetchProfile()
-    }
-  }, [user?.id, fetchProfile])
+    fetchProfile()
+  }, [fetchProfile])
 
   const handleEdit = () => {
     setEditing(true)
@@ -147,65 +159,80 @@ export default function ProfilePage() {
         owner_name: profile.owner_name || '',
         email: profile.email || '',
         phone: profile.phone || '',
-        address: typeof profile.address === 'object' ? JSON.stringify(profile.address) : profile.address || ''
+        address: profile.address || ''
       })
     }
   }
 
   const handleSave = async () => {
+    if (!user?.id || !profile) return
+    if (!editForm.business_name.trim()) {
+      setError('Business name is required')
+      return
+    }
     try {
       setSaving(true)
       setError('')
 
-      let addressData = editForm.address
-      try {
-        addressData = JSON.parse(editForm.address)
-      } catch {
-        // If not valid JSON, keep as string
+      const businessName = editForm.business_name.trim()
+      const ownerName = editForm.owner_name.trim()
+      const address = editForm.address.trim()
+      const email = editForm.email.trim()
+
+      // 1. Business identity -> seller_details. UPDATE when the row exists: an upsert also
+      //    has to pass the INSERT policy, which seller_details does not grant. Upsert (on
+      //    user_id, so it can never raise 23505) only when there is no row yet.
+      const sellerPatch = {
+        business_name: businessName,
+        owner_name: ownerName || null,
+        location_address: address || null,
+        updated_at: new Date().toISOString(),
       }
+      const sellerResult = profile.seller_details
+        ? await supabase.from('seller_details').update(sellerPatch).eq('user_id', user.id)
+        : await supabase
+            .from('seller_details')
+            .upsert(
+              { user_id: user.id, seller_type: 'wholesaler', ...sellerPatch },
+              { onConflict: 'user_id' }
+            )
 
-      // Update profiles table
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .update({
-          business_name: editForm.business_name,
-          owner_name: editForm.owner_name,
-          email: editForm.email,
-          phone_number: editForm.phone,
-          address: addressData,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', user?.id)
-
-      if (profileError) {
-        console.error('Error updating profile:', profileError)
-        setError('Failed to update profile')
+      if (sellerResult.error) {
+        console.error('Error updating seller details:', sellerResult.error.message)
+        setError(`Could not save business details: ${sellerResult.error.message}`)
         return
       }
 
-      // Update seller_details table if user has seller details
-      if ((profile as any).seller_details || profile?.role === 'seller' || profile?.role === 'wholesaler' || profile?.role === 'manufacturer') {
-        const { error: sellerError } = await supabase
-          .from('seller_details')
-          .upsert({
-            user_id: user?.id,
-            business_name: editForm.business_name,
-            owner_name: editForm.owner_name,
-            location_address: typeof addressData === 'string' ? addressData : JSON.stringify(addressData),
-            updated_at: new Date().toISOString()
-          })
-          .eq('user_id', user?.id)
+      // 2. Profile-level fields -> profiles. business_details is MERGED so keys the retailer
+      //    app or sign-up stored (and this page does not edit) are preserved. phone_number
+      //    is the login identity and is not editable here.
+      const mergedDetails = {
+        ...(profile.business_details ?? {}),
+        shopName: businessName,
+        ownerName: ownerName || (profile.business_details as any)?.ownerName || null,
+        address: address || (profile.business_details as any)?.address || null,
+        email: email || null,
+      }
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .update({
+          business_details: mergedDetails,
+          location_address: address || null,
+        })
+        .eq('id', user.id)
 
-        if (sellerError) {
-          console.error('Error updating seller details:', sellerError)
-          // Don't return here, as profile update was successful
-        }
+      if (profileError) {
+        console.error('Error updating profile:', profileError.message)
+        setError(`Business details saved, but the profile could not be updated: ${profileError.message}`)
+        return
       }
 
       await fetchProfile()
+      // Keep the header / sidebar business name in step.
+      refreshUser?.().catch(() => undefined)
       setEditing(false)
     } catch (error) {
-      console.error('Error in handleSave:', error)
+      console.error('Error in handleSave:', (error as any)?.message ?? error)
       setError('Failed to update profile')
     } finally {
       setSaving(false)
@@ -377,7 +404,8 @@ export default function ProfilePage() {
                       fullWidth
                       label="Phone"
                       value={editForm.phone}
-                      onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                      disabled
+                      helperText="Your sign-in number. Contact support to change it."
                       InputProps={{
                         startAdornment: <Phone sx={{ mr: 1, color: 'text.secondary' }} />
                       }}
@@ -394,7 +422,7 @@ export default function ProfilePage() {
                       InputProps={{
                         startAdornment: <LocationOn sx={{ mr: 1, color: 'text.secondary', alignSelf: 'flex-start', mt: 1 }} />
                       }}
-                      helperText="You can enter a simple address or JSON format"
+                      helperText="Shown on your invoices"
                     />
                   </Grid>
                   <Grid item xs={12}>

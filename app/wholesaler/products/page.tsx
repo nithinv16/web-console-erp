@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState, useEffect } from 'react'
 import {
@@ -38,7 +37,7 @@ import {
   ArrowBack,
   Inventory,
   Category,
-  AttachMoney,
+  CurrencyRupee,
   Warning,
   CheckCircle,
   Refresh
@@ -138,6 +137,7 @@ export default function WholesalerProducts() {
         .from('products')
         .delete()
         .eq('id', selectedProduct.id)
+        .eq('seller_id', user?.id)
 
       if (error) {
         console.error('Error deleting product:', error)
@@ -157,6 +157,7 @@ export default function WholesalerProducts() {
       
       fetchProducts()
       setDeleteDialog(false)
+      setSelectedProduct(null)
     } catch (error) {
       console.error('Error in handleDeleteProduct:', error)
     }
@@ -168,6 +169,9 @@ export default function WholesalerProducts() {
         .from('products')
         .update({ 
           is_active: !product.is_active,
+          // Mirror the change into `status` as well. Writing only the boolean left the
+          // text column stale, so the edit form re-opened showing the previous state.
+          status: !product.is_active ? 'active' : 'inactive',
           updated_at: new Date().toISOString()
         })
         .eq('id', product.id)
@@ -353,7 +357,7 @@ export default function WholesalerProducts() {
                     </Box>
                     
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
-                      <AttachMoney fontSize="small" color="action" />
+                      <CurrencyRupee fontSize="small" color="action" />
                       <Typography variant="h6" color="primary">
                         ₹{product.price}/{product.unit}
                       </Typography>
@@ -439,8 +443,10 @@ export default function WholesalerProducts() {
           </ListItemText>
         </MenuItem>
         <MenuItem onClick={() => {
+          // Close only the menu: handleMenuClose() also clears selectedProduct, which
+          // left the dialog asking to delete "" and the Delete button doing nothing.
           setDeleteDialog(true)
-          handleMenuClose()
+          setMenuAnchor(null)
         }}>
           <ListItemIcon>
             <Delete fontSize="small" />
@@ -450,11 +456,11 @@ export default function WholesalerProducts() {
       </Menu>
 
       {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialog} onClose={() => setDeleteDialog(false)}>
+      <Dialog open={deleteDialog} onClose={() => { setDeleteDialog(false); setSelectedProduct(null) }}>
         <DialogTitle>Delete Product</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete "{selectedProduct?.name}"? This action cannot be undone.
+            Are you sure you want to delete &quot;{selectedProduct?.name}&quot;? This action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

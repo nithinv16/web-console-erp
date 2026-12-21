@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Fuzzy Matching Engine for Bank Reconciliation
  * 

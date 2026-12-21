@@ -1,4 +1,5 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database';
 
 const supabase = createClientComponentClient<Database>();
@@ -194,7 +195,7 @@ export class HRApi {
       query = query.eq('employment_type', filters.employment_type);
     }
     if (filters?.search) {
-      query = query.or(`first_name.ilike.%${filters.search}%,last_name.ilike.%${filters.search}%,email.ilike.%${filters.search}%`);
+      query = query.or(`first_name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,last_name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,email.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
     }
 
     const { data, error } = await query.order('created_at', { ascending: false });

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState } from 'react';
@@ -36,6 +35,7 @@ import {
     TableRow,
     FormControlLabel,
     Switch,
+    Tooltip,
 } from '@mui/material';
 import {
     ArrowBack,
@@ -56,7 +56,6 @@ import {
     QrCode,
 } from '@mui/icons-material';
 import { useRouter } from 'next/navigation';
-import { MainLayout } from '@/components/layout';
 import {
     INVOICE_TEMPLATES,
     InvoiceTemplateConfig,
@@ -161,7 +160,7 @@ export default function InvoiceTemplatesPage() {
     };
 
     return (
-        <MainLayout>
+        <>
             <Box sx={{ p: 3 }}>
                 {/* Header */}
                 <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
@@ -176,11 +175,16 @@ export default function InvoiceTemplatesPage() {
                             </Typography>
                         </Box>
                     </Box>
-                    <Button variant="contained" startIcon={<Receipt />}>
-                        Create Custom Template
-                    </Button>
                 </Box>
 
+                {/* The edit / duplicate / set-default actions only showed a success toast:
+                    nothing was saved and invoice printing does not read a template. Until
+                    template choice is stored (company_settings) and used by the invoice print,
+                    this page is a preview gallery and says so. */}
+                <Alert severity="info" sx={{ mb: 3 }}>
+                    These are previews of the layouts DukaaOn supports. Invoices currently print in the standard GST
+                    tax-invoice layout with your business details from ERP Settings. Choosing or customising a template is not available yet.
+                </Alert>
                 {/* Filter Tabs */}
                 <Paper sx={{ mb: 3 }}>
                     <Tabs
@@ -313,17 +317,7 @@ export default function InvoiceTemplatesPage() {
                                     >
                                         Preview
                                     </Button>
-                                    <Box>
-                                        <IconButton size="small" onClick={() => handleEdit(template)}>
-                                            <Edit fontSize="small" />
-                                        </IconButton>
-                                        <IconButton size="small" onClick={() => handleDuplicate(template)}>
-                                            <ContentCopy fontSize="small" />
-                                        </IconButton>
-                                        <IconButton size="small" onClick={() => handleSetDefault(template)}>
-                                            {template.isDefault ? <Star color="warning" fontSize="small" /> : <StarBorder fontSize="small" />}
-                                        </IconButton>
-                                    </Box>
+                                    {template.isDefault && <Chip size="small" label="Used for invoices" />}
                                 </CardActions>
                             </Card>
                         </Grid>
@@ -518,26 +512,6 @@ export default function InvoiceTemplatesPage() {
                             </DialogContent>
                             <DialogActions>
                                 <Button onClick={() => setPreviewOpen(false)}>Close</Button>
-                                <Button
-                                    variant="outlined"
-                                    startIcon={<Edit />}
-                                    onClick={() => {
-                                        setPreviewOpen(false);
-                                        handleEdit(selectedTemplate);
-                                    }}
-                                >
-                                    Customize
-                                </Button>
-                                <Button
-                                    variant="contained"
-                                    startIcon={<Check />}
-                                    onClick={() => {
-                                        handleSetDefault(selectedTemplate);
-                                        setPreviewOpen(false);
-                                    }}
-                                >
-                                    Use This Template
-                                </Button>
                             </DialogActions>
                         </>
                     )}
@@ -765,6 +739,6 @@ export default function InvoiceTemplatesPage() {
                     )}
                 </Dialog>
             </Box>
-        </MainLayout>
+        </>
     );
 }

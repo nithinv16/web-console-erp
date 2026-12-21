@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * State-wise Tax Liability Report API
  * 
@@ -8,12 +7,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export async function GET(request: NextRequest) {
   try {
@@ -49,7 +46,8 @@ export async function GET(request: NextRequest) {
       .eq('status', 'posted');
 
     if (stateCode) {
-      query = query.or(`buyer_state_code.eq.${stateCode},seller_state_code.eq.${stateCode}`);
+      const safeStateCode = sanitizePostgRestFilterValue(stateCode);
+      query = query.or(`buyer_state_code.eq.${safeStateCode},seller_state_code.eq.${safeStateCode}`);
     }
 
     const { data: invoices, error } = await query;

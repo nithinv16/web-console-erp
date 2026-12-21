@@ -521,10 +521,11 @@ function SetupGSTForm({ language, onComplete }: any) {
   return (
     <div className="space-y-4">
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">
+        <label htmlFor="onboarding-gstin" className="block text-sm font-medium text-gray-700 mb-1">
           GSTIN
         </label>
         <input
+          id="onboarding-gstin"
           type="text"
           value={gstin}
           onChange={(e) => setGstin(e.target.value)}

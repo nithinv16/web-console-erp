@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Individual API Key Management Endpoint
  * 
@@ -6,10 +5,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@/lib/api/client'
 import { ApiKeyService } from '@/lib/services/api-key'
-import { authenticateRequest } from '@/lib/middleware/api-auth'
+import { authenticateRequest, createApiClient } from '@/lib/middleware/api-auth'
 import { ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * PUT /api/v1/auth/api-keys/:id
@@ -17,7 +16,7 @@ import { ErrorCode } from '@/lib/utils/errors'
  */
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     // Authenticate request
@@ -31,11 +30,11 @@ export async function PUT(
     }
 
     const body = await request.json()
-    const supabase = createServerClient()
+    const supabase = await createApiClient(request)
     const apiKeyService = new ApiKeyService(supabase)
 
     const updatedKey = await apiKeyService.updateApiKey(
-      params.id,
+      (await params).id,
       authResult.context.companyId,
       {
         name: body.name,
@@ -62,7 +61,7 @@ export async function PUT(
     console.error('API Key Update Error:', error)
     return NextResponse.json(
       {
-        error: error.message || 'Failed to update API key',
+        error: publicErrorMessage(error, 'Failed to update API key'),
         code: error.code || ErrorCode.INTERNAL_ERROR,
       },
       { status: 500 }
@@ -76,7 +75,7 @@ export async function PUT(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     // Authenticate request
@@ -89,10 +88,10 @@ export async function DELETE(
       return authResult.response!
     }
 
-    const supabase = createServerClient()
+    const supabase = await createApiClient(request)
     const apiKeyService = new ApiKeyService(supabase)
 
-    await apiKeyService.revokeApiKey(params.id, authResult.context.companyId)
+    await apiKeyService.revokeApiKey((await params).id, authResult.context.companyId)
 
     return NextResponse.json({
       success: true,
@@ -102,7 +101,7 @@ export async function DELETE(
     console.error('API Key Revocation Error:', error)
     return NextResponse.json(
       {
-        error: error.message || 'Failed to revoke API key',
+        error: publicErrorMessage(error, 'Failed to revoke API key'),
         code: error.code || ErrorCode.INTERNAL_ERROR,
       },
       { status: 500 }

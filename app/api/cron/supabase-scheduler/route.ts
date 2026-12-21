@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Supabase Scheduler Check API
  * 
@@ -16,8 +15,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { dailySummaryService } from '@/lib/services/whatsapp/daily-summary';
 import { paymentRemindersService } from '@/lib/services/whatsapp/payment-reminders';
-
-const CRON_SECRET = process.env.CRON_SECRET;
+import { requireCronSecret } from '@/lib/api/route-guard';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 // Helper function to execute a single job directly
 async function executeSingleJob(jobName: string): Promise<NextResponse> {
@@ -45,7 +44,7 @@ async function executeSingleJob(jobName: string): Promise<NextResponse> {
         });
     } catch (error) {
         return NextResponse.json({
-            error: error instanceof Error ? error.message : 'Job failed',
+            error: publicErrorMessage(error, 'Job failed'),
             job: jobName
         }, { status: 500 });
     }
@@ -53,11 +52,10 @@ async function executeSingleJob(jobName: string): Promise<NextResponse> {
 
 export async function POST(request: NextRequest) {
     try {
-        // Verify secret
-        const authHeader = request.headers.get('authorization');
-        if (CRON_SECRET && authHeader !== `Bearer ${CRON_SECRET}`) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
+        // Fails closed, including when CRON_SECRET is unset. Previously an unset
+        // secret made this endpoint world-executable.
+        const unauthorized = requireCronSecret(request);
+        if (unauthorized) return unauthorized;
 
         // Check query param for direct job execution
         const { searchParams } = new URL(request.url);
@@ -146,24 +144,20 @@ export async function POST(request: NextRequest) {
     } catch (error) {
         console.error('[SupabaseScheduler] Error:', error);
         return NextResponse.json(
-            { error: error instanceof Error ? error.message : 'Unknown error' },
+            { error: publicErrorMessage(error, 'Unknown error') },
             { status: 500 }
         );
     }
 }
 
-// GET endpoint to check status and test
+// GET endpoint to check scheduler status.
+// It is intentionally read-only: job execution requires POST with the cron secret,
+// because a GET side effect can be triggered by a browser prefetch or crawler.
 export async function GET(request: NextRequest) {
     try {
-        const { searchParams } = new URL(request.url);
-        const job = searchParams.get('job');
+        const unauthorized = requireCronSecret(request);
+        if (unauthorized) return unauthorized;
 
-        // If job specified, run it directly
-        if (job) {
-            return await executeSingleJob(job);
-        }
-
-        // Otherwise show status
         const supabase = createClient();
 
         try {
@@ -191,7 +185,7 @@ export async function GET(request: NextRequest) {
 
     } catch (error) {
         return NextResponse.json(
-            { error: error instanceof Error ? error.message : 'Unknown error' },
+            { error: publicErrorMessage(error, 'Unknown error') },
             { status: 500 }
         );
     }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Job Processor
  * 
@@ -9,6 +8,7 @@
  */
 
 import { jobQueueService, Job, JobType } from './job-queue'
+import { NotImplementedError } from '@/lib/utils/errors'
 
 export type JobHandler = (job: Job) => Promise<any>
 
@@ -144,186 +144,71 @@ export class JobProcessor {
 export const jobProcessor = new JobProcessor()
 
 /**
- * Example job handlers
+ * Placeholder job handlers (not implemented - they throw so jobs fail
+ * visibly instead of reporting fake success).
  */
 
 // Report generation handler
 export async function handleReportGeneration(job: Job): Promise<any> {
-  const { reportType, parameters } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 10, 'Initializing report generation')
-
-  // Simulate report generation steps
-  await jobQueueService.updateJobProgress(job.id, 30, 'Fetching data')
-  
-  // Add your actual report generation logic here
-  await new Promise(resolve => setTimeout(resolve, 2000))
-  
-  await jobQueueService.updateJobProgress(job.id, 60, 'Processing data')
-  await new Promise(resolve => setTimeout(resolve, 2000))
-  
-  await jobQueueService.updateJobProgress(job.id, 90, 'Generating report file')
-  await new Promise(resolve => setTimeout(resolve, 1000))
-  
-  await jobQueueService.updateJobProgress(job.id, 100, 'Report generated successfully')
-
-  return {
-    reportUrl: '/reports/generated-report.pdf',
-    generatedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleReportGeneration" is not implemented', { jobId: job.id })
 }
 
 // Bulk import handler
 export async function handleBulkImport(job: Job): Promise<any> {
-  const { fileUrl, entityType, mappings } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 10, 'Reading import file')
-
-  // Add your actual bulk import logic here
-  const totalRecords = 100 // Example
-  let processedRecords = 0
-
-  for (let i = 0; i < totalRecords; i++) {
-    // Process each record
-    processedRecords++
-    
-    const progress = Math.floor((processedRecords / totalRecords) * 100)
-    await jobQueueService.updateJobProgress(
-      job.id,
-      progress,
-      `Processing record ${processedRecords} of ${totalRecords}`
-    )
-  }
-
-  return {
-    totalRecords,
-    successCount: processedRecords,
-    failedCount: 0,
-    errors: []
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleBulkImport" is not implemented', { jobId: job.id })
 }
 
 // Bulk export handler
 export async function handleBulkExport(job: Job): Promise<any> {
-  const { entityType, filters, format } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 10, 'Fetching data for export')
-
-  // Add your actual bulk export logic here
-  await jobQueueService.updateJobProgress(job.id, 50, 'Formatting data')
-  await jobQueueService.updateJobProgress(job.id, 80, 'Generating export file')
-  await jobQueueService.updateJobProgress(job.id, 100, 'Export completed')
-
-  return {
-    exportUrl: '/exports/data-export.csv',
-    recordCount: 1000,
-    exportedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleBulkExport" is not implemented', { jobId: job.id })
 }
 
 // Email batch handler
 export async function handleEmailBatch(job: Job): Promise<any> {
-  const { recipients, template, data } = job.payload
-
-  const totalEmails = recipients.length
-  let sentCount = 0
-
-  for (const recipient of recipients) {
-    // Send email
-    sentCount++
-    
-    const progress = Math.floor((sentCount / totalEmails) * 100)
-    await jobQueueService.updateJobProgress(
-      job.id,
-      progress,
-      `Sent ${sentCount} of ${totalEmails} emails`
-    )
-  }
-
-  return {
-    totalEmails,
-    sentCount,
-    failedCount: 0
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleEmailBatch" is not implemented', { jobId: job.id })
 }
 
 // Backup handler
 export async function handleBackup(job: Job): Promise<any> {
-  const { backupType, tables } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 10, 'Initializing backup')
-  await jobQueueService.updateJobProgress(job.id, 30, 'Backing up database')
-  await jobQueueService.updateJobProgress(job.id, 60, 'Backing up files')
-  await jobQueueService.updateJobProgress(job.id, 90, 'Compressing backup')
-  await jobQueueService.updateJobProgress(job.id, 100, 'Backup completed')
-
-  return {
-    backupUrl: '/backups/backup-2024.tar.gz',
-    backupSize: '1.5 GB',
-    completedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleBackup" is not implemented', { jobId: job.id })
 }
 
 // Data sync handler
 export async function handleDataSync(job: Job): Promise<any> {
-  const { syncType, lastSyncAt } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 20, 'Fetching changes')
-  await jobQueueService.updateJobProgress(job.id, 50, 'Syncing data')
-  await jobQueueService.updateJobProgress(job.id, 80, 'Resolving conflicts')
-  await jobQueueService.updateJobProgress(job.id, 100, 'Sync completed')
-
-  return {
-    recordsSynced: 250,
-    conflictsResolved: 5,
-    syncedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleDataSync" is not implemented', { jobId: job.id })
 }
 
 // Inventory calculation handler
 export async function handleInventoryCalculation(job: Job): Promise<any> {
-  const { warehouseId, productIds } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 20, 'Calculating stock levels')
-  await jobQueueService.updateJobProgress(job.id, 50, 'Updating inventory values')
-  await jobQueueService.updateJobProgress(job.id, 80, 'Generating reports')
-  await jobQueueService.updateJobProgress(job.id, 100, 'Calculation completed')
-
-  return {
-    productsProcessed: productIds?.length || 0,
-    totalValue: 0,
-    completedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleInventoryCalculation" is not implemented', { jobId: job.id })
 }
 
 // Payroll processing handler
 export async function handlePayrollProcessing(job: Job): Promise<any> {
-  const { periodStart, periodEnd, employeeIds } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 20, 'Calculating salaries')
-  await jobQueueService.updateJobProgress(job.id, 50, 'Calculating deductions')
-  await jobQueueService.updateJobProgress(job.id, 70, 'Generating payslips')
-  await jobQueueService.updateJobProgress(job.id, 100, 'Payroll processed')
-
-  return {
-    employeesProcessed: employeeIds?.length || 0,
-    totalPayroll: 0,
-    processedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handlePayrollProcessing" is not implemented', { jobId: job.id })
 }
 
 // Invoice generation handler
 export async function handleInvoiceGeneration(job: Job): Promise<any> {
-  const { orderIds, invoiceDate } = job.payload
-
-  await jobQueueService.updateJobProgress(job.id, 30, 'Generating invoices')
-  await jobQueueService.updateJobProgress(job.id, 70, 'Creating PDF documents')
-  await jobQueueService.updateJobProgress(job.id, 100, 'Invoices generated')
-
-  return {
-    invoicesGenerated: orderIds?.length || 0,
-    generatedAt: new Date().toISOString()
-  }
+  // Placeholder handler: it used to report fabricated results (fake URLs,
+  // counts, 'completed'). Fail the job instead until it is implemented.
+  throw new NotImplementedError('Background job "handleInvoiceGeneration" is not implemented', { jobId: job.id })
 }
 
 /**

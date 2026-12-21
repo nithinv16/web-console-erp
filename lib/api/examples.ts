@@ -37,9 +37,10 @@ export async function example1_SimpleRequest() {
 /**
  * Example 2: Request with caching
  */
-export async function example2_CachedRequest() {
+export async function example2_CachedRequest(scope: string) {
   const apiClient = getApiClient()
-  const cacheKey = CacheKeyBuilder.list('products', 1, 10)
+  // Always scope cache keys by tenant/user id.
+  const cacheKey = CacheKeyBuilder.list(scope, 'products', 1, 10)
   
   const products = await cache.getOrSet(
     cacheKey,
@@ -118,9 +119,9 @@ export async function example4_InterceptedRequest() {
 /**
  * Example 5: Complete robust request (all features combined)
  */
-export async function example5_RobustRequest(filters?: { status?: string }) {
+export async function example5_RobustRequest(scope: string, filters?: { status?: string }) {
   const apiClient = getApiClient()
-  const cacheKey = CacheKeyBuilder.query('products', filters)
+  const cacheKey = CacheKeyBuilder.query(scope, 'products', filters)
   
   return await cache.getOrSet(
     cacheKey,
@@ -216,9 +217,9 @@ export async function example7_CircuitBreaker() {
 /**
  * Example 8: Paginated request with caching
  */
-export async function example8_PaginatedRequest(page: number = 1, limit: number = 20) {
+export async function example8_PaginatedRequest(scope: string, page: number = 1, limit: number = 20) {
   const apiClient = getApiClient()
-  const cacheKey = CacheKeyBuilder.list('products', page, limit)
+  const cacheKey = CacheKeyBuilder.list(scope, 'products', page, limit)
   
   return await cache.getOrSet(
     cacheKey,

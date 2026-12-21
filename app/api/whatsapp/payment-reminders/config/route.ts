@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Payment Reminder Configuration
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { paymentRemindersService } from '@/lib/services/whatsapp/payment-reminders';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -42,7 +42,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Error getting reminder config:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
+      { error: publicErrorMessage(error, 'Unknown error') },
       { status: 500 }
     );
   }
@@ -65,7 +65,7 @@ export async function PUT(request: NextRequest) {
   } catch (error) {
     console.error('Error updating reminder config:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Unknown error' },
+      { error: publicErrorMessage(error, 'Unknown error') },
       { status: 500 }
     );
   }

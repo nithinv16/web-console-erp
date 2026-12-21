@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { SchemeManager, SchemeEngine, LineItem } from '@/lib/services/scheme-engine';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/schemes/[id]/validate
@@ -18,10 +18,10 @@ import { SchemeManager, SchemeEngine, LineItem } from '@/lib/services/scheme-eng
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
     const body = await request.json();
     const { line_items } = body;
 
@@ -65,7 +65,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Error validating scheme:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to validate scheme' },
+      { error: publicErrorMessage(error, 'Failed to validate scheme') },
       { status: 500 }
     );
   }

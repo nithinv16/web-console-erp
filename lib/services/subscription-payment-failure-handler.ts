@@ -12,6 +12,7 @@
 
 import { createClient } from '@/lib/supabase';
 import { whatsappAPI } from './whatsapp/whatsapp-business-api';
+import { sendEmail } from './email-sender';
 import { addDays, format, differenceInDays } from 'date-fns';
 
 export interface PaymentFailure {
@@ -198,6 +199,8 @@ export class SubscriptionPaymentFailureHandler {
     successful: number;
     failed: number;
     suspended: number;
+    /** Retries skipped because no payment gateway is configured */
+    notConfigured: number;
   }> {
     const today = format(new Date(), 'yyyy-MM-dd');
 
@@ -220,14 +223,15 @@ export class SubscriptionPaymentFailureHandler {
 
     if (error || !failures) {
       console.error('Error fetching payment failures for retry:', error);
-      return { processed: 0, successful: 0, failed: 0, suspended: 0 };
+      return { processed: 0, successful: 0, failed: 0, suspended: 0, notConfigured: 0 };
     }
 
     const results = {
       processed: 0,
       successful: 0,
       failed: 0,
-      suspended: 0
+      suspended: 0,
+      notConfigured: 0
     };
 
     for (const failure of failures) {
@@ -239,6 +243,13 @@ export class SubscriptionPaymentFailureHandler {
           failure.subscription_invoice_id,
           failure.subscription_invoice.subscription
         );
+
+        if (paymentResult.notConfigured) {
+          // Not the customer's fault: do not count an attempt, notify the
+          // customer or move towards suspension. Leave it pending.
+          results.notConfigured++;
+          continue;
+        }
 
         if (paymentResult.success) {
           results.successful++;
@@ -281,58 +292,14 @@ export class SubscriptionPaymentFailureHandler {
   private async retryPayment(
     subscriptionInvoiceId: string,
     subscription: any
-  ): Promise<{ success: boolean; error?: string }> {
-    try {
-      // Check if payment method is available
-      if (!subscription.payment_method_id) {
-        return { success: false, error: 'No payment method on file' };
-      }
-
-      // TODO: Integrate with actual payment gateway
-      // For now, simulate payment attempt
-      // const paymentResult = await paymentGateway.charge({
-      //   amount: invoice.amount,
-      //   payment_method: subscription.payment_method_id,
-      //   description: `Subscription payment retry for invoice ${subscriptionInvoiceId}`
-      // });
-
-      // Simulate random success/failure for demonstration
-      const simulatedSuccess = Math.random() > 0.3; // 70% success rate
-
-      if (simulatedSuccess) {
-        // Update invoice as paid
-        await this.supabase
-          .from('subscription_invoices')
-          .update({
-            status: 'paid',
-            paid_date: format(new Date(), 'yyyy-MM-dd')
-          })
-          .eq('id', subscriptionInvoiceId);
-
-        // Update main invoice if linked
-        const { data: invoice } = await this.supabase
-          .from('subscription_invoices')
-          .select('invoice_id')
-          .eq('id', subscriptionInvoiceId)
-          .single();
-
-        if (invoice?.invoice_id) {
-          await this.supabase
-            .from('invoices')
-            .update({ status: 'paid' })
-            .eq('id', invoice.invoice_id);
-        }
-
-        return { success: true };
-      } else {
-        return { success: false, error: 'Payment declined by gateway' };
-      }
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Payment processing error'
-      };
+  ): Promise<{ success: boolean; error?: string; notConfigured?: boolean }> {
+    if (!subscription?.payment_method_id) {
+      return { success: false, error: 'No payment method on file' };
     }
+    // No payment gateway is integrated for recurring charges. Never decide
+    // the outcome locally and never mark invoices as paid here.
+    void subscriptionInvoiceId;
+    return { success: false, error: 'Payment gateway not configured', notConfigured: true };
   }
 
   /**
@@ -443,7 +410,7 @@ export class SubscriptionPaymentFailureHandler {
           message
         );
       } catch (error) {
-        console.error('Error sending email notification:', error);
+        console.error('Payment failure email not sent:', error instanceof Error ? error.message : error);
       }
     }
   }
@@ -483,7 +450,7 @@ export class SubscriptionPaymentFailureHandler {
           message
         );
       } catch (error) {
-        console.error('Error sending email success notification:', error);
+        console.error('Payment success email not sent:', error instanceof Error ? error.message : error);
       }
     }
   }
@@ -496,8 +463,9 @@ export class SubscriptionPaymentFailureHandler {
     subject: string,
     message: string
   ): Promise<void> {
-    // TODO: Integrate with email service (SendGrid, AWS SES, etc.)
-    console.log(`Email sent to ${email}: ${subject}`);
+    // Throws NotConfiguredError when no email provider is configured; the
+    // callers catch and log that the email was not sent.
+    await sendEmail({ to: email, subject, text: message });
   }
 
   /**

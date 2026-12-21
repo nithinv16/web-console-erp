@@ -1,4 +1,3 @@
-// @ts-nocheck
 
 'use client'
 
@@ -45,7 +44,7 @@ import {
   Visibility,
   Star,
   StarBorder,
-  AttachMoney,
+  CurrencyRupee,
   Assignment,
   Schedule,
   CheckCircle
@@ -268,7 +267,7 @@ export default function CRMPage() {
                     </Typography>
                   </Box>
                   <Avatar sx={{ bgcolor: '#4CAF50' }}>
-                    <AttachMoney />
+                    <CurrencyRupee />
                   </Avatar>
                 </Box>
               </CardContent>
@@ -403,6 +402,7 @@ export default function CRMPage() {
                   </Avatar>
                 </ListItemAvatar>
                 <ListItemText
+                  secondaryTypographyProps={{ component: 'div' }}
                   primary={lead.name}
                   secondary={
                     <Box>
@@ -495,6 +495,7 @@ export default function CRMPage() {
                   </Avatar>
                 </ListItemAvatar>
                 <ListItemText
+                  secondaryTypographyProps={{ component: 'div' }}
                   primary={activity.subject}
                   secondary={
                     <Box>

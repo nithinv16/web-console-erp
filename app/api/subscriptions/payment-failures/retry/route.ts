@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Process Payment Retries
  * POST /api/subscriptions/payment-failures/retry
@@ -10,21 +9,14 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireCronSecret } from '@/lib/api/route-guard';
 import { subscriptionPaymentFailureHandler } from '@/lib/services/subscription-payment-failure-handler';
 
 export async function POST(request: NextRequest) {
   try {
-    // Verify cron secret for security
-    const authHeader = request.headers.get('authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
+    // Fails closed: 503 when CRON_SECRET is unset, 401 on a missing/wrong secret.
+    const cronAuthError = requireCronSecret(request);
+    if (cronAuthError) return cronAuthError;
     // Process scheduled retries
     const results = await subscriptionPaymentFailureHandler.processScheduledRetries();
 
@@ -38,7 +30,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error: 'Failed to process payment retries',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

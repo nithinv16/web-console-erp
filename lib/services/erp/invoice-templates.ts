@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Professional Invoice Templates System
  * 

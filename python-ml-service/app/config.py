@@ -6,11 +6,15 @@ from pydantic_settings import BaseSettings
 from typing import List
 import os
 
+DEFAULT_SECRET_KEY = "your-secret-key-change-in-production"
+
+
 class Settings(BaseSettings):
     """Application settings"""
     
     # Environment
-    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    # Defaults to production so a missing variable never enables dev-only behaviour (docs, reload).
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "production")
     
     # Service
     SERVICE_NAME: str = "python-ml-service"
@@ -47,6 +51,9 @@ class Settings(BaseSettings):
     
     # API settings
     API_KEY_HEADER: str = "X-API-Key"
+    # Shared secret callers must send in X-API-Key. Unset => every endpoint except
+    # GET /health returns 503 (fail closed).
+    ML_SERVICE_API_KEY: str = os.getenv("ML_SERVICE_API_KEY", "")
     API_RATE_LIMIT: int = 100  # requests per minute
     
     # Logging
@@ -58,7 +65,7 @@ class Settings(BaseSettings):
     METRICS_PORT: int = 9090
     
     # Security
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
+    SECRET_KEY: str = os.getenv("SECRET_KEY", DEFAULT_SECRET_KEY)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     
@@ -66,5 +73,14 @@ class Settings(BaseSettings):
         env_file = ".env"
         case_sensitive = True
 
+    @property
+    def docs_enabled(self) -> bool:
+        """Swagger/ReDoc/OpenAPI are only served in development."""
+        return self.ENVIRONMENT == "development"
+
+
 # Create settings instance
 settings = Settings()
+
+if settings.ENVIRONMENT == "production" and settings.SECRET_KEY in ("", DEFAULT_SECRET_KEY):
+    raise RuntimeError("SECRET_KEY must be set to a non-default value when ENVIRONMENT=production")

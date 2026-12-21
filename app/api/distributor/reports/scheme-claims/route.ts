@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { distributorReportsService } from '@/lib/services/distributor-reports';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,7 +27,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(report);
   } catch (error: any) {
     return NextResponse.json(
-      { error: error.message || 'Failed to generate scheme claim statement' },
+      { error: publicErrorMessage(error, 'Failed to generate scheme claim statement') },
       { status: 500 }
     );
   }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -33,6 +32,7 @@ import {
   FormatListNumbered,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import {
   settingsService,
   SUPPORTED_CURRENCIES,
@@ -59,6 +59,9 @@ interface SettingsFormData {
 
 export default function GeneralSettingsPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [settings, setSettings] = useState<SystemSettings | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -78,10 +81,10 @@ export default function GeneralSettingsPage() {
   const watchedDecimalPlaces = watch('decimal_places')
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadSettings()
     }
-  }, [user?.company_id])
+  }, [sellerId])
 
   useEffect(() => {
     if (settings) {
@@ -91,11 +94,11 @@ export default function GeneralSettingsPage() {
   }, [settings])
 
   const loadSettings = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
-      const data = await settingsService.getSettings(user.company_id)
+      const data = await settingsService.getSettings(sellerId)
       setSettings(data)
 
       reset({
@@ -119,12 +122,12 @@ export default function GeneralSettingsPage() {
   }
 
   const onSubmit = async (data: SettingsFormData) => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setSaving(true)
 
-      const updatedSettings = await settingsService.updateSettings(user.company_id, {
+      const updatedSettings = await settingsService.updateSettings(sellerId, {
         fiscal_year_start: data.fiscal_year_start,
         fiscal_year_end: data.fiscal_year_end,
         currency: data.currency,
@@ -153,7 +156,7 @@ export default function GeneralSettingsPage() {
   }
 
   const handleResetToDefaults = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
     
     if (!confirm('Are you sure you want to reset all settings to defaults?')) {
       return
@@ -161,7 +164,7 @@ export default function GeneralSettingsPage() {
 
     try {
       setSaving(true)
-      const defaultSettings = await settingsService.resetToDefaults(user.company_id)
+      const defaultSettings = await settingsService.resetToDefaults(sellerId)
       setSettings(defaultSettings)
       
       reset({

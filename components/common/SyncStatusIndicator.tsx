@@ -33,7 +33,17 @@ import {
   Error as ErrorIcon,
   Pending as PendingIcon,
 } from '@mui/icons-material';
-import { offlineSync, SyncStatus, SyncStats } from '@/lib/services/offline-sync';
+import {
+  offlineSync,
+  SyncStatus,
+  SyncStats,
+  InvoiceNumberMismatch,
+  describeQueuedAction,
+  listDeadLetterItems,
+  retryDeadLetterItem,
+  discardDeadLetterItem,
+} from '@/lib/services/offline-sync';
+import type { SyncQueueItem } from '@/lib/services/offline-storage';
 import { pwaService } from '@/lib/services/pwa';
 import { format } from 'date-fns';
 
@@ -61,8 +71,11 @@ export default function SyncStatusIndicator({
     syncing: 0,
     failed: 0,
     completed: 0,
+    deadLetter: 0,
     total: 0,
   });
+  const [deadLetters, setDeadLetters] = useState<SyncQueueItem[]>([]);
+  const [mismatches, setMismatches] = useState<InvoiceNumberMismatch[]>([]);
   const [isOnline, setIsOnline] = useState(true);
   const [snackbarOpen, setSnackbarOpen] = useState(false);
   const [snackbarMessage, setSnackbarMessage] = useState('');
@@ -86,23 +99,51 @@ export default function SyncStatusIndicator({
       setSyncStatus(status);
       
       if (showSnackbar) {
-        if (status.status === 'completed') {
+        const synced = status.synced || 0;
+        const failed = status.failed || 0;
+
+        // Only speak up when something actually moved. A sync against an empty queue also
+        // reports 'completed', so announcing every one meant a "0 synced, 0 failed" toast
+        // each time the periodic timer fired.
+        if (status.status === 'completed' && synced + failed > 0) {
           showSnackbarMessage(
-            `Sync completed: ${status.synced || 0} synced, ${status.failed || 0} failed`,
-            'success'
+            failed > 0
+              ? `Uploaded ${synced} change${synced === 1 ? '' : 's'}, ${failed} failed`
+              : `Uploaded ${synced} change${synced === 1 ? '' : 's'}`,
+            failed > 0 ? 'info' : 'success'
           );
-        } else if (status.status === 'error') {
-          showSnackbarMessage('Sync failed', 'error');
+        } else if (status.status === 'error' && !(status.deadLettered && status.deadLettered >= failed)) {
+          // When every failure was a permanent rejection the dead-letter toast has already
+          // said so; "will retry" would be false.
+          showSnackbarMessage('Could not upload your changes. Will retry.', 'error');
         }
       }
+    });
+
+    // A permanent rejection is never retried automatically, so the user must hear about
+    // it: the bill they printed is not on the server.
+    const unsubscribeDeadLetter = offlineSync.onDeadLetter(({ label, reason }) => {
+      showSnackbarMessage(`${label} could not be synced: ${reason}`, 'error');
+      loadSyncStats();
+    });
+
+    const unsubscribeMismatch = offlineSync.onInvoiceNumberMismatch((entry) => {
+      showSnackbarMessage(
+        `Bill printed as ${entry.printedAs} was recorded as ${entry.recordedAs}`,
+        'info'
+      );
+      loadSyncStats();
     });
 
     // Load initial stats
     loadSyncStats();
 
-    // Setup auto-sync interval
+    // Setup auto-sync interval. Not gated on the `isOnline` state: the interval body
+    // already checks connectivity when it fires, and gating it here meant this effect had
+    // to depend on `isOnline`, tearing down and re-registering both subscriptions and the
+    // timer on every connectivity change.
     let intervalId: NodeJS.Timeout | null = null;
-    if (autoSync && isOnline) {
+    if (autoSync) {
       intervalId = setInterval(() => {
         if (pwaService.isOnline() && !offlineSync.isSyncInProgress()) {
           handleSync();
@@ -113,25 +154,73 @@ export default function SyncStatusIndicator({
     return () => {
       unsubscribeOnline();
       unsubscribeSync();
+      unsubscribeDeadLetter();
+      unsubscribeMismatch();
       if (intervalId) {
         clearInterval(intervalId);
       }
     };
-  }, [autoSync, syncInterval, showSnackbar, isOnline]);
+  }, [autoSync, syncInterval, showSnackbar]);
 
   const loadSyncStats = async () => {
-    const stats = await offlineSync.getSyncStats();
-    setSyncStats(stats);
+    try {
+      const [stats, dead, numberMismatches] = await Promise.all([
+        offlineSync.getSyncStats(),
+        listDeadLetterItems(),
+        offlineSync.getInvoiceNumberMismatches(),
+      ]);
+      setSyncStats(stats);
+      setDeadLetters(dead);
+      setMismatches(numberMismatches);
+    } catch (error) {
+      console.error('[SyncStatus] Could not read the sync queue:', error);
+    }
   };
 
-  const handleSync = async () => {
-    if (!isOnline) {
-      showSnackbarMessage('Cannot sync while offline', 'error');
+  const handleRetryDeadLetter = async (id: string) => {
+    try {
+      await retryDeadLetterItem(id);
+    } catch (error) {
+      console.error('[SyncStatus] Retry failed:', error);
+    } finally {
+      await loadSyncStats();
+    }
+  };
+
+  const handleDiscardDeadLetter = async (item: SyncQueueItem) => {
+    const label = describeQueuedAction(item.action);
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Discard ${label}? It will never reach the server.`)
+    ) {
+      return;
+    }
+    await discardDeadLetterItem(item.id);
+    await loadSyncStats();
+  };
+
+  const handleDismissMismatch = async (localId: string) => {
+    await offlineSync.dismissInvoiceNumberMismatch(localId);
+    await loadSyncStats();
+  };
+
+  /**
+   * `manual` marks a sync the user asked for. The two advisory messages below are only
+   * worth showing in that case: when the reconnect handler or the periodic timer runs into
+   * the same conditions, the right behaviour is to say nothing and try again later.
+   */
+  const handleSync = async ({ manual = false }: { manual?: boolean } = {}) => {
+    // Ask the service for the current status rather than reading the `isOnline` state.
+    // This runs from the onOnlineStatusChange callback, which closes over the value from
+    // the render that registered it — on reconnect that captured value is still false, so
+    // the first attempt bailed out here and the queue only drained on a later retry.
+    if (!pwaService.isOnline()) {
+      if (manual) showSnackbarMessage('Cannot sync while offline', 'error');
       return;
     }
 
     if (offlineSync.isSyncInProgress()) {
-      showSnackbarMessage('Sync already in progress', 'info');
+      if (manual) showSnackbarMessage('Sync already in progress', 'info');
       return;
     }
 
@@ -156,7 +245,7 @@ export default function SyncStatusIndicator({
     if (showDetails) {
       setAnchorEl(anchorEl ? null : event.currentTarget);
     } else {
-      handleSync();
+      handleSync({ manual: true });
     }
   };
 
@@ -186,6 +275,10 @@ export default function SyncStatusIndicator({
       return <CircularProgress size={24} />;
     }
 
+    if (syncStats.deadLetter > 0) {
+      return <SyncProblemIcon color="error" />;
+    }
+
     if (syncStats.failed > 0) {
       return <SyncProblemIcon color="warning" />;
     }
@@ -206,6 +299,10 @@ export default function SyncStatusIndicator({
       return `Syncing... ${syncStatus.progress}%`;
     }
 
+    if (syncStats.deadLetter > 0) {
+      return `${syncStats.deadLetter} change${syncStats.deadLetter === 1 ? '' : 's'} rejected by the server - click to review`;
+    }
+
     if (syncStats.pending > 0) {
       return `${syncStats.pending} pending changes`;
     }
@@ -217,7 +314,7 @@ export default function SyncStatusIndicator({
     return 'All changes synced';
   };
 
-  const badgeCount = syncStats.pending + syncStats.failed;
+  const badgeCount = syncStats.pending + syncStats.failed + syncStats.deadLetter;
   const popperOpen = Boolean(anchorEl);
 
   return (
@@ -264,7 +361,7 @@ export default function SyncStatusIndicator({
       {showDetails && (
         <Popper open={popperOpen} anchorEl={anchorEl} placement="bottom-end" style={{ zIndex: 1300 }}>
           <ClickAwayListener onClickAway={handleClose}>
-            <Paper elevation={8} sx={{ width: 320, mt: 1 }}>
+            <Paper elevation={8} sx={{ width: 360, mt: 1, maxHeight: '70vh', overflowY: 'auto' }}>
               <Box sx={{ p: 2 }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
                   <Typography variant="h6">Sync Status</Typography>
@@ -302,11 +399,65 @@ export default function SyncStatusIndicator({
                       <ErrorIcon color="error" />
                     </ListItemIcon>
                     <ListItemText
-                      primary="Failed"
+                      primary="Failed (will retry)"
                       secondary={`${syncStats.failed} items`}
                     />
                   </ListItem>
                 </List>
+
+                {deadLetters.length > 0 && (
+                  <Box sx={{ mt: 1 }}>
+                    <Typography variant="subtitle2" color="error">
+                      Rejected by the server ({deadLetters.length})
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      These will not be retried automatically. Fix the cause, then retry, or
+                      discard.
+                    </Typography>
+                    <List dense>
+                      {deadLetters.map((item) => (
+                        <ListItem key={item.id} alignItems="flex-start" sx={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                          <ListItemText
+                            primary={describeQueuedAction(item.action)}
+                            secondary={`${item.error || 'Rejected'}${item.errorCode ? ` (${item.errorCode})` : ''}`}
+                          />
+                          <Box sx={{ display: 'flex', gap: 1 }}>
+                            <Button
+                              size="small"
+                              onClick={() => handleRetryDeadLetter(item.id)}
+                              disabled={!isOnline || syncStatus.status === 'syncing'}
+                            >
+                              Retry
+                            </Button>
+                            <Button size="small" color="error" onClick={() => handleDiscardDeadLetter(item)}>
+                              Discard
+                            </Button>
+                          </Box>
+                        </ListItem>
+                      ))}
+                    </List>
+                  </Box>
+                )}
+
+                {mismatches.length > 0 && (
+                  <Box sx={{ mt: 1 }}>
+                    <Typography variant="subtitle2">Renumbered bills</Typography>
+                    <List dense>
+                      {mismatches.map((m) => (
+                        <ListItem
+                          key={m.localId}
+                          secondaryAction={
+                            <Button size="small" onClick={() => handleDismissMismatch(m.localId)}>
+                              OK
+                            </Button>
+                          }
+                        >
+                          <ListItemText primary={`Printed as ${m.printedAs}, recorded as ${m.recordedAs}`} />
+                        </ListItem>
+                      ))}
+                    </List>
+                  </Box>
+                )}
 
                 {lastSyncTime && (
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, mb: 2 }}>
@@ -320,7 +471,7 @@ export default function SyncStatusIndicator({
                   startIcon={<SyncIcon />}
                   onClick={() => {
                     handleClose();
-                    handleSync();
+                    handleSync({ manual: true });
                   }}
                   disabled={!isOnline || syncStatus.status === 'syncing'}
                 >

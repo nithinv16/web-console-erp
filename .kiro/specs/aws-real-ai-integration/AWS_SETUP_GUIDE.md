@@ -2,7 +2,7 @@
 
 ## What You Have
 
-✅ **AWS Access Key ID**: `AKIAUSJEUKEFFCBDOE76`
+✅ **AWS Access Key ID**: `AKIA****************`
 ✅ **AWS Bedrock API Key**: Already configured
 ✅ **AWS Region**: us-east-1
 
@@ -30,7 +30,7 @@ You have the Access Key ID, but you need the **Secret Access Key** that was show
 7. **IMPORTANT**: Download the CSV file or copy both:
    - Access Key ID
    - Secret Access Key (you'll never see this again!)
-8. Delete the old access key (`AKIAUSJEUKEFFCBDOE76`) if you create a new one
+8. Delete the old access key (`AKIA****************`) if you create a new one
 
 ### 2. Enable Required AWS Services
 

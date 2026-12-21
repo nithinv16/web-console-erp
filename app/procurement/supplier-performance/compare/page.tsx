@@ -1,7 +1,6 @@
-// @ts-nocheck
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useState, useEffect } from 'react';
 import {
   Container,
   Box,
@@ -27,7 +26,7 @@ import { supplierService, SupplierPerformanceData } from '@/lib/services/supplie
 import { Supplier } from '@/types/erp';
 import { formatCurrency, formatNumber } from '@/lib/utils/formatting';
 
-export default function SupplierComparisonPage() {
+function SupplierComparisonPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const supplierIds = searchParams.get('ids')?.split(',') || [];
@@ -363,5 +362,18 @@ export default function SupplierComparisonPage() {
         </TableContainer>
       </Paper>
     </Container>
+  );
+}
+
+/**
+ * useSearchParams() forces a client-side bailout, which Next.js requires to sit
+ * inside a Suspense boundary. Without it this route failed production
+ * prerendering with "useSearchParams() should be wrapped in a suspense boundary".
+ */
+export default function SupplierComparisonPage() {
+  return (
+    <Suspense fallback={null}>
+      <SupplierComparisonPageContent />
+    </Suspense>
   );
 }

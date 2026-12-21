@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Product Margin Tracking Service
  * Show purchase price, selling price, and profit percentage

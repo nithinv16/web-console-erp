@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Cash Drawer Management Service
  * Track opening balance, sales, expenses, and closing balance reconciliation

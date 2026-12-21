@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * PIN Code Validation API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pincodeValidator } from '@/lib/services/pincode-validator';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message, code: error.code },
+        { success: false, error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.VALIDATION_ERROR ? 400 : 500 }
       );
     }

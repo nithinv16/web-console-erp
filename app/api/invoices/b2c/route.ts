@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * B2C Invoice API Routes
  * 
@@ -9,6 +8,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { b2cInvoiceWorkflowService } from '@/lib/services/b2c-invoice-workflow';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
+import { requireCompanyAccess } from '@/lib/api/route-guard';
 
 /**
  * POST /api/invoices/b2c
@@ -54,9 +55,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // company_id must be the caller's own seller id; the route client carries the
+    // session that invoiceService.createInvoice / erp_record_payment require.
+    const auth = await requireCompanyAccess(body.company_id);
+    if (!auth.ok) return auth.response;
+
     // Create B2C invoice
     const invoice = await b2cInvoiceWorkflowService.createB2CInvoice({
-      company_id: body.company_id,
+      company_id: auth.context.companyId,
       invoice_type: 'sales',
       customer_id: body.customer_id,
       invoice_date: body.invoice_date,
@@ -64,12 +70,12 @@ export async function POST(request: NextRequest) {
       items: body.items,
       notes: body.notes,
       payment_terms: body.payment_terms,
-      created_by: body.created_by,
+      created_by: auth.context.userId,
       customer_gstin: body.customer_gstin,
       payment_method: body.payment_method,
       payment_amount: body.payment_amount,
       payment_reference: body.payment_reference,
-    });
+    }, auth.context.supabase);
 
     return NextResponse.json(invoice, { status: 201 });
   } catch (error) {
@@ -77,7 +83,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.VALIDATION_ERROR ? 400 : 500 }
       );
     }
@@ -120,7 +126,7 @@ export async function GET(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: 500 }
       );
     }

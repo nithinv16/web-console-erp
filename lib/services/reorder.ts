@@ -1,8 +1,8 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { Database } from '@/types/database'
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 type ProductRow = Database['public']['Tables']['erp_products']['Row']
 
@@ -320,28 +320,9 @@ export class ReorderService extends BaseService<ProductRow> {
    * Generate requisition number
    */
   private async generateRequisitionNumber(companyId: string): Promise<string> {
-    const { data, error } = await this.supabase
-      .from('purchase_requisitions')
-      .select('requisition_number')
-      .eq('company_id', companyId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single()
-
-    if (error && error.code !== 'PGRST116') {
-      throw new ApiError(
-        ErrorCode.DATABASE_ERROR,
-        'Failed to generate requisition number',
-        { originalError: error }
-      )
-    }
-
-    if (data) {
-      const lastNumber = parseInt(data.requisition_number.split('-')[1] || '0')
-      return `PR-${String(lastNumber + 1).padStart(6, '0')}`
-    }
-
-    return 'PR-000001'
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(this.supabase, companyId, 'purchase_requisition', 'PR');
   }
 
   /**

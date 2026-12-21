@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tax Service
  * 
@@ -8,13 +7,11 @@
  * Requirements: 8.8, 17.6
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // ============================================================================
 // Type Definitions
@@ -231,7 +228,7 @@ export class TaxService {
       if (filters?.effective_date) {
         query = query
           .lte('effective_from', filters.effective_date)
-          .or(`effective_to.is.null,effective_to.gte.${filters.effective_date}`);
+          .or(`effective_to.is.null,effective_to.gte.${escapeOrValue(filters.effective_date)}`);
       }
 
       const { data, error } = await query;
@@ -312,7 +309,7 @@ export class TaxService {
 
       if (filters?.search) {
         query = query.or(
-          `hsn_code.ilike.%${filters.search}%,description.ilike.%${filters.search}%`
+          `hsn_code.ilike.%${escapeOrValue(filters.search)}%,description.ilike.%${escapeOrValue(filters.search)}%`
         );
       }
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -33,7 +32,7 @@ import {
   Phone,
   Schedule,
   Notes,
-  AttachMoney
+  CurrencyRupee
 } from '@mui/icons-material';
 import { useRouter } from 'next/navigation';
 import { toast } from 'react-hot-toast';
@@ -127,13 +126,37 @@ export default function CreateDelivery() {
     try {
       setLoading(true);
       
-      // Fetch retailers from profiles table
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, business_details, phone_number, latitude, longitude')
-        .eq('role', 'retailer');
+      // Only buyers who have ordered from THIS seller. Listing every retailer profile
+      // exposed the whole marketplace's shop names, addresses, phone numbers and
+      // coordinates to any seller.
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setRetailers([]);
+        return;
+      }
 
-      if (error) throw error;
+      const { data: orderRows, error: ordersError } = await supabase
+        .from('orders')
+        .select('user_id, retailer_id')
+        .eq('seller_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(2000);
+
+      if (ordersError) throw ordersError;
+
+      const buyerIds = Array.from(
+        new Set((orderRows || []).map((o: any) => o.user_id || o.retailer_id).filter(Boolean))
+      );
+
+      let data: any[] = [];
+      for (let i = 0; i < buyerIds.length; i += 150) {
+        const { data: chunk, error } = await supabase
+          .from('profiles')
+          .select('id, business_details, phone_number, latitude, longitude')
+          .in('id', buyerIds.slice(i, i + 150));
+        if (error) throw error;
+        data = data.concat(chunk || []);
+      }
       
       if (data) {
         const formattedRetailers = data.map(profile => {
@@ -504,7 +527,7 @@ export default function CreateDelivery() {
                         InputProps={{
                           startAdornment: (
                             <InputAdornment position="start">
-                              <AttachMoney />
+                              <CurrencyRupee />
                             </InputAdornment>
                           )
                         }}

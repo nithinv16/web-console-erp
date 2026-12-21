@@ -1,4 +1,5 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database'
 import type {
   ERPInventory,
@@ -172,7 +173,7 @@ export class InventoryApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`product.name.ilike.%${filters.search}%,product.sku.ilike.%${filters.search}%`)
+      query = query.or(`product.name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,product.sku.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.warehouse_id) {

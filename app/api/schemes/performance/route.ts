@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { SchemeReportingService } from '@/lib/services/scheme-reporting';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/schemes/performance
@@ -192,7 +192,7 @@ export async function GET(request: NextRequest) {
   } catch (error: any) {
     console.error('Error generating scheme performance report:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to generate performance report' },
+      { error: publicErrorMessage(error, 'Failed to generate performance report') },
       { status: 500 }
     );
   }

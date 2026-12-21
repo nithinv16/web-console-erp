@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * A/B Experiment Results API
  */
@@ -10,17 +9,18 @@ import { cookies } from 'next/headers';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createRouteHandlerClient({ cookies });
+    const cookieStore = await cookies();
+    const supabase = createRouteHandlerClient({ cookies: () => cookieStore } as any);
     const { data: { user } } = await supabase.auth.getUser();
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const results = await ResultsAnalyzer.getExperimentResults(params.id);
+    const results = await ResultsAnalyzer.getExperimentResults((await params).id);
 
     if (!results) {
       return NextResponse.json({ error: 'Results not found' }, { status: 404 });

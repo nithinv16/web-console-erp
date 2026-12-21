@@ -1,4 +1,5 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database'
 import type {
   ERPSalesOrder,
@@ -96,7 +97,7 @@ export class SalesApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`so_number.ilike.%${filters.search}%`)
+      query = query.or(`so_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.status) {

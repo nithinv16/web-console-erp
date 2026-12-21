@@ -33,6 +33,9 @@ interface CompatibleImageProps extends Omit<ImageProps, 'priority'> {
 export const CompatibleImage: React.FC<CompatibleImageProps> = ({
   loadingPriority = 'auto',
   loading,
+  // `alt` is required by ImageProps and already arrived via ...props, but pulling it
+  // out and passing it explicitly lets jsx-a11y/alt-text see it.
+  alt,
   ...props
 }) => {
   // Get compatible loading props based on browser support
@@ -47,6 +50,7 @@ export const CompatibleImage: React.FC<CompatibleImageProps> = ({
   return (
     <Image
       {...props}
+      alt={alt}
       priority={shouldUsePriority}
       loading={!shouldUsePriority ? loadingAttr : undefined}
       // Note: fetchpriority is not directly supported by Next.js Image

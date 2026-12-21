@@ -9,6 +9,7 @@
 import { SupabaseClient } from '@supabase/supabase-js';
 import { Database } from '../../types/database';
 import { BusinessStats, Order, QuickAddProduct, PaginatedResult } from './dashboard-data';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 // ============================================================================
 // Types and Interfaces
@@ -84,15 +85,14 @@ export class DashboardQueries {
         
         // Handle specific error codes
         if (errorInfo.code === '42703') {
-          console.error('💡 Fix: Column does not exist. Run the SQL migration in supabase/migrations/fix_business_stats.sql');
+          console.error('💡 Fix: Column does not exist. Run the SQL migration in supabase/migrations/20261031000000_security_hardening.sql');
           console.error('📖 See: DATABASE_SETUP_FIX.md for detailed instructions');
         } else if (errorInfo.code === '42883') {
           console.error('💡 Fix: Function get_order_stats does not exist. Run the SQL migration:');
-          console.error('   supabase/migrations/fix_business_stats.sql');
-          console.error('   or supabase/migrations/fix_pending_orders_count.sql');
+          console.error('   supabase/migrations/20261031000000_security_hardening.sql');
         } else if (errorInfo.message?.includes('function') || errorInfo.message?.includes('does not exist')) {
           console.error('💡 Fix: The get_order_stats function is missing. Please run:');
-          console.error('   supabase/migrations/fix_business_stats.sql');
+          console.error('   supabase/migrations/20261031000000_security_hardening.sql');
         }
         
         // Create a more descriptive error
@@ -124,11 +124,11 @@ export class DashboardQueries {
         
         // Handle specific error codes
         if (errorInfo.code === '42703') {
-          console.error('💡 Fix: Column does not exist. Run the SQL migration in supabase/migrations/fix_business_stats.sql');
+          console.error('💡 Fix: Column does not exist. Run the SQL migration in supabase/migrations/20261031000000_security_hardening.sql');
           console.error('📖 See: DATABASE_SETUP_FIX.md for detailed instructions');
         } else if (errorInfo.code === '42883') {
           console.error('💡 Fix: Function get_product_stats does not exist. Run the SQL migration:');
-          console.error('   supabase/migrations/fix_business_stats.sql');
+          console.error('   supabase/migrations/20261031000000_security_hardening.sql');
         }
         
         // Create a more descriptive error
@@ -142,8 +142,8 @@ export class DashboardQueries {
       // Validate that data was returned
       if (!orderStats || (Array.isArray(orderStats) && orderStats.length === 0)) {
         console.warn('⚠️ get_order_stats returned no data. Function may not exist or returned empty result.');
-        console.warn('💡 Run the SQL migration: supabase/migrations/fix_business_stats.sql');
-        console.warn('💡 Or run: supabase/migrations/check_and_fix_order_stats.sql');
+        console.warn('💡 Run the SQL migration: supabase/migrations/20261031000000_security_hardening.sql');
+        console.warn('💡 Or run: supabase/migrations/20261031000000_security_hardening.sql');
         
         // Try to get product stats if available
         const productStatsData = Array.isArray(productStats) ? productStats[0] : productStats;
@@ -166,7 +166,7 @@ export class DashboardQueries {
       // Additional validation
       if (!orderStatsData) {
         console.warn('⚠️ get_order_stats returned null or undefined data');
-        console.warn('💡 The function may need to be recreated. Run: supabase/migrations/fix_business_stats.sql');
+        console.warn('💡 The function may need to be recreated. Run: supabase/migrations/20261031000000_security_hardening.sql');
         return {
           totalOrders: 0,
           pendingOrders: 0,
@@ -330,7 +330,7 @@ export class DashboardQueries {
       if (filters?.searchQuery) {
         const searchTerm = filters.searchQuery;
         query = query.or(
-          `name.ilike.%${searchTerm}%,brand.ilike.%${searchTerm}%,category.ilike.%${searchTerm}%`
+          `name.ilike.%${escapeOrValue(searchTerm)}%,brand.ilike.%${escapeOrValue(searchTerm)}%,category.ilike.%${escapeOrValue(searchTerm)}%`
         );
       }
 

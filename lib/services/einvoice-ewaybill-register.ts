@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * E-Invoice and E-Waybill Register Service
  * 
@@ -9,6 +8,9 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { buildCsv } from '@/lib/utils/csv';
+import { toISTDateString } from '@/lib/utils/date-ist';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 // Register entry
 interface RegisterEntry {
@@ -86,10 +88,10 @@ export class EInvoiceEWaybillRegisterService {
       // Apply filters
       if (filter) {
         if (filter.startDate) {
-          query = query.gte('invoice_date', filter.startDate.toISOString().split('T')[0]);
+          query = query.gte('invoice_date', toISTDateString(filter.startDate));
         }
         if (filter.endDate) {
-          query = query.lte('invoice_date', filter.endDate.toISOString().split('T')[0]);
+          query = query.lte('invoice_date', toISTDateString(filter.endDate));
         }
         if (filter.customerName) {
           query = query.ilike('customer_name', `%${filter.customerName}%`);
@@ -111,7 +113,7 @@ export class EInvoiceEWaybillRegisterService {
         }
         if (filter.searchTerm) {
           query = query.or(
-            `invoice_number.ilike.%${filter.searchTerm}%,customer_name.ilike.%${filter.searchTerm}%,einvoice_irn.ilike.%${filter.searchTerm}%,ewaybill_no.ilike.%${filter.searchTerm}%`
+            `invoice_number.ilike.%${escapeOrValue(filter.searchTerm)}%,customer_name.ilike.%${escapeOrValue(filter.searchTerm)}%,einvoice_irn.ilike.%${escapeOrValue(filter.searchTerm)}%,ewaybill_no.ilike.%${escapeOrValue(filter.searchTerm)}%`
           );
         }
       }
@@ -252,7 +254,7 @@ export class EInvoiceEWaybillRegisterService {
       // Build CSV rows
       const rows = entries.map((entry) => [
         entry.invoiceNumber,
-        entry.invoiceDate.toISOString().split('T')[0],
+        toISTDateString(entry.invoiceDate),
         entry.customerName,
         entry.customerGstin || '',
         entry.totalAmount.toFixed(2),
@@ -261,18 +263,19 @@ export class EInvoiceEWaybillRegisterService {
         entry.einvoiceAckDate || '',
         entry.einvoiceStatus,
         entry.ewaybillNo || '',
-        entry.ewaybillDate ? entry.ewaybillDate.toISOString().split('T')[0] : '',
-        entry.ewaybillValidUpto ? entry.ewaybillValidUpto.toISOString().split('T')[0] : '',
+        entry.ewaybillDate ? toISTDateString(entry.ewaybillDate) : '',
+        entry.ewaybillValidUpto ? toISTDateString(entry.ewaybillValidUpto) : '',
         entry.ewaybillVehicleNo || '',
         entry.ewaybillTransporterName || '',
         entry.ewaybillDistance?.toString() || '',
         entry.ewaybillStatus,
       ]);
 
-      // Combine headers and rows
-      const csvContent = [headers, ...rows].map((row) => row.map((cell) => `"${cell}"`).join(',')).join('\n');
-
-      return csvContent;
+      // Combine headers and rows.
+      // Uses the shared CSV builder: wrapping each cell in quotes (the previous
+      // behaviour) does not stop a spreadsheet treating a leading = + - @ as a
+      // formula, and this register includes customer/transporter supplied text.
+      return buildCsv([headers, ...rows]);
     } catch (error) {
       console.error('Error exporting to CSV:', error);
       throw error;
@@ -298,8 +301,8 @@ export class EInvoiceEWaybillRegisterService {
       const { data: einvoiceStats, error: einvoiceError } = await this.supabase.rpc(
         'get_einvoice_statistics',
         {
-          p_start_date: startDate?.toISOString().split('T')[0],
-          p_end_date: endDate?.toISOString().split('T')[0],
+          p_start_date: (startDate ? toISTDateString(startDate) : undefined),
+          p_end_date: (endDate ? toISTDateString(endDate) : undefined),
         }
       );
 
@@ -307,8 +310,8 @@ export class EInvoiceEWaybillRegisterService {
       const { data: ewaybillStats, error: ewaybillError } = await this.supabase.rpc(
         'get_ewaybill_statistics',
         {
-          p_start_date: startDate?.toISOString().split('T')[0],
-          p_end_date: endDate?.toISOString().split('T')[0],
+          p_start_date: (startDate ? toISTDateString(startDate) : undefined),
+          p_end_date: (endDate ? toISTDateString(endDate) : undefined),
         }
       );
 
@@ -366,7 +369,7 @@ export class EInvoiceEWaybillRegisterService {
         .from('einvoice_ewaybill_register')
         .select('*')
         .or(
-          `invoice_number.ilike.%${searchTerm}%,customer_name.ilike.%${searchTerm}%,einvoice_irn.ilike.%${searchTerm}%,ewaybill_no.ilike.%${searchTerm}%`
+          `invoice_number.ilike.%${escapeOrValue(searchTerm)}%,customer_name.ilike.%${escapeOrValue(searchTerm)}%,einvoice_irn.ilike.%${escapeOrValue(searchTerm)}%,ewaybill_no.ilike.%${escapeOrValue(searchTerm)}%`
         )
         .order('invoice_date', { ascending: false })
         .limit(limit);
@@ -454,8 +457,8 @@ export class EInvoiceEWaybillRegisterService {
       const { data, error } = await this.supabase
         .from('einvoice_ewaybill_register')
         .select('*')
-        .gte('invoice_date', startDate.toISOString().split('T')[0])
-        .lte('invoice_date', endDate.toISOString().split('T')[0])
+        .gte('invoice_date', toISTDateString(startDate))
+        .lte('invoice_date', toISTDateString(endDate))
         .order('invoice_date', { ascending: false });
 
       if (error || !data) {

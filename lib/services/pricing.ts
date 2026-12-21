@@ -1,8 +1,8 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { Database } from '@/types/database'
+import { escapeOrValue } from '@/lib/utils/postgrest'
 
 // ============================================================================
 // Type Definitions
@@ -243,7 +243,7 @@ export class PricingService extends BaseService<PricingRule> {
       if (filters?.active_on_date) {
         query = query
           .lte('valid_from', filters.active_on_date)
-          .or(`valid_until.is.null,valid_until.gte.${filters.active_on_date}`)
+          .or(`valid_until.is.null,valid_until.gte.${escapeOrValue(filters.active_on_date)}`)
       }
 
       query = query.order('priority', { ascending: false })
@@ -398,7 +398,9 @@ export class PricingService extends BaseService<PricingRule> {
       // Sort by priority (highest first)
       applicableRules.sort((a, b) => b.priority - a.priority)
 
-      let finalPrice = base_price
+      // Work on the line total (unit price x quantity): percentage discounts apply to
+      // it and fixed discounts are per unit (discount_value * quantity).
+      let finalPrice = base_price * quantity
       let specialPrice: number | undefined
       let totalDiscountPercentage = 0
       let totalDiscountAmount = 0
@@ -544,7 +546,7 @@ export class PricingService extends BaseService<PricingRule> {
       query = query.or(conditions.join(','))
 
       // Check valid_until
-      query = query.or(`valid_until.is.null,valid_until.gte.${effectiveDate}`)
+      query = query.or(`valid_until.is.null,valid_until.gte.${escapeOrValue(effectiveDate)}`)
 
       const { data, error } = await query
 

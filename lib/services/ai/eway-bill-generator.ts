@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * E-Way Bill Generator
  * 
@@ -12,6 +11,7 @@
  * Requirements: 10.6, 10.7
  */
 
+import { NotConfiguredError } from '@/lib/utils/errors';
 import { RuleBasedAIService, AIPredictionInput, AIPredictionOutput } from './base-ai-service';
 
 // ============================================================================
@@ -211,6 +211,9 @@ export class EWayBillGenerator extends RuleBasedAIService {
         );
       }
 
+      // No e-way bill portal integration: fail before doing any work.
+      throw EWayBillGenerator.notConfigured('generate the e-way bill');
+
       // Calculate distance between pincodes
       const distance = await this.calculateDistance(invoice.fromPincode, invoice.toPincode);
 
@@ -297,9 +300,9 @@ export class EWayBillGenerator extends RuleBasedAIService {
 
       return roadDistance;
     } catch (error) {
-      // If pincode lookup fails, use default distance
-      console.warn('Distance calculation failed, using default', error);
-      return 100; // Default 100 km
+      // Do not substitute a made-up default distance: the distance is
+      // printed on the e-way bill and drives its validity.
+      throw error;
     }
   }
 
@@ -312,18 +315,12 @@ export class EWayBillGenerator extends RuleBasedAIService {
       return this.pincodeCache.get(pincode)!;
     }
 
-    // In production, this would call a pincode API
-    // For now, return mock data
-    const location: PincodeLocation = {
-      pincode,
-      latitude: 28.6139 + Math.random() * 10, // Mock coordinates
-      longitude: 77.2090 + Math.random() * 10,
-      city: 'City',
-      state: 'State',
-    };
-
-    this.pincodeCache.set(pincode, location);
-    return location;
+    // No pincode geolocation source is integrated; never use random
+    // coordinates. The caller must supply the distance.
+    throw new NotConfiguredError(
+      'Pincode geolocation is not configured; enter the transport distance manually',
+      { integration: 'pincode_geo', pincode }
+    );
   }
 
   /**
@@ -403,38 +400,15 @@ export class EWayBillGenerator extends RuleBasedAIService {
    * Submit e-way bill to portal
    * Requirements: 10.6
    */
-  private async submitToPortal(data: EWayBillData): Promise<EWayBillResponse> {
-    try {
-      // In production, this would call the actual e-way bill portal API
-      // For now, generate mock response
-
-      const ewbNumber = this.generateEWBNumber();
-      const ewbDate = new Date();
-      const validityHours = this.calculateValidity(data.distance);
-      const validUpto = new Date(ewbDate.getTime() + validityHours * 60 * 60 * 1000);
-
-      const response: EWayBillResponse = {
-        ewbNumber,
-        ewbDate,
-        validUpto,
-        status: 'active',
-        generatedBy: data.fromGSTIN,
-      };
-
-      return response;
-    } catch (error) {
-      throw new Error(`Failed to generate e-way bill: ${error}`);
-    }
+  private async submitToPortal(_data: EWayBillData): Promise<EWayBillResponse> {
+    throw EWayBillGenerator.notConfigured('generate the e-way bill');
   }
 
-  /**
-   * Generate e-way bill number
-   */
-  private generateEWBNumber(): string {
-    // E-way bill number is 12 digits
-    const timestamp = Date.now().toString().slice(-10);
-    const random = Math.floor(Math.random() * 100).toString().padStart(2, '0');
-    return timestamp + random;
+  private static notConfigured(action: string): NotConfiguredError {
+    return new NotConfiguredError(
+      `E-way bill integration not configured; ${action} on ewaybillgst.gov.in`,
+      { integration: 'ewaybill' }
+    );
   }
 
   /**
@@ -509,15 +483,8 @@ export class EWayBillGenerator extends RuleBasedAIService {
         throw new Error('Invalid vehicle number format');
       }
 
-      // In production, this would call the e-way bill portal API
-      // For now, just log the update
-
-      // Update local record
-      const ewayBill = this.ewayBillRecords.get(update.ewbNumber);
-      if (ewayBill) {
-        // Vehicle details would be stored in a separate structure
-        console.log('Vehicle updated', { ewbNumber: update.ewbNumber, vehicle: update.vehicleNumber });
-      }
+      // Part-B must be updated on the portal.
+      throw EWayBillGenerator.notConfigured('update Part-B (vehicle details)');
     } catch (error) {
       throw error;
     }
@@ -543,11 +510,8 @@ export class EWayBillGenerator extends RuleBasedAIService {
         throw new Error('E-way bill can only be cancelled within 24 hours of generation');
       }
 
-      // In production, this would call the e-way bill portal API
-      // Update local record
-      ewayBill.status = 'cancelled';
-      this.ewayBillRecords.set(cancellation.ewbNumber, ewayBill);
-
+      // Cancellation must happen on the portal.
+      throw EWayBillGenerator.notConfigured('cancel the e-way bill');
     } catch (error) {
       throw error;
     }

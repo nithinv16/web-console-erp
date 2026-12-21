@@ -73,6 +73,7 @@ CREATE POLICY subscription_payment_reminders_select_policy ON subscription_payme
 -- Policy: System can insert reminders (for cron jobs)
 CREATE POLICY subscription_payment_reminders_insert_policy ON subscription_payment_reminders
   FOR INSERT
+  TO service_role
   WITH CHECK (true);
 
 -- Add RLS policies for subscription_config

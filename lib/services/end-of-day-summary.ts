@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * End-of-Day Summary Service
  * Total sales, cash collected, credit sales, expenses, and profit

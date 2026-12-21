@@ -152,9 +152,9 @@ ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whatsapp_incoming_messages ENABLE ROW LEVEL SECURITY;
 
 -- Service role can access all
-CREATE POLICY "Service role access" ON ai_scheduled_jobs FOR ALL USING (true);
-CREATE POLICY "Service role access" ON whatsapp_messages FOR ALL USING (true);
-CREATE POLICY "Service role access" ON whatsapp_incoming_messages FOR ALL USING (true);
+CREATE POLICY "Service role access" ON ai_scheduled_jobs FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY "Service role access" ON whatsapp_messages FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY "Service role access" ON whatsapp_incoming_messages FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- ============================================================================
 -- INSTRUCTIONS FOR SUPABASE DASHBOARD SETUP:

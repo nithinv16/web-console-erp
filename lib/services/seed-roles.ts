@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { DEFAULT_ROLES } from './rbac'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'

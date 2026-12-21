@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -42,98 +41,72 @@ import {
   Circle,
   Refresh,
 } from '@mui/icons-material';
+import { useNotifications } from '@/hooks/useNotifications';
 import {
-  notificationService,
-  Notification,
+  NotificationRow,
   NotificationPriority,
-  NotificationType,
-} from '@/lib/services/notification';
-import { useAuth } from '@/contexts/AuthContext';
+  deleteNotification as repoDeleteNotification,
+} from '@/lib/repositories/notifications-repository';
 import { formatDistanceToNow, format } from 'date-fns';
 
+// Repointed from the phantom company_id service to the real seller-scoped feed. The
+// data, unread count and read-state actions all come from useNotifications, which is
+// keyed on seller_id (= auth.uid()) and updates live via a realtime subscription. The
+// old page gated on user.company_id — a field that is never populated — so it always
+// rendered nothing.
 export default function NotificationHistoryPage() {
-  const { user } = useAuth();
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    notifications,
+    loading,
+    refresh,
+    markAsRead,
+    markAllAsRead,
+  } = useNotifications(100);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'unread' | 'read'>('all');
   const [filterPriority, setFilterPriority] = useState<NotificationPriority | 'all'>('all');
-  const [selectedNotification, setSelectedNotification] = useState<Notification | null>(null);
+  const [selectedNotification, setSelectedNotification] = useState<NotificationRow | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-
-  useEffect(() => {
-    if (user?.id && user?.company_id) {
-      loadNotifications();
-    }
-  }, [user?.id, user?.company_id, filterType]);
-
-  const loadNotifications = async () => {
-    if (!user?.id || !user?.company_id) return;
-
-    setLoading(true);
-    try {
-      const data = await notificationService.getUserNotifications(
-        user.id,
-        user.company_id,
-        {
-          unreadOnly: filterType === 'unread',
-          limit: 100,
-        }
-      );
-      setNotifications(data);
-    } catch (error) {
-      console.error('Error loading notifications:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Locally track rows the user deleted so they disappear immediately; the realtime
+  // refresh will reconcile with the server.
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
 
   const handleMarkAsRead = async (notificationId: string, event: React.MouseEvent) => {
     event.stopPropagation();
-
-    try {
-      await notificationService.markAsRead(notificationId);
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === notificationId ? { ...n, is_read: true } : n))
-      );
-    } catch (error) {
-      console.error('Error marking notification as read:', error);
-    }
+    await markAsRead(notificationId);
   };
 
   const handleDelete = async (notificationId: string, event: React.MouseEvent) => {
     event.stopPropagation();
-
+    setDeletedIds((prev) => new Set(prev).add(notificationId));
     try {
-      await notificationService.deleteNotification(notificationId);
-      setNotifications((prev) => prev.filter((n) => n.id !== notificationId));
+      await repoDeleteNotification(notificationId);
     } catch (error) {
       console.error('Error deleting notification:', error);
+      // Put it back if the delete failed.
+      setDeletedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(notificationId);
+        return next;
+      });
     }
   };
 
   const handleMarkAllAsRead = async () => {
-    if (!user?.id || !user?.company_id) return;
+    await markAllAsRead();
+  };
 
-    try {
-      await notificationService.markAllAsRead(user.id, user.company_id);
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-    } catch (error) {
-      console.error('Error marking all as read:', error);
+  const handleNotificationClick = (notification: NotificationRow) => {
+    setSelectedNotification(notification);
+    setDetailsOpen(true);
+    if (!notification.is_read) {
+      void markAsRead(notification.id);
     }
   };
 
-  const handleNotificationClick = (notification: Notification) => {
-    setSelectedNotification(notification);
-    setDetailsOpen(true);
-
-    if (!notification.is_read) {
-      notificationService.markAsRead(notification.id).then(() => {
-        setNotifications((prev) =>
-          prev.map((n) => (n.id === notification.id ? { ...n, is_read: true } : n))
-        );
-      });
-    }
+  const loadNotifications = () => {
+    void refresh();
   };
 
   const getPriorityColor = (priority: NotificationPriority): 'error' | 'warning' | 'info' | 'default' => {
@@ -149,20 +122,24 @@ export default function NotificationHistoryPage() {
     }
   };
 
-  const getTypeColor = (type: NotificationType): 'primary' | 'secondary' | 'success' | 'default' => {
+  // Colour by domain type of the notification (low_stock, sales_order, payment, …).
+  const getTypeColor = (type: string): 'primary' | 'secondary' | 'success' | 'warning' | 'default' => {
     switch (type) {
-      case 'email':
-        return 'primary';
-      case 'sms':
-        return 'secondary';
-      case 'push':
+      case 'payment':
         return 'success';
+      case 'sales_order':
+        return 'primary';
+      case 'low_stock':
+        return 'warning';
       default:
         return 'default';
     }
   };
 
   const filteredNotifications = notifications.filter((notification) => {
+    // Hide rows deleted locally this session.
+    if (deletedIds.has(notification.id)) return false;
+
     // Filter by read status
     if (filterType === 'read' && !notification.is_read) return false;
     if (filterType === 'unread' && notification.is_read) return false;
@@ -311,9 +288,9 @@ export default function NotificationHistoryPage() {
                           color={getPriorityColor(notification.priority)}
                         />
                         <Chip
-                          label={notification.notification_type}
+                          label={notification.type}
                           size="small"
-                          color={getTypeColor(notification.notification_type)}
+                          color={getTypeColor(notification.type)}
                           variant="outlined"
                         />
                       </Box>
@@ -383,7 +360,7 @@ export default function NotificationHistoryPage() {
               </Typography>
               <Box sx={{ mt: 2 }}>
                 <Typography variant="caption" color="text.secondary" display="block">
-                  Type: {selectedNotification.notification_type}
+                  Type: {selectedNotification.type}
                 </Typography>
                 <Typography variant="caption" color="text.secondary" display="block">
                   Category: {selectedNotification.category || 'N/A'}

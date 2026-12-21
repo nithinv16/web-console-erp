@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Subscriptions
  * CRUD operations for customer subscriptions
@@ -8,6 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { subscriptionBillingService } from '@/lib/services/subscription-billing';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -42,7 +42,7 @@ export async function GET(request: NextRequest) {
 
     if (error) {
       return NextResponse.json(
-        { error: error.message },
+        { error: publicErrorMessage(error, 'Request failed') },
         { status: 400 }
       );
     }

@@ -14,13 +14,15 @@ import { Database } from '@/types/database'
  * Used in Server Components, API routes, and server actions
  */
 export const createClient = async () => {
-  return createServerComponentClient<Database>({ cookies })
+  // Next.js 15: `cookies()` is async and must be awaited before use.
+  const cookieStore = await cookies()
+  return createServerComponentClient<Database>({ cookies: () => cookieStore } as any)
 }
 
 /**
  * Helper function for server-side authenticated requests
  */
-export const serverAuthenticatedRequest = async (requestFn: (supabase: ReturnType<typeof createServerComponentClient<Database>>) => Promise<any>) => {
+export const serverAuthenticatedRequest = async (requestFn: (supabase: Awaited<ReturnType<typeof createClient>>) => Promise<any>) => {
   try {
     const supabase = await createClient()
     const { data: { session }, error } = await supabase.auth.getSession()

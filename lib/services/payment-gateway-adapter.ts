@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Payment Gateway Adapter Service
  * Unified interface for multiple Indian payment gateways
@@ -6,6 +5,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { NotConfiguredError, NotImplementedError } from '@/lib/utils/errors';
 
 // =====================================================
 // TYPES AND INTERFACES
@@ -438,101 +438,43 @@ export class PaymentGatewayAdapter {
   // RAZORPAY INTEGRATION
   // =====================================================
 
-  private async createRazorpayLink(
-    gateway: PaymentGatewayConfig,
-    request: PaymentLinkRequest
-  ): Promise<any> {
-    // TODO: Implement Razorpay payment link creation
-    // This is a placeholder - actual implementation requires Razorpay SDK
-    return {
-      linkId: `rzp_link_${Date.now()}`,
-      shortUrl: `https://rzp.io/l/${Date.now()}`,
-      longUrl: `https://pages.razorpay.com/pl_${Date.now()}`,
-      qrCodeUrl: `https://api.razorpay.com/v1/qr_codes/${Date.now()}`,
-    };
+  // The gateway SDK calls below were placeholders that returned fabricated
+  // link ids / URLs, reported every payment as verified ("success") and
+  // every refund as processing. They now refuse until implemented.
+  private async createRazorpayLink(_gateway: PaymentGatewayConfig, _request: PaymentLinkRequest): Promise<any> {
+    throw new NotImplementedError('Razorpay payment link creation is not implemented', { gateway: 'createRazorpayLink' });
   }
 
-  private async verifyRazorpayPayment(gateway: any, transactionId: string): Promise<any> {
-    // TODO: Implement Razorpay payment verification
-    return {
-      isValid: true,
-      status: 'success',
-      amount: 0,
-      gatewayResponse: {},
-    };
+  private async verifyRazorpayPayment(_gateway: any, _transactionId: string): Promise<any> {
+    throw new NotImplementedError('Razorpay payment verification is not implemented', { gateway: 'verifyRazorpayPayment' });
   }
 
-  private async initiateRazorpayRefund(gateway: any, transaction: any, request: RefundRequest): Promise<any> {
-    // TODO: Implement Razorpay refund
-    return {
-      refundId: `rfnd_${Date.now()}`,
-      status: 'processing',
-      gatewayResponse: {},
-    };
+  private async initiateRazorpayRefund(_gateway: any, _transaction: any, _request: RefundRequest): Promise<any> {
+    throw new NotImplementedError('Razorpay refunds is not implemented', { gateway: 'initiateRazorpayRefund' });
   }
 
-  // =====================================================
-  // PAYTM INTEGRATION
-  // =====================================================
-
-  private async createPaytmLink(gateway: PaymentGatewayConfig, request: PaymentLinkRequest): Promise<any> {
-    // TODO: Implement Paytm payment link creation
-    return {
-      linkId: `paytm_${Date.now()}`,
-      shortUrl: `https://paytm.me/${Date.now()}`,
-      longUrl: `https://securegw.paytm.in/order/process/${Date.now()}`,
-    };
+  private async createPaytmLink(_gateway: PaymentGatewayConfig, _request: PaymentLinkRequest): Promise<any> {
+    throw new NotImplementedError('Paytm payment link creation is not implemented', { gateway: 'createPaytmLink' });
   }
 
-  private async verifyPaytmPayment(gateway: any, transactionId: string): Promise<any> {
-    // TODO: Implement Paytm payment verification
-    return {
-      isValid: true,
-      status: 'success',
-      amount: 0,
-      gatewayResponse: {},
-    };
+  private async verifyPaytmPayment(_gateway: any, _transactionId: string): Promise<any> {
+    throw new NotImplementedError('Paytm payment verification is not implemented', { gateway: 'verifyPaytmPayment' });
   }
 
-  private async initiatePaytmRefund(gateway: any, transaction: any, request: RefundRequest): Promise<any> {
-    // TODO: Implement Paytm refund
-    return {
-      refundId: `paytm_rfnd_${Date.now()}`,
-      status: 'processing',
-      gatewayResponse: {},
-    };
+  private async initiatePaytmRefund(_gateway: any, _transaction: any, _request: RefundRequest): Promise<any> {
+    throw new NotImplementedError('Paytm refunds is not implemented', { gateway: 'initiatePaytmRefund' });
   }
 
-  // =====================================================
-  // PHONEPE INTEGRATION
-  // =====================================================
-
-  private async createPhonePeLink(gateway: PaymentGatewayConfig, request: PaymentLinkRequest): Promise<any> {
-    // TODO: Implement PhonePe payment link creation
-    return {
-      linkId: `phonepe_${Date.now()}`,
-      shortUrl: `https://phon.pe/${Date.now()}`,
-      longUrl: `https://mercury.phonepe.com/transact/${Date.now()}`,
-    };
+  private async createPhonePeLink(_gateway: PaymentGatewayConfig, _request: PaymentLinkRequest): Promise<any> {
+    throw new NotImplementedError('PhonePe payment link creation is not implemented', { gateway: 'createPhonePeLink' });
   }
 
-  private async verifyPhonePePayment(gateway: any, transactionId: string): Promise<any> {
-    // TODO: Implement PhonePe payment verification
-    return {
-      isValid: true,
-      status: 'success',
-      amount: 0,
-      gatewayResponse: {},
-    };
+  private async verifyPhonePePayment(_gateway: any, _transactionId: string): Promise<any> {
+    throw new NotImplementedError('PhonePe payment verification is not implemented', { gateway: 'verifyPhonePePayment' });
   }
 
-  private async initiatePhonePeRefund(gateway: any, transaction: any, request: RefundRequest): Promise<any> {
-    // TODO: Implement PhonePe refund
-    return {
-      refundId: `phonepe_rfnd_${Date.now()}`,
-      status: 'processing',
-      gatewayResponse: {},
-    };
+  private async initiatePhonePeRefund(_gateway: any, _transaction: any, _request: RefundRequest): Promise<any> {
+    throw new NotImplementedError('PhonePe refunds is not implemented', { gateway: 'initiatePhonePeRefund' });
   }
 
   // =====================================================
@@ -541,11 +483,15 @@ export class PaymentGatewayAdapter {
 
   private async createUPILink(gateway: PaymentGatewayConfig, request: PaymentLinkRequest): Promise<any> {
     // Generate UPI deep link and QR code
-    const upiId = gateway.config.upiId || 'merchant@upi';
+    const upiId = String(gateway.config?.upiId ?? '').trim();
+    // Never fall back to a placeholder VPA: money would go to a stranger.
+    if (!/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z][a-zA-Z0-9.\-]{1,63}$/.test(upiId)) {
+      throw new NotConfiguredError('UPI ID (VPA) is not configured for this payment gateway', { gateway: 'upi' });
+    }
     const amount = request.amount.toFixed(2);
     const note = encodeURIComponent(request.description || 'Payment');
     
-    const upiString = `upi://pay?pa=${upiId}&pn=${encodeURIComponent(gateway.displayName)}&am=${amount}&cu=INR&tn=${note}`;
+    const upiString = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(gateway.displayName)}&am=${amount}&cu=INR&tn=${note}`;
     
     return {
       linkId: `upi_${Date.now()}`,

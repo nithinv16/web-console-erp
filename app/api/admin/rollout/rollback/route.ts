@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API endpoint for rollback operations
  */
@@ -8,6 +7,7 @@ import { RollbackManager } from '@/lib/services/aws/rollback-procedures';
 import { getFeatureFlagManager } from '@/lib/services/aws/feature-flag-manager';
 import { getAlertManager } from '@/lib/services/aws/alert-manager';
 import { getCacheManager } from '@/lib/services/aws/ai-cache-manager';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 const featureFlags = getFeatureFlagManager();
 const alertManager = getAlertManager();
@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: publicErrorMessage(error, 'Unknown error')
       },
       { status: 500 }
     );
@@ -87,7 +87,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: publicErrorMessage(error, 'Unknown error')
       },
       { status: 500 }
     );

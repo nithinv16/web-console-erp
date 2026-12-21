@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Unit tests for RBAC Service
  * These tests verify the core functionality of the RBAC system

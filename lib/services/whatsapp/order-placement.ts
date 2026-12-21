@@ -11,6 +11,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { whatsappAPI } from './whatsapp-business-api';
 import { orderConfirmationTemplate } from './message-templates';
 
@@ -106,7 +107,7 @@ export class OrderPlacementService {
         items.push({
           productId: product.id,
           quantity,
-          unitPrice: product.retail_price || product.mrp,
+          unitPrice: product.price || product.mrp,
         });
       }
     }
@@ -131,10 +132,11 @@ export class OrderPlacementService {
    */
   private async findProductByCode(code: string): Promise<any | null> {
     try {
+      const safeCode = sanitizePostgRestFilterValue(code);
       const { data, error } = await this.supabase
         .from('products')
         .select('*')
-        .or(`sku.ilike.%${code}%,code.ilike.%${code}%`)
+        .or(`sku.ilike.%${safeCode}%,code.ilike.%${safeCode}%`)
         .single();
 
       if (error || !data) return null;
@@ -172,7 +174,9 @@ export class OrderPlacementService {
       // Get all products
       const { data: products } = await this.supabase
         .from('products')
-        .select('id, name, sku, retail_price, mrp')
+        // `sku` and `retail_price` do not exist on `products`; this select failed with
+        // 42703, so WhatsApp order placement could never resolve a product.
+        .select('id, name, price, mrp')
         .limit(100);
 
       if (!products) return [];
@@ -189,7 +193,7 @@ export class OrderPlacementService {
           items.push({
             productId: product.id,
             quantity,
-            unitPrice: product.retail_price || product.mrp,
+            unitPrice: product.price || product.mrp,
           });
         }
       }

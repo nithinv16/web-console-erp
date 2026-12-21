@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Performance and Load Testing for AWS AI Services
  * 

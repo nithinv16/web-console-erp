@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -56,7 +55,7 @@ import {
   LocationOn,
   Person,
   CalendarToday,
-  AttachMoney,
+  CurrencyRupee,
   Timeline,
   Engineering,
   Handyman
@@ -278,7 +277,7 @@ export default function AssetsPage() {
                     </Typography>
                   </Box>
                   <Avatar sx={{ bgcolor: '#4CAF50' }}>
-                    <AttachMoney />
+                    <CurrencyRupee />
                   </Avatar>
                 </Box>
               </CardContent>
@@ -469,6 +468,7 @@ export default function AssetsPage() {
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
+                      secondaryTypographyProps={{ component: 'div' }}
                       primary={item.assetName}
                       secondary={
                         <Box>

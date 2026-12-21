@@ -71,6 +71,7 @@ import {
   MergeField,
 } from '@/lib/services/email-templates';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -95,6 +96,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function EmailTemplatesPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [categories, setCategories] = useState<EmailTemplateCategory[]>([]);
@@ -122,22 +126,22 @@ export default function EmailTemplatesPage() {
   const [menuTemplate, setMenuTemplate] = useState<EmailTemplate | null>(null);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData();
     }
-  }, [user?.company_id, selectedCategory]);
+  }, [sellerId, selectedCategory]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     setLoading(true);
     try {
       const [templatesData, categoriesData] = await Promise.all([
-        emailTemplateService.getTemplates(user.company_id, {
+        emailTemplateService.getTemplates(sellerId, {
           category: selectedCategory !== 'all' ? selectedCategory : undefined,
           active_only: false,
         }),
-        emailTemplateService.getCategories(user.company_id),
+        emailTemplateService.getCategories(sellerId),
       ]);
 
       setTemplates(templatesData);
@@ -152,7 +156,7 @@ export default function EmailTemplatesPage() {
 
   const handleCreateTemplate = () => {
     setEditingTemplate({
-      company_id: user?.company_id,
+      company_id: sellerId,
       template_code: '',
       template_name: '',
       category: selectedCategory !== 'all' ? selectedCategory : undefined,
@@ -689,8 +693,19 @@ export default function EmailTemplatesPage() {
           <Alert severity="info" sx={{ mb: 2 }}>
             This is a preview with sample data. Actual emails will use real data.
           </Alert>
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <div dangerouslySetInnerHTML={{ __html: previewHtml }} />
+          <Paper variant="outlined" sx={{ p: 0, overflow: 'hidden' }}>
+            {/*
+              Rendered in a fully sandboxed iframe (no scripts, no same-origin, no forms)
+              rather than injected into the app's DOM: the template HTML is user-authored,
+              and dangerouslySetInnerHTML would run any script or event handler in it with
+              the seller's session.
+            */}
+            <iframe
+              title="Email template preview"
+              sandbox=""
+              srcDoc={previewHtml}
+              style={{ width: '100%', minHeight: 480, border: 0, display: 'block', background: '#fff' }}
+            />
           </Paper>
         </DialogContent>
         <DialogActions>

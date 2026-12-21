@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Working Capital AI Service
  * 
@@ -12,6 +11,7 @@
  */
 
 import { RuleBasedAIService, AIPredictionInput, AIPredictionOutput } from './base-ai-service';
+import { NotConfiguredError } from '@/lib/utils/errors';
 
 // ============================================================================
 // Types and Interfaces
@@ -65,6 +65,8 @@ export interface WorkingCapitalMetrics {
   workingCapitalRatio: number;
   currentRatio: number;
   quickRatio: number;
+  /** True when the metrics could not be computed from real data. */
+  insufficientData?: boolean;
   industryBenchmarks: {
     dso: number;
     dpo: number;
@@ -598,6 +600,7 @@ export class WorkingCapitalAI extends RuleBasedAIService {
       return metrics;
     } catch (error) {
       return this.handleError(error, 'calculateWorkingCapitalMetrics', {
+        insufficientData: true,
         dso: 0,
         dpo: 0,
         inventoryTurnover: 0,
@@ -780,26 +783,18 @@ export class WorkingCapitalAI extends RuleBasedAIService {
    * Load historical cash flow data
    */
   private async loadHistoricalData(companyId: string): Promise<void> {
-    // In production, this would fetch from database
-    // For now, we'll use mock data
+    // No historical cash-flow source is connected. Previously this filled
+    // a year of random numbers; now the forecast has no baseline.
     this.historicalData = [];
-    
-    const today = new Date();
-    for (let i = 365; i >= 0; i--) {
-      const date = new Date(today);
-      date.setDate(date.getDate() - i);
-      
-      // Simulate historical data with some patterns
-      const dayOfWeek = date.getDay();
-      const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-      
-      this.historicalData.push({
-        date,
-        inflow: isWeekend ? 50000 : 100000 + Math.random() * 50000,
-        outflow: isWeekend ? 30000 : 80000 + Math.random() * 40000,
-        balance: 500000 + Math.random() * 200000,
-      });
-    }
+    throw this.noDataSource(companyId);
+  }
+
+  /** Error raised by every data accessor until real queries are wired up. */
+  private noDataSource(companyId?: string): NotConfiguredError {
+    return new NotConfiguredError(
+      'Insufficient data: working-capital AI is not connected to ledger/receivable data',
+      { companyId, insufficientData: true }
+    );
   }
 
   /**
@@ -855,8 +850,9 @@ export class WorkingCapitalAI extends RuleBasedAIService {
     const dayOfWeek = date.getDay();
     const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
     
-    // Weekend sales are typically lower
-    return isWeekend ? 50000 : 100000;
+    // No historical baseline is available (see loadHistoricalData).
+    void isWeekend;
+    return 0;
   }
 
   /**
@@ -866,8 +862,9 @@ export class WorkingCapitalAI extends RuleBasedAIService {
     const dayOfWeek = date.getDay();
     const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
     
-    // Weekend expenses are typically lower
-    return isWeekend ? 30000 : 80000;
+    // No historical baseline is available (see loadHistoricalData).
+    void isWeekend;
+    return 0;
   }
 
   /**
@@ -937,99 +934,43 @@ export class WorkingCapitalAI extends RuleBasedAIService {
   // Data Access Methods (Mock implementations)
   // ============================================================================
 
+  // These used to return hard-coded/random figures (₹5L balance, fictional
+  // customers "ABC Traders", random turnover). They now refuse, so the
+  // public methods fall back to empty results flagged as insufficient data.
   private async getCurrentCashBalance(companyId: string): Promise<number> {
-    // Mock implementation - in production, fetch from database
-    return 500000; // ₹5 lakhs
+    throw this.noDataSource(companyId);
   }
 
   private async getPendingReceivables(companyId: string): Promise<Receivable[]> {
-    // Mock implementation - in production, fetch from database
-    const today = new Date();
-    return [
-      {
-        id: '1',
-        customerId: 'c1',
-        customerName: 'ABC Traders',
-        amount: 150000,
-        dueDate: new Date(today.getTime() + 5 * 24 * 60 * 60 * 1000),
-        invoiceDate: new Date(today.getTime() - 25 * 24 * 60 * 60 * 1000),
-        paymentHistory: [
-          { date: new Date(), amount: 100000, daysLate: 5 },
-          { date: new Date(), amount: 80000, daysLate: 2 },
-        ],
-      },
-      {
-        id: '2',
-        customerId: 'c2',
-        customerName: 'XYZ Distributors',
-        amount: 200000,
-        dueDate: new Date(today.getTime() + 10 * 24 * 60 * 60 * 1000),
-        invoiceDate: new Date(today.getTime() - 20 * 24 * 60 * 60 * 1000),
-        paymentHistory: [
-          { date: new Date(), amount: 150000, daysLate: 0 },
-          { date: new Date(), amount: 120000, daysLate: 1 },
-        ],
-      },
-    ];
+    throw this.noDataSource(companyId);
   }
 
   private async getPendingPayables(companyId: string): Promise<Payable[]> {
-    // Mock implementation - in production, fetch from database
-    const today = new Date();
-    return [
-      {
-        id: '1',
-        supplierId: 's1',
-        supplierName: 'Supplier A',
-        amount: 100000,
-        dueDate: new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000),
-        invoiceDate: new Date(today.getTime() - 23 * 24 * 60 * 60 * 1000),
-        paymentTerms: 30,
-        earlyPaymentDiscount: {
-          percentage: 2,
-          days: 10,
-        },
-      },
-      {
-        id: '2',
-        supplierId: 's2',
-        supplierName: 'Supplier B',
-        amount: 80000,
-        dueDate: new Date(today.getTime() + 15 * 24 * 60 * 60 * 1000),
-        invoiceDate: new Date(today.getTime() - 15 * 24 * 60 * 60 * 1000),
-        paymentTerms: 30,
-      },
-    ];
+    throw this.noDataSource(companyId);
   }
 
   private async getInventoryValue(companyId: string): Promise<number> {
-    // Mock implementation
-    return 800000; // ₹8 lakhs
+    throw this.noDataSource(companyId);
   }
 
-  private async getSalesData(companyId: string, days: number): Promise<number> {
-    // Mock implementation - total sales for the period
-    return 3650000; // ₹36.5 lakhs per year
+  private async getSalesData(companyId: string, _days: number): Promise<number> {
+    throw this.noDataSource(companyId);
   }
 
-  private async getPurchaseData(companyId: string, days: number): Promise<number> {
-    // Mock implementation - total purchases for the period
-    return 2920000; // ₹29.2 lakhs per year
+  private async getPurchaseData(companyId: string, _days: number): Promise<number> {
+    throw this.noDataSource(companyId);
   }
 
   private async getCurrentAssets(companyId: string): Promise<number> {
-    // Mock implementation
-    return 1500000; // ₹15 lakhs
+    throw this.noDataSource(companyId);
   }
 
   private async getCurrentLiabilities(companyId: string): Promise<number> {
-    // Mock implementation
-    return 800000; // ₹8 lakhs
+    throw this.noDataSource(companyId);
   }
 
-  private async getProductTurnoverRate(productId: string): Promise<number> {
-    // Mock implementation - times per year
-    return 6 + Math.random() * 8; // 6-14 times per year
+  private async getProductTurnoverRate(_productId: string): Promise<number> {
+    throw this.noDataSource();
   }
 }
 

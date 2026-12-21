@@ -1,141 +1,135 @@
-// @ts-nocheck
 /**
  * Unit tests for NLP Engine
- * Tests Hindi-English intent classification and entity extraction
+ * Tests Hindi-English intent classification and entity extraction (rule based, offline).
  * Requirements: 3.1, 3.2, 3.3, 3.4
  */
 
-import { HindiNLPEngine } from '../nlp-engine'
+import { HindiNLPEngine, BUSINESS_PHRASES } from '../nlp-engine'
 
-const mockSupabase = {
-  from: jest.fn(),
-  rpc: jest.fn(),
-} as any
+// BaseAIService logs to Supabase; keep it offline.
+jest.mock('@/lib/supabase', () => {
+  const { createSupabaseMock } = jest.requireActual('@/lib/__tests__/helpers/supabase-mock')
+  const client = createSupabaseMock()
+  return { createClient: () => client, supabase: client, __client: client }
+})
 
 describe('HindiNLPEngine', () => {
   let service: HindiNLPEngine
 
   beforeEach(() => {
-    jest.clearAllMocks()
-    service = new HindiNLPEngine(mockSupabase)
+    service = new HindiNLPEngine()
   })
 
   describe('processQuery', () => {
-    it('should understand Hindi query "kitna stock hai"', async () => {
-      const query = {
-        text: 'kitna stock hai',
-        language: 'hi' as const,
-      }
-
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockResolvedValue({
-          data: [{ product_id: 'p1', quantity: 100 }],
-          error: null,
-        }),
-      })
-
-      const response = await service.processQuery(query, 'user-1')
+    it('should understand Hinglish query "kitna stock hai"', async () => {
+      const response = await service.processQuery({ text: 'kitna stock hai', userId: 'user-1' })
 
       expect(response.intent).toBe('check_inventory')
+      expect(response.action).toBe('getInventoryLevels')
       expect(response.confidence).toBeGreaterThan(0.7)
-      expect(response.response).toBeDefined()
+      expect(response.response).toEqual(expect.any(String))
+      expect(response.language).toBe('hinglish')
     })
 
     it('should understand English query "what is my stock"', async () => {
-      const query = {
-        text: 'what is my stock',
-        language: 'en' as const,
-      }
-
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockResolvedValue({
-          data: [{ product_id: 'p1', quantity: 100 }],
-          error: null,
-        }),
-      })
-
-      const response = await service.processQuery(query, 'user-1')
+      const response = await service.processQuery({ text: 'what is my stock', userId: 'user-1' })
 
       expect(response.intent).toBe('check_inventory')
       expect(response.confidence).toBeGreaterThan(0.7)
+      expect(response.language).toBe('en')
     })
 
     it('should understand Hinglish query "aaj ka sale dikhao"', async () => {
-      const query = {
-        text: 'aaj ka sale dikhao',
-        language: 'hinglish' as const,
-      }
-
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockResolvedValue({
-          data: [{ date: '2024-01-01', total: 5000 }],
-          error: null,
-        }),
-      })
-
-      const response = await service.processQuery(query, 'user-1')
+      const response = await service.processQuery({ text: 'aaj ka sale dikhao', language: 'hinglish' })
 
       expect(response.intent).toBe('today_sales')
       expect(response.action).toBe('getTodaySales')
     })
 
-    it('should extract entities from query', async () => {
-      const query = {
-        text: 'customer Ramesh ka balance check karo',
-        language: 'hinglish' as const,
-      }
+    it('should understand Devanagari Hindi', async () => {
+      const response = await service.processQuery({ text: 'स्टॉक कितना है' })
 
-      const response = await service.processQuery(query, 'user-1')
+      expect(response.language).toBe('hi')
+    })
 
-      expect(response.entities).toBeDefined()
-      expect(response.entities.customerName).toBe('Ramesh')
+    it.each([
+      ['udhar khata dikhao', 'check_credit'],
+      ['bill banao', 'create_invoice'],
+      ['maal mangao', 'create_purchase_order'],
+    ])('should map the business phrase "%s" to %s', async (text, intent) => {
+      const response = await service.processQuery({ text })
+
+      expect(response.intent).toBe(intent)
+      expect(response.action).toBe(BUSINESS_PHRASES[intent].action)
+    })
+
+    it('should answer unknown queries honestly with zero confidence', async () => {
+      const response = await service.processQuery({ text: 'xyzzy plugh' })
+
+      expect(response).toMatchObject({ intent: 'unknown', action: 'unknown', confidence: 0 })
+    })
+
+    it('should not invent an invoice number from "bill banao"', async () => {
+      const response = await service.processQuery({ text: 'bill banao' })
+
+      expect(response.entities.invoice_number).toBeUndefined()
+    })
+
+    it('should still extract invoice numbers that contain digits', async () => {
+      const response = await service.processQuery({ text: 'bill no. INV/2627/000123 bhejo' })
+      expect(response.entities.invoice_number).toBe('INV/2627/000123')
+    })
+    it('should extract the customer from "customer Ramesh ka balance check karo"', async () => {
+      const response = await service.processQuery({ text: 'customer Ramesh ka balance check karo' })
+
+      expect(response.intent).toBe('customer_balance')
+      expect(JSON.stringify(response.entities)).toContain('Ramesh')
     })
   })
 
   describe('detectLanguage', () => {
     it('should detect Hindi script', () => {
-      const text = 'स्टॉक कितना है'
-      const language = (service as any).detectLanguage(text)
-
-      expect(language).toBe('hi')
+      expect((service as any).detectLanguage('स्टॉक कितना है')).toBe('hi')
     })
 
     it('should detect English', () => {
-      const text = 'what is my stock'
-      const language = (service as any).detectLanguage(text)
-
-      expect(language).toBe('en')
+      expect((service as any).detectLanguage('what is my stock')).toBe('en')
     })
 
     it('should detect Hinglish', () => {
-      const text = 'kitna stock hai'
-      const language = (service as any).detectLanguage(text)
-
-      expect(language).toBe('hinglish')
+      expect((service as any).detectLanguage('kitna stock hai')).toBe('hinglish')
     })
   })
 
-  describe('extractBusinessTerms', () => {
-    it('should extract business terms from query', () => {
-      const text = 'udhar khata dikhao'
-      const terms = (service as any).extractBusinessTerms(text)
-
-      expect(terms).toContain('udhar')
-      expect(terms).toContain('khata')
+  describe('rule-based helpers', () => {
+    it('should extract amounts and relative dates', () => {
+      expect((service as any).extractNumbers('500 ka payment')).toContain(500)
+      const [today] = (service as any).extractDates('aaj ka sale')
+      expect(today.toDateString()).toBe(new Date().toDateString())
+      const [date] = (service as any).extractDates('bill dated 15/08/2024')
+      expect(date).toEqual(new Date(2024, 7, 15))
     })
 
-    it('should recognize common business phrases', () => {
-      const phrases = [
-        'bill banao',
-        'payment record karo',
-        'maal mangao',
-        'baki check karo',
-      ]
+    it('should extract keywords without stop words', () => {
+      expect((service as any).extractKeywords('udhar khata ka hai dikhao')).toEqual(['udhar', 'khata', 'dikhao'])
+    })
 
-      phrases.forEach(phrase => {
-        const terms = (service as any).extractBusinessTerms(phrase)
-        expect(terms.length).toBeGreaterThan(0)
-      })
+    it('should match intents by pattern similarity', () => {
+      expect((service as any).ruleBasedIntentMatching('udhar khata')).toEqual({ intent: 'check_credit', confidence: 1 })
+    })
+  })
+
+  describe('intent catalogue', () => {
+    it('should expose the supported intents and their examples', () => {
+      const intents = service.getSupportedIntents().map(i => i.name)
+
+      expect(intents).toEqual(expect.arrayContaining(['check_inventory', 'check_credit', 'create_invoice', 'record_payment', 'gst_summary']))
+      expect(service.getIntentExamples('check_credit')).toContain('udhar khata dikhao')
+      expect(service.getIntentExamples('nope')).toEqual([])
+    })
+
+    it('should not pretend to execute actions', async () => {
+      await expect(service.executeAction('createInvoice', {})).resolves.toMatchObject({ status: 'pending_implementation' })
     })
   })
 })

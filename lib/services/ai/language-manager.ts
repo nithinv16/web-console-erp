@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Language Manager Service for AI Integration
  * Supports all 22 official Indian languages with translation loading and caching

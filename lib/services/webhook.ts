@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Webhook Service
  * 
@@ -12,6 +11,7 @@ import { createClient } from '@/lib/api/client';
 import { BaseService } from './base';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import crypto from 'crypto';
+import { checkOutboundUrlSyntax, readBodyCapped, safeOutboundFetch, UnsafeUrlError } from '@/lib/utils/outbound-url';
 
 const supabase = createClient();
 
@@ -473,18 +473,24 @@ export class WebhookService extends BaseService<WebhookRegistration> {
     timeoutSeconds: number
   ): Promise<WebhookDeliveryResult> {
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeout);
-
+      // Validates scheme/host and resolved addresses, never follows
+      // redirects, and caps the timeout at 10 s.
+      const response = await safeOutboundFetch(
+        url,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+        },
+        { timeoutMs: Math.max(1, Number(timeoutSeconds) || 10) * 1000 }
+      );
+      if (response.status >= 300 && response.status < 400) {
+        return {
+          success: false,
+          status_code: response.status,
+          error: 'Webhook endpoint responded with a redirect; redirects are not followed',
+        };
+      }
       const responseBody = await response.text();
 
       return {
@@ -493,8 +499,11 @@ export class WebhookService extends BaseService<WebhookRegistration> {
         response_body: responseBody.substring(0, 1000), // Limit response body size
       };
     } catch (error) {
+      if (error instanceof UnsafeUrlError) {
+        return { success: false, error: error.message };
+      }
       if (error instanceof Error) {
-        if (error.name === 'AbortError') {
+        if (error.name === 'AbortError' || error.name === 'TimeoutError') {
           return {
             success: false,
             error: 'Request timeout',
@@ -767,10 +776,10 @@ export class WebhookService extends BaseService<WebhookRegistration> {
    */
   verifySignature(payload: any, signature: string, secretKey: string): boolean {
     const expectedSignature = this.generateSignature(payload, secretKey);
-    return crypto.timingSafeEqual(
-      Buffer.from(signature),
-      Buffer.from(expectedSignature)
-    );
+    const a = Buffer.from(String(signature ?? ''));
+    const b = Buffer.from(expectedSignature);
+    // timingSafeEqual throws on length mismatch.
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   /**
@@ -784,42 +793,11 @@ export class WebhookService extends BaseService<WebhookRegistration> {
    * Validate webhook URL
    */
   private validateWebhookUrl(url: string): void {
-    try {
-      const parsedUrl = new URL(url);
-      
-      // Only allow HTTPS in production
-      if (process.env.NODE_ENV === 'production' && parsedUrl.protocol !== 'https:') {
-        throw new ApiError(
-          ErrorCode.VALIDATION_ERROR,
-          'Webhook URL must use HTTPS in production'
-        );
-      }
-
-      // Disallow localhost/private IPs in production
-      if (process.env.NODE_ENV === 'production') {
-        const hostname = parsedUrl.hostname;
-        if (
-          hostname === 'localhost' ||
-          hostname === '127.0.0.1' ||
-          hostname.startsWith('192.168.') ||
-          hostname.startsWith('10.') ||
-          hostname.startsWith('172.')
-        ) {
-          throw new ApiError(
-            ErrorCode.VALIDATION_ERROR,
-            'Webhook URL cannot point to private/local addresses'
-          );
-        }
-      }
-    } catch (error) {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(
-        ErrorCode.VALIDATION_ERROR,
-        'Invalid webhook URL format'
-      );
-    }
+    // https only (http in development), no credentials, no private /
+    // loopback / link-local / metadata IP literals or internal hostnames.
+    // DNS is re-checked on every delivery in sendWebhookRequest.
+    checkOutboundUrlSyntax(url);
   }
-
   /**
    * Validate event types
    */

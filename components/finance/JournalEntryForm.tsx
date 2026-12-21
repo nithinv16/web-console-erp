@@ -28,13 +28,11 @@ import {
 import { JournalEntry, journalService } from '@/lib/services/journal';
 import { AccountingService } from '@/lib/services/accounting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { formatCurrency } from '@/lib/utils/formatting';
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 const accountingService = new AccountingService();
 
 interface JournalEntryFormProps {
@@ -55,6 +53,9 @@ interface JournalLineRow {
 
 export default function JournalEntryForm({ journalEntry, onSave, onCancel }: JournalEntryFormProps) {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<any[]>([]);
@@ -90,10 +91,10 @@ export default function JournalEntryForm({ journalEntry, onSave, onCancel }: Jou
   }, [journalEntry]);
 
   const loadAccounts = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
-      const { data, error } = await accountingService.getAccounts(user.company_id);
+      const { data, error } = await accountingService.getAccounts(sellerId);
       if (error) throw error;
       setAccounts(data || []);
     } catch (err) {
@@ -146,7 +147,7 @@ export default function JournalEntryForm({ journalEntry, onSave, onCancel }: Jou
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!user?.company_id) {
+    if (!sellerId) {
       setError('Company ID not found');
       return;
     }
@@ -167,7 +168,7 @@ export default function JournalEntryForm({ journalEntry, onSave, onCancel }: Jou
       setError(null);
 
       const journalData: any = {
-        company_id: user.company_id,
+        company_id: sellerId,
         entry_date: formData.entry_date,
         description: formData.description,
         lines: lines.map(line => ({
@@ -177,7 +178,7 @@ export default function JournalEntryForm({ journalEntry, onSave, onCancel }: Jou
           credit_amount: line.credit_amount || 0,
           line_number: line.line_number,
         })),
-        created_by: user.id,
+        created_by: sellerId,
       };
 
       let savedEntry: JournalEntry;
@@ -332,7 +333,7 @@ export default function JournalEntryForm({ journalEntry, onSave, onCancel }: Jou
                     <TableRow>
                       <TableCell colSpan={5} align="center">
                         <Typography variant="body2" color="text.secondary">
-                          No lines added. Click "Add Line" to get started.
+                          No lines added. Click &quot;Add Line&quot; to get started.
                         </Typography>
                       </TableCell>
                     </TableRow>

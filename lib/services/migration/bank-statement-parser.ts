@@ -8,7 +8,10 @@
  * Requirements: 13.1, 23.1
  */
 
-import * as XLSX from 'xlsx';
+// NOTE: `xlsx` (SheetJS on npm) was removed - it has unfixed prototype-pollution
+// and ReDoS advisories and this module parses untrusted uploads. Excel reading is
+// now done with exceljs, imported lazily inside readExcelRows() so the heavy
+// workbook code is only loaded when an Excel file is actually parsed.
 import { parse as parseCSV } from 'csv-parse/sync';
 
 // PDF parsing types - we'll use pdf-parse for text extraction
@@ -568,12 +571,11 @@ export class BankStatementParser {
     };
 
     try {
-      const workbook = XLSX.read(fileBuffer, { type: 'buffer' });
-      const sheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[sheetName];
-
-      // Convert to JSON
-      const data = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+      // Uses exceljs rather than xlsx (SheetJS). The npm `xlsx` package carries
+      // unpatched prototype-pollution and ReDoS advisories with no fix available,
+      // and this parser accepts untrusted uploaded files. exceljs is already a
+      // dependency of this project and is maintained.
+      const data = await this.readExcelRows(fileBuffer);
 
       // Detect bank from content
       const contentStr = JSON.stringify(data).substring(0, 1000);
@@ -885,14 +887,72 @@ export class BankStatementParser {
   }
 
   /**
-   * Parse Excel date (serial number or string)
+   * Read an Excel workbook into a row/column matrix.
+   *
+   * Returns the first worksheet as `any[][]`, matching the shape the parser
+   * previously received from XLSX.utils.sheet_to_json(header: 1).
+   */
+  private async readExcelRows(fileBuffer: Buffer): Promise<any[][]> {
+    const ExcelJS = await import('exceljs');
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(fileBuffer as any);
+
+    const worksheet = workbook.worksheets[0];
+    if (!worksheet) return [];
+
+    const rows: any[][] = [];
+    const columnCount = worksheet.columnCount;
+
+    worksheet.eachRow({ includeEmpty: true }, (row) => {
+      const values: any[] = [];
+      for (let col = 1; col <= columnCount; col++) {
+        const cell = row.getCell(col);
+        const value = cell.value;
+
+        if (value === null || value === undefined) {
+          values.push('');
+        } else if (value instanceof Date) {
+          values.push(value);
+        } else if (typeof value === 'object') {
+          // Rich text, formula results and hyperlinks arrive as objects.
+          const objectValue = value as any;
+          if (typeof objectValue.result !== 'undefined') {
+            values.push(objectValue.result);
+          } else if (typeof objectValue.text !== 'undefined') {
+            values.push(objectValue.text);
+          } else if (Array.isArray(objectValue.richText)) {
+            values.push(objectValue.richText.map((part: any) => part.text).join(''));
+          } else {
+            values.push(String(cell.text ?? ''));
+          }
+        } else {
+          values.push(value);
+        }
+      }
+      rows.push(values);
+    });
+
+    return rows;
+  }
+
+  /**
+   * Parse Excel date (Date instance, serial number, or string)
    */
   private parseExcelDate(value: any, formats: string[]): Date | undefined {
     if (!value) return undefined;
 
-    // If it's a number, it's an Excel serial date
+    // exceljs already converts date-formatted cells into Date objects.
+    if (value instanceof Date) {
+      return value;
+    }
+
+    // Fall back to interpreting a raw Excel serial number. Excel's epoch is
+    // 1899-12-30 (accounting for its 1900 leap-year bug).
     if (typeof value === 'number') {
-      return XLSX.SSF.parse_date_code(value);
+      const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
+      const MS_PER_DAY = 24 * 60 * 60 * 1000;
+      const parsed = new Date(EXCEL_EPOCH_UTC + Math.round(value * MS_PER_DAY));
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed;
     }
 
     // Otherwise parse as string

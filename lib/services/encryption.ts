@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Data Encryption Service
  * 
@@ -61,10 +60,10 @@ export class EncryptionService {
    * Initialize master encryption key from environment
    */
   private initializeMasterKey(): void {
-    const masterKeyHex = process.env.ENCRYPTION_MASTER_KEY;
+    const masterKeyHex = process.env.ENCRYPTION_KEY;
     
     if (!masterKeyHex) {
-      console.warn('ENCRYPTION_MASTER_KEY not set. Encryption will not work properly.');
+      console.warn('ENCRYPTION_KEY not set. Encryption will not work properly.');
       return;
     }
 

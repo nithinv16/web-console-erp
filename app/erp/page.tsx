@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -42,7 +41,7 @@ import {
   Analytics,
   Assignment,
   LocalShipping,
-  AttachMoney,
+  CurrencyRupee,
   Warning,
   CheckCircle,
   Schedule
@@ -153,76 +152,59 @@ export default function ERPDashboard() {
       console.log('Starting fetchDashboardData...')
       setLoading(true)
       
-      // Check if company exists
-      const { data: companies, error: companyError } = await supabase
-        .from('companies')
-        .select('*')
-        .limit(1)
-        .single()
-      
-      console.log('Company check result:', { companies, companyError })
-      
-      if (companyError && companyError.code !== 'PGRST116') {
-        throw companyError
+      // Seller-scoped tenancy (seller_id = auth.uid()). This used to read the first row
+      // of the shared `companies` table with no filter, i.e. whichever seller's company
+      // sorted first, and to INSERT a companies row when none was visible. All five
+      // queries then filtered on a company_id column these tables do not have, so the
+      // dashboard showed 0 for everything.
+      if (!user) {
+        setLoading(false)
+        return
       }
-      
-      let currentCompanyData = companies
-      
-      if (!companies) {
-        console.log('No company found, checking seller details...')
-        // Check if seller details exist to auto-create company
-        if (sellerDetails && user) {
-          console.log('Found seller details from context:', sellerDetails)
-          // Auto-create company from seller details
-          const { data: newCompany, error: createError } = await supabase
-            .from('companies')
-            .insert({
-              name: sellerDetails.business_name || 'My Business',
-              gst_number: sellerDetails.gst_number || '',
-              registration_number: sellerDetails.registration_number || '',
-              address: sellerDetails.address || {},
-              phone: '',
-              email: user.email || '',
-              subscription_plan: 'basic',
-              subscription_status: 'active',
-              settings: {}
-            })
-            .select()
-            .single()
-          
-          if (createError) {
-            console.error('Error auto-creating company:', createError)
-            setError('Failed to setup company automatically')
-            setLoading(false)
-            return
-          }
-          
-          currentCompanyData = newCompany
-        } else {
-          setError('Unable to setup company - missing seller details')
-          setLoading(false)
-          return
-        }
-      }
-      
-      // Use the company data (either existing or newly created)
+      const sellerId = user.id
+      const currentCompanyData = {
+        id: sellerId,
+        name: sellerDetails?.business_name || 'My Business',
+        gst_number: sellerDetails?.gst_number || '',
+      } as any
       setCurrentCompany(currentCompanyData)
-      
-      // Fetch dashboard statistics
-      const [salesOrders, purchaseOrders, products, customers, invoices] = await Promise.all([
-        supabase.from('sales_orders').select('total_amount, created_at').eq('company_id', currentCompanyData.id),
-        supabase.from('purchase_orders').select('total_amount, created_at').eq('company_id', currentCompanyData.id),
-        supabase.from('erp_products').select('id, min_stock_level').eq('company_id', currentCompanyData.id),
-        supabase.from('customers').select('id').eq('company_id', currentCompanyData.id),
-        supabase.from('invoices').select('total_amount, status, created_at').eq('company_id', currentCompanyData.id)
+
+      const [salesOrders, purchaseOrders, products, customers, invoices, appOrders] = await Promise.all([
+        supabase.from('sales_orders').select('total_amount, created_at, status').eq('seller_id', sellerId).order('created_at', { ascending: false }),
+        supabase.from('purchase_orders').select('total_amount, created_at').eq('seller_id', sellerId),
+        supabase.from('products').select('id, stock_available, min_quantity').eq('seller_id', sellerId),
+        supabase.from('customers').select('id').eq('seller_id', sellerId),
+        supabase
+          .from('invoices')
+          .select('invoice_number, total_amount, status, created_at, invoice_type, reverses_invoice_id')
+          .eq('seller_id', sellerId)
+          .order('created_at', { ascending: false }),
+        // Orders from the DukaaOn retailer app are sales too (empty for ERP-only sellers).
+        supabase
+          .from('orders')
+          .select('id', { count: 'exact', head: true })
+          .eq('seller_id', sellerId)
+          .not('status', 'in', '(cancelled,rejected)')
       ])
-      
+      // Revenue is what was invoiced: sales invoices that are not cancelled, net of
+      // credit notes (which carry reverses_invoice_id).
+      const salesInvoices = (invoices.data || []).filter(
+        (inv: any) => inv.invoice_type === 'sales' && inv.status !== 'cancelled' && inv.status !== 'draft'
+      )
+      // Credit notes are stored with a negative total_amount, so they net off as-is.
+      const signed = (inv: any) => Number(inv.total_amount) || 0
+
       // Calculate statistics
-      const totalRevenue = salesOrders.data?.reduce((sum, order) => sum + (order.total_amount || 0), 0) || 0
-      const totalOrders = salesOrders.data?.length || 0
+      const totalRevenue = salesInvoices.reduce((sum: number, inv: any) => sum + signed(inv), 0)
+      const totalOrders = (salesOrders.data?.length || 0) + (appOrders.count || 0)
       const totalProducts = products.data?.length || 0
       const totalCustomers = customers.data?.length || 0
-      const pendingInvoices = invoices.data?.filter(inv => inv.status === 'pending').length || 0
+      // Issued and not fully paid ('sent' / 'partial'); there is no 'pending' status.
+      const pendingInvoices = salesInvoices.filter((inv: any) => !inv.reverses_invoice_id && ['sent', 'partial'].includes(inv.status)).length
+      const lowStockProducts = (products.data || []).filter((p: any) => {
+        const stock = Number(p.stock_available) || 0
+        return stock <= (p.min_quantity != null ? Number(p.min_quantity) : 10)
+      }).length
       
       // Calculate growth (simplified - comparing last 30 days vs previous 30 days)
       const thirtyDaysAgo = new Date()
@@ -230,13 +212,13 @@ export default function ERPDashboard() {
       const sixtyDaysAgo = new Date()
       sixtyDaysAgo.setDate(sixtyDaysAgo.getDate() - 60)
       
-      const recentRevenue = salesOrders.data?.filter(order => 
-        new Date(order.created_at) > thirtyDaysAgo
-      ).reduce((sum, order) => sum + (order.total_amount || 0), 0) || 0
+      const recentRevenue = salesInvoices
+        .filter((inv: any) => new Date(inv.created_at) > thirtyDaysAgo)
+        .reduce((sum: number, inv: any) => sum + signed(inv), 0)
       
-      const previousRevenue = salesOrders.data?.filter(order => 
-        new Date(order.created_at) > sixtyDaysAgo && new Date(order.created_at) <= thirtyDaysAgo
-      ).reduce((sum, order) => sum + (order.total_amount || 0), 0) || 0
+      const previousRevenue = salesInvoices
+        .filter((inv: any) => new Date(inv.created_at) > sixtyDaysAgo && new Date(inv.created_at) <= thirtyDaysAgo)
+        .reduce((sum: number, inv: any) => sum + signed(inv), 0)
       
       const revenueGrowth = previousRevenue > 0 ? ((recentRevenue - previousRevenue) / previousRevenue) * 100 : 0
       
@@ -245,7 +227,7 @@ export default function ERPDashboard() {
         totalOrders,
         totalProducts,
         totalCustomers,
-        lowStockProducts: 0, // TODO: Implement inventory checking
+        lowStockProducts,
         pendingInvoices,
         revenueGrowth,
         ordersGrowth: 0 // TODO: Implement orders growth calculation
@@ -266,7 +248,7 @@ export default function ERPDashboard() {
           id: `inv-${Math.random()}`,
           type: 'invoice' as const,
           title: 'Invoice Generated',
-          description: `Invoice ${invoice.status}`,
+          description: `${invoice.invoice_number} · ${invoice.status}`,
           timestamp: invoice.created_at,
           status: invoice.status === 'paid' ? 'success' as const : 'warning' as const,
           amount: invoice.total_amount
@@ -296,7 +278,7 @@ export default function ERPDashboard() {
     switch (type) {
       case 'order': return <ShoppingCart />
       case 'invoice': return <Receipt />
-      case 'payment': return <AttachMoney />
+      case 'payment': return <CurrencyRupee />
       case 'inventory': return <Inventory />
       default: return <Notifications />
     }
@@ -331,14 +313,14 @@ export default function ERPDashboard() {
           </Typography>
           {currentCompany && (
             <Typography variant="subtitle1" color="text.secondary">
-              {currentCompany.name}
+              {sellerDetails?.business_name || currentCompany.name}
             </Typography>
           )}
         </Box>
         <Box sx={{ display: 'flex', gap: 1 }}>
-          <IconButton>
-            <Notifications />
-          </IconButton>
+          {/* The notification bell lives in the persistent ERP header (app/erp/layout.tsx)
+              and is wired to the real unread count. This page-level duplicate was a dead,
+              unwired icon, so it is removed to avoid two bells on the dashboard. */}
           <IconButton>
             <Settings />
           </IconButton>
@@ -372,7 +354,7 @@ export default function ERPDashboard() {
                   </Box>
                 </Box>
                 <Avatar sx={{ bgcolor: '#4CAF50' }}>
-                  <AttachMoney />
+                  <CurrencyRupee />
                 </Avatar>
               </Box>
             </CardContent>
@@ -521,6 +503,7 @@ export default function ERPDashboard() {
                         </Avatar>
                       </ListItemAvatar>
                       <ListItemText
+                        secondaryTypographyProps={{ component: 'div' }}
                         primary={activity.title}
                         secondary={
                           <Box>
@@ -530,11 +513,11 @@ export default function ERPDashboard() {
                             <Typography variant="caption" color="text.secondary">
                               {new Date(activity.timestamp).toLocaleDateString()}
                             </Typography>
-                            {activity.amount && (
+                            {Number(activity.amount) ? (
                               <Typography variant="body2" color="primary">
-                                {formatCurrency(activity.amount)}
+                                {formatCurrency(Number(activity.amount))}
                               </Typography>
-                            )}
+                            ) : null}
                           </Box>
                         }
                       />

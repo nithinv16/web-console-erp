@@ -16,6 +16,18 @@ const customJestConfig = {
     '**/__tests__/**/*.test.ts',
     '**/__tests__/**/*.test.tsx',
   ],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    '/.next/',
+    '<rootDir>/mobile-app/',
+    '<rootDir>/python-ml-service/',
+    // Live AWS integration suite: needs real credentials and network (blocked in
+    // jest.setup.js), and runs the worker out of memory without them. Opt in with
+    // RUN_AWS_INTEGRATION=1 ALLOW_TEST_NETWORK=1.
+    ...(process.env.RUN_AWS_INTEGRATION === '1'
+      ? []
+      : ['<rootDir>/lib/services/aws/__tests__/aws-integration.test.ts']),
+  ],
   collectCoverageFrom: [
     'lib/services/**/*.ts',
     'lib/utils/**/*.ts',

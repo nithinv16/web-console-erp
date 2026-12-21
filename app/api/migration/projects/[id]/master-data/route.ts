@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Master Data Import API
  * 
@@ -9,10 +8,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { masterDataImporter, MasterDataImportConfig } from '@/lib/services/migration/master-data-importer';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -26,7 +26,7 @@ export async function POST(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
     const body = await request.json();
 
     // Verify project exists and user has access
@@ -90,7 +90,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Master data import error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to import master data' },
+      { error: publicErrorMessage(error, 'Failed to import master data') },
       { status: 500 }
     );
   }
@@ -102,7 +102,7 @@ export async function POST(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -116,7 +116,7 @@ export async function GET(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
 
     // Get staging data summary
     const { data: stagingData, error: stagingError } = await supabase
@@ -156,7 +156,7 @@ export async function GET(
   } catch (error: any) {
     console.error('Get master data status error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to get master data status' },
+      { error: publicErrorMessage(error, 'Failed to get master data status') },
       { status: 500 }
     );
   }

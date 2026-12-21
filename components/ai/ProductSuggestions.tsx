@@ -329,7 +329,7 @@ export default function ProductSuggestions({
       <div className="px-4 py-3 border-t border-gray-200 bg-gray-50">
         <div className="flex items-center justify-between text-sm">
           <span className="text-gray-600">
-            Click "Add" to include products in your transaction
+            Click &quot;Add&quot; to include products in your transaction
           </span>
           <button
             onClick={loadSuggestions}

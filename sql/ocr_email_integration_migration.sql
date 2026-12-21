@@ -81,14 +81,16 @@ CREATE POLICY "Users can view email processing records"
   ON ocr_email_processing
   FOR SELECT
   TO authenticated
-  USING (true);
+  -- No owner column exists: these rows come from a shared inbox. Readable by the service
+  -- role only until an owner (seller_id) is added.
+  USING (false);
 
 -- Allow authenticated users to view attachment records
 CREATE POLICY "Users can view attachment records"
   ON ocr_email_attachments
   FOR SELECT
   TO authenticated
-  USING (true);
+  USING (false);
 
 -- Allow service role to insert/update email processing records
 CREATE POLICY "Service role can manage email processing"

@@ -5,8 +5,16 @@
 import React from 'react';
 import { render } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
+import { installLayoutMock } from '@/lib/__tests__/helpers/layout-mock';
 
 expect.extend(toHaveNoViolations);
+
+// axe skips elements it considers not rendered; jsdom reports every element as zero-size.
+let restoreLayout: () => void;
+beforeAll(() => {
+  restoreLayout = installLayoutMock();
+});
+afterAll(() => restoreLayout());
 
 describe('Component Accessibility Integration', () => {
   describe('Button Components', () => {
@@ -66,20 +74,30 @@ describe('Component Accessibility Integration', () => {
         </div>
       );
       const results = await axe(container);
-      // This should have violations
-      expect(results.violations.length).toBeGreaterThan(0);
+      // axe flags this as aria-hidden-focus. Under jsdom it cannot confirm the
+      // element is really focusable (no layout/focus engine), so it reports the
+      // rule as "incomplete" (needs review) instead of a hard violation; a real
+      // browser reports it as a violation. Either way the problem must be flagged.
+      const flagged = [...results.violations, ...results.incomplete].map((r) => r.id);
+      expect(flagged).toContain('aria-hidden-focus');
+      expect(results.passes.map((r) => r.id)).not.toContain('aria-hidden-focus');
     });
   });
 
   describe('Navigation Components', () => {
     it('should have no violations for nav with links', async () => {
       const { container } = render(
+        // This test asserts the accessibility of plain semantic markup, so it must
+        // render real <a> elements. Swapping in next/link would test the router
+        // instead of the HTML, which is the opposite of the intent.
+        /* eslint-disable @next/next/no-html-link-for-pages */
         <nav aria-label="Main navigation">
           <ul>
             <li><a href="/">Home</a></li>
             <li><a href="/about">About</a></li>
           </ul>
         </nav>
+        /* eslint-enable @next/next/no-html-link-for-pages */
       );
       const results = await axe(container);
       expect(results).toHaveNoViolations();

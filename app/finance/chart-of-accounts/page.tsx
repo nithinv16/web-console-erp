@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -182,7 +181,7 @@ export default function ChartOfAccountsPage() {
             Chart of Accounts
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Manage your company's financial accounts
+            Manage your company&apos;s financial accounts
           </Typography>
         </Box>
         <Box display="flex" gap={2}>

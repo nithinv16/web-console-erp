@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { interactiveDashboardService } from '@/lib/services/reports/interactive-dashboard';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -68,7 +68,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: error.message || 'Failed to fetch drill-down data',
+        error: publicErrorMessage(error, 'Failed to fetch drill-down data')
       },
       { status: 500 }
     );

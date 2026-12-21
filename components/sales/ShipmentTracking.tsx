@@ -24,6 +24,7 @@ import {
 import { SalesOrder } from '@/types/erp'
 import { formatDate, formatDateTime } from '@/lib/utils/formatting'
 import { ShipmentData } from '@/lib/services/order-fulfillment'
+import { useDocumentNumber, documentNumberErrorMessage } from '@/hooks/useDocumentNumber'
 
 interface ShipmentTrackingProps {
   salesOrder: SalesOrder
@@ -36,8 +37,13 @@ export default function ShipmentTracking({
   onCreateShipment,
   onCancel,
 }: ShipmentTrackingProps) {
-  const [shipmentData, setShipmentData] = useState<ShipmentData>({
-    shipment_number: generateShipmentNumber(),
+  // Allocated from erp_next_document_number when the shipment is created; never random.
+  const {
+    documentNumber: shipmentNumber,
+    allocating: allocatingNumber,
+    ensureDocumentNumber,
+  } = useDocumentNumber('shipment', 'SHP')
+  const [shipmentData, setShipmentData] = useState<Omit<ShipmentData, 'shipment_number'>>({
     carrier: '',
     tracking_number: '',
     shipment_date: new Date().toISOString().split('T')[0],
@@ -47,14 +53,6 @@ export default function ShipmentTracking({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [trackingInfo, setTrackingInfo] = useState<any>(null)
-
-  function generateShipmentNumber(): string {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-    const random = Math.floor(Math.random() * 10000)
-      .toString()
-      .padStart(4, '0')
-    return `SH-${today}-${random}`
-  }
 
   const handleSubmit = async () => {
     try {
@@ -72,7 +70,15 @@ export default function ShipmentTracking({
         return
       }
 
-      await onCreateShipment(shipmentData)
+      let shipment_number: string
+      try {
+        shipment_number = await ensureDocumentNumber()
+      } catch (err) {
+        setError(documentNumberErrorMessage('shipment', err))
+        return
+      }
+
+      await onCreateShipment({ ...shipmentData, shipment_number })
     } catch (err: any) {
       setError(err.message || 'Failed to create shipment')
     } finally {
@@ -150,13 +156,9 @@ export default function ShipmentTracking({
               fullWidth
               required
               label="Shipment Number"
-              value={shipmentData.shipment_number}
-              onChange={(e) =>
-                setShipmentData({
-                  ...shipmentData,
-                  shipment_number: e.target.value,
-                })
-              }
+              value={shipmentNumber}
+              placeholder="Assigned when the shipment is created"
+              InputLabelProps={{ shrink: true }}
               disabled
             />
           </Grid>
@@ -240,7 +242,7 @@ export default function ShipmentTracking({
           <Button
             variant="contained"
             onClick={handleSubmit}
-            disabled={submitting}
+            disabled={submitting || allocatingNumber}
             startIcon={
               submitting ? (
                 <CircularProgress size={20} />
@@ -343,7 +345,7 @@ export default function ShipmentTracking({
 
           {!trackingInfo && (
             <Alert severity="info">
-              Click "Track Shipment" to view real-time tracking information
+              Click &quot;Track Shipment&quot; to view real-time tracking information
             </Alert>
           )}
         </Paper>

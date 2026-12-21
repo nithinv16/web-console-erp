@@ -1,5 +1,5 @@
-// @ts-nocheck
 'use client'
+import { setProductStock } from '@/lib/services/stock-ledger'
 
 import React, { useState, useEffect } from 'react'
 import {
@@ -102,8 +102,8 @@ export default function NewAdjustmentPage() {
   const { user } = useAuth()
 
   useEffect(() => {
-    fetchProducts()
-  }, [])
+    if (user?.id) fetchProducts()
+  }, [user?.id])
 
   const fetchProducts = async () => {
     try {
@@ -114,6 +114,8 @@ export default function NewAdjustmentPage() {
           *,
           category:categories(id, name)
         `)
+        // products is shared with every seller (and its RLS lets anyone read it): list only ours.
+        .eq('seller_id', user!.id)
         .order('name')
 
       if (error) throw error
@@ -179,43 +181,49 @@ export default function NewAdjustmentPage() {
     try {
       setSaving(true)
 
-      // Update the product stock directly in the products table
-      const stockField = selectedProduct.stock_available !== undefined
-        ? 'stock_available'
-        : selectedProduct.stock_quantity !== undefined
-          ? 'stock_quantity'
-          : 'current_stock'
-
-      const { error: updateError } = await supabase
-        .from('products')
-        .update({ [stockField]: newStock })
-        .eq('id', selectedProduct.id)
-
-      if (updateError) throw updateError
-
-      // Try to record the adjustment in the adjustments table
-      try {
-        await supabase
-          .from('erp_stock_adjustments')
-          .insert({
-            product_id: selectedProduct.id,
-            product_name: selectedProduct.name,
-            product_code: selectedProduct.sku || '',
-            adjustment_type: formData.adjustment_type,
-            quantity: formData.quantity,
-            previous_stock: currentStock,
-            new_stock: newStock,
-            reason: formData.reason,
-            notes: formData.notes,
-            status: 'approved',
-            created_by: user?.id || 'system',
-            company_id: user?.id || '',
-          })
-      } catch {
-        // If erp_stock_adjustments table doesn't exist, that's okay
-        // The stock update on the products table was already applied
-        console.warn('Could not record adjustment log — table may not exist yet')
+      // Adjust stock through the transactional command, not by writing to `products`.
+      //
+      // WHY THE PREVIOUS APPROACH COULD NOT WORK
+      //
+      // It picked a column name at runtime and UPDATEd `products` directly. Three problems:
+      //
+      //   1. products.stock_available is a DERIVED ROLLUP. trg_inventory_stock_rollup
+      //      recomputes it as SUM(inventory_stock.available_quantity) on the next movement,
+      //      so an adjustment written here silently reverted the moment anything sold.
+      //   2. The fallback branches targeted `stock_quantity` (present but NULL in every
+      //      row, and maintained by nothing) and `current_stock` (does not exist). Since
+      //      Supabase returns NULL rather than undefined, `stock_quantity !== undefined`
+      //      was TRUE whenever stock_available happened to be null — so it wrote to the
+      //      dead column.
+      //   3. No ledger row was created, so the adjustment left no audit trail in
+      //      inventory_transactions.
+      //
+      // erp_apply_stock_movement updates the balance and writes the ledger row in one
+      // transaction, and the rollup trigger then brings products.stock_available into line
+      // by itself.
+      //
+      // Direction matters: that function treats EVERY type except 'in' as outbound, so
+      // 'adjustment' would subtract. An increase must be posted as 'in'.
+      if (!user?.id) {
+        setError('Not signed in')
+        return
       }
+
+      // The difference is taken against the LEDGER total, not products.stock_available:
+      // a product with no inventory_stock row (anything added outside the ERP) has
+      // stock_available > 0 and a ledger total of 0, and posting only (new - shown)
+      // would have reset its stock to that delta.
+      if (newStock !== currentStock) {
+        await setProductStock(
+          supabase as any,
+          user.id,
+          selectedProduct.id,
+          newStock,
+          `${formData.reason}${formData.notes ? ` — ${formData.notes}` : ''}`
+        )
+      }
+      // The ledger row written by setProductStock is the adjustment record (its notes
+      // carry the reason); /erp/inventory/adjustments lists those rows.
 
       setSuccess(true)
       setTimeout(() => {
@@ -224,7 +232,7 @@ export default function NewAdjustmentPage() {
 
     } catch (err) {
       console.error('Error saving adjustment:', err)
-      setError('Failed to save stock adjustment. Please try again.')
+      setError((err as any)?.message ? `Could not save: ${(err as any).message}` : 'Failed to save stock adjustment. Please try again.')
     } finally {
       setSaving(false)
     }

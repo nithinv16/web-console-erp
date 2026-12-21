@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Backup Service
  * 
@@ -7,7 +6,7 @@
  */
 
 import { createClient } from '@/lib/supabase'
-import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { ApiError, ErrorCode, NotConfiguredError, NotImplementedError } from '@/lib/utils/errors'
 
 export interface BackupConfig {
   id: string
@@ -152,24 +151,15 @@ export class BackupService {
       .update({ status: 'in_progress' })
       .eq('id', backupId)
     
-    // In a real implementation, this would:
-    // 1. Call Supabase's pg_dump or similar
-    // 2. Export data to a file
-    // 3. Upload to storage
-    // 4. Update the backup record with file details
-    
-    // For now, we'll simulate the process
-    // In production, use Supabase Edge Functions or a backend service
-    
-    const { error } = await supabase.rpc('create_database_backup', {
-      backup_id: backupId
-    })
-    
-    if (error) {
-      throw new Error(`Backup failed: ${error.message}`)
-    }
+    // There is no backup worker (pg_dump/export + upload). The SQL helper
+    // create_database_backup only marks the record 'completed' with a file
+    // path that is never written, so it is not called. Fail so the record
+    // ends up 'failed' (see createBackup) instead of a fake completed backup.
+    throw new NotConfiguredError(
+      'Database backups are not configured: no backup worker is deployed. Use Supabase point-in-time recovery / scheduled backups from the Supabase dashboard.',
+      { integration: 'backup_worker', backupId }
+    )
   }
-
   /**
    * Get backup history
    */
@@ -254,16 +244,12 @@ export class BackupService {
       }
     }
     
-    // Execute restore
-    const { data, error } = await supabase.rpc('restore_from_backup', {
-      backup_id: request.backup_id,
-      restore_type: request.restore_type,
-      tables: request.tables || []
-    })
-    
-    if (error) this.handleError(error, 'Failed to restore backup')
-    
-    return data
+    // restore_from_backup does not restore anything (no backup files are
+    // produced); never report a successful restore.
+    throw new NotImplementedError(
+      'Restore from backup is not implemented; restore via the Supabase dashboard',
+      { backupId: request.backup_id }
+    )
   }
 
   /**

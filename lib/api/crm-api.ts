@@ -1,4 +1,5 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database';
 
 type Customer = Database['public']['Tables']['customers']['Row'];
@@ -202,7 +203,7 @@ export class CRMApi {
         .eq('company_id', companyId);
 
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,email.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,email.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
 
       if (filters.status) {
@@ -255,7 +256,7 @@ export class CRMApi {
       query = query.lte('created_at', filters.created_to);
     }
     if (filters?.search) {
-      query = query.or(`first_name.ilike.%${filters.search}%,last_name.ilike.%${filters.search}%,company_name.ilike.%${filters.search}%,email.ilike.%${filters.search}%`);
+      query = query.or(`first_name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,last_name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,company_name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,email.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
     }
 
     const { data, error } = await query.order('created_at', { ascending: false });

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 /**
@@ -22,14 +21,17 @@ import {
 import { DatePicker } from '@mui/x-date-pickers/DatePicker'
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider'
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs'
+import dayjs, { type Dayjs } from 'dayjs'
 import BusinessInsights from '@/components/reports/BusinessInsights'
 
 export default function BusinessInsightsPage() {
   const [companyId, setCompanyId] = useState('') // In real app, get from auth context
-  const [startDate, setStartDate] = useState<Date | null>(
-    new Date(new Date().setMonth(new Date().getMonth() - 3))
-  )
-  const [endDate, setEndDate] = useState<Date | null>(new Date())
+  // The pickers use AdapterDayjs, so their value must be a Dayjs instance.
+  // Holding native Date objects here made the adapter call `value.isValid()` on a
+  // Date, throwing "a.isValid is not a function" and failing the production build
+  // while prerendering this page.
+  const [startDate, setStartDate] = useState<Dayjs | null>(() => dayjs().subtract(3, 'month'))
+  const [endDate, setEndDate] = useState<Dayjs | null>(() => dayjs())
   const [applyFilters, setApplyFilters] = useState(false)
 
   const handleApplyFilters = () => {
@@ -91,8 +93,8 @@ export default function BusinessInsightsPage() {
           {companyId && (
             <BusinessInsights
               companyId={companyId}
-              startDate={startDate || undefined}
-              endDate={endDate || undefined}
+              startDate={startDate ? startDate.toDate() : undefined}
+              endDate={endDate ? endDate.toDate() : undefined}
             />
           )}
 

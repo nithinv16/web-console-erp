@@ -7,16 +7,17 @@ import React from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createStackNavigator } from '@react-navigation/stack';
 import { NavigationContainer } from '@react-navigation/native';
-import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+// Bundled with Expo; react-native-vector-icons is not a dependency of this app.
+import { MaterialCommunityIcons as Icon } from '@expo/vector-icons';
 
 // Import screens
 import SalesRepDashboardScreen from '../screens/SalesRepDashboardScreen';
 import ManagerDashboardScreen from '../screens/ManagerDashboardScreen';
 import { OrderListScreen } from '../screens/OrderListScreen';
 import DeliveryListScreen from '../screens/DeliveryListScreen';
-import CustomerSelectScreen from '../screens/CustomerSelectScreen';
-import ProductCatalogScreen from '../screens/ProductCatalogScreen';
-import CartScreen from '../screens/CartScreen';
+import { CustomerSelectScreen } from '../screens/CustomerSelectScreen';
+import { ProductCatalogScreen } from '../screens/ProductCatalogScreen';
+import { CartScreen } from '../screens/CartScreen';
 import VisitCheckInScreen from '../screens/VisitCheckInScreen';
 import VisitHistoryScreen from '../screens/VisitHistoryScreen';
 import VisitDetailScreen from '../screens/VisitDetailScreen';
@@ -128,7 +129,7 @@ function MainTabs() {
     <Tab.Navigator
       screenOptions={({ route }) => ({
         tabBarIcon: ({ focused, color, size }) => {
-          let iconName: string;
+          let iconName: React.ComponentProps<typeof Icon>['name'];
 
           if (route.name === 'Dashboard') {
             iconName = focused ? 'view-dashboard' : 'view-dashboard-outline';

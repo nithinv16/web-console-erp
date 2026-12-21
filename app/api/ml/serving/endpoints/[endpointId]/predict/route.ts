@@ -1,47 +1,27 @@
-// @ts-nocheck
 /**
- * Model Serving Prediction API Route
- * Proxies prediction requests to the Python ML service
+ * Model Serving Prediction API Route (authenticated users, rate limited per user).
  */
-
-import { NextRequest, NextResponse } from 'next/server';
-
-const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://localhost:8000';
+import { NextRequest } from 'next/server';
+import { requireUser } from '@/lib/api/route-guard';
+import { enforceRateLimit } from '@/lib/middleware/rate-limit';
+import { invalidEndpointId, proxyToMl, readJsonBody } from '../../../_lib/ml-proxy';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { endpointId: string } }
+  { params }: { params: Promise<{ endpointId: string }> }
 ) {
-  try {
-    const { endpointId } = params;
-    const body = await request.json();
-
-    const response = await fetch(
-      `${ML_SERVICE_URL}/api/v1/serving/endpoints/${endpointId}/predict`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      }
-    );
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Unknown error' }));
-      return NextResponse.json(
-        { error: error.detail || 'Prediction failed' },
-        { status: response.status }
-      );
-    }
-
-    const data = await response.json();
-    return NextResponse.json(data);
-  } catch (error) {
-    console.error('Prediction failed:', error);
-    return NextResponse.json(
-      { error: 'Failed to connect to ML service' },
-      { status: 503 }
-    );
-  }
+  const auth = await requireUser();
+  if (!auth.ok) return auth.response;
+  const limited = await enforceRateLimit('ml-predict', auth.context.userId, { capacity: 60 });
+  if (limited) return limited;
+  const { endpointId } = await params;
+  const invalid = invalidEndpointId(endpointId);
+  if (invalid) return invalid;
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return parsed.response;
+  return proxyToMl(
+    `/api/v1/serving/endpoints/${endpointId}/predict`,
+    { method: 'POST', body: parsed.body },
+    'Prediction failed'
+  );
 }

@@ -10,7 +10,8 @@ import { ConversationalAssistant, AssistantRequest } from '@/lib/services/aws/co
 import { BedrockClient } from '@/lib/services/aws/bedrock-client';
 import { AICacheManager } from '@/lib/services/aws/ai-cache-manager';
 import { AICostTracker } from '@/lib/services/aws/ai-cost-tracker';
-import { createClient } from '@/lib/supabase';
+import { requireUser } from '@/lib/api/route-guard';
+import { enforceRateLimit } from '@/lib/middleware/rate-limit';
 
 // Initialize services
 const cache = new AICacheManager({
@@ -37,31 +38,22 @@ const assistant = new ConversationalAssistant(bedrockClient, cache, costTracker)
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = createClient();
-    
-    // Get authenticated user
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
+    // Cookie-session auth. The previous check used the browser singleton client (no
+    // session on the server, so always 401) and read profiles.company_id, which does
+    // not exist. Tenant = seller = user id.
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    const limited = await enforceRateLimit('assistant-chat', auth.context.userId, { capacity: 20 });
+    if (limited) return limited;
+    const { supabase, userId } = auth.context;
+    const user = { id: userId };
 
-    // Get user's company
     const { data: profile } = await supabase
       .from('profiles')
-      .select('company_id, role')
-      .eq('id', user.id)
-      .single();
-
-    if (!profile?.company_id) {
-      return NextResponse.json(
-        { error: 'Company not found' },
-        { status: 400 }
-      );
-    }
+      .select('role')
+      .eq('id', userId)
+      .maybeSingle();
+    const companyId = userId;
 
     const body = await request.json();
     const { message, conversationId, context, stream } = body;
@@ -72,15 +64,21 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+    if (message.length > 4000) {
+      return NextResponse.json(
+        { error: 'Message must be at most 4000 characters' },
+        { status: 400 }
+      );
+    }
 
     const assistantRequest: AssistantRequest = {
       message,
       conversationId,
       userId: user.id,
-      companyId: profile.company_id,
+      companyId,
       context: {
-        ...context,
-        userRole: profile.role,
+        ...(context && typeof context === 'object' && !Array.isArray(context) ? context : {}),
+        userRole: profile?.role ?? null,
       },
       stream: stream || false,
     };
@@ -120,7 +118,7 @@ export async function POST(request: NextRequest) {
     await supabase.from('ai_conversations').insert({
       conversation_id: response.conversationId,
       user_id: user.id,
-      company_id: profile.company_id,
+      company_id: companyId,
       message_type: 'user',
       content: message,
       created_at: new Date().toISOString(),
@@ -129,7 +127,7 @@ export async function POST(request: NextRequest) {
     await supabase.from('ai_conversations').insert({
       conversation_id: response.conversationId,
       user_id: user.id,
-      company_id: profile.company_id,
+      company_id: companyId,
       message_type: 'assistant',
       content: response.message,
       metadata: response.metadata,
@@ -140,7 +138,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('Assistant chat error:', error);
     return NextResponse.json(
-      { error: 'Failed to process message', details: error instanceof Error ? error.message : 'Unknown error' },
+      { error: 'Failed to process message', details: undefined },
       { status: 500 }
     );
   }

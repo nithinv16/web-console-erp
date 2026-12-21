@@ -7,9 +7,114 @@ try {
     dest: 'public',
     disable: process.env.NODE_ENV === 'development',
     register: true,
-    skipWaiting: true,
+    // Do not silently swap the active worker mid-session; wait for all clients to
+    // release the old one so a deploy cannot mix old and new app code.
+    skipWaiting: false,
     sw: 'sw.js',
-    buildExcludes: [/middleware-manifest\.json$/],
+    // Layer our own worker code onto the generated Workbox SW. sw-custom.js adds the
+    // Background Sync / Periodic Sync handlers that wake an open tab to drain the offline
+    // invoice queue. It cannot drain itself — the queue replays through the Supabase
+    // session, which the worker does not hold — so it only messages clients. See
+    // public/sw-custom.js and lib/services/background-sync.ts.
+    importScripts: ['/sw-custom.js'],
+    // app-build-manifest.json exists in the build output but Next.js does not serve it at
+    // /_next/... in production, so it 404s. Workbox aborts the whole install if any
+    // precached URL responds non-OK, which meant the service worker never installed at
+    // all: no app shell, no offline fallback, no runtime caching.
+    buildExcludes: [/middleware-manifest\.json$/, /app-build-manifest\.json$/],
+
+    // Last resort for a navigation that is offline and has never been visited, so it
+    // has no cache entry to fall back to. Without this the browser shows its own
+    // "no internet" error page and the user loses the app entirely.
+    fallbacks: {
+      document: '/offline',
+    },
+
+    // SECURITY: next-pwa's default runtimeCaching NetworkFirst-caches same-origin
+    // GET /api/* responses keyed only by URL. For an authenticated multi-tenant ERP
+    // that means one user's API response can be replayed to another user of the same
+    // browser profile, and stale data can be served after a mutation.
+    // Authenticated API traffic is therefore explicitly NetworkOnly.
+    runtimeCaching: [
+      {
+        urlPattern: /^https?:\/\/[^/]+\/(api|oi-api)\/.*$/i,
+        handler: 'NetworkOnly',
+        options: { cacheName: 'no-store-api' },
+      },
+      {
+        // Auth endpoints must never be cached or backgrounded.
+        urlPattern: /^https?:\/\/[^/]+\/auth\/.*$/i,
+        handler: 'NetworkOnly',
+        // `options` must be present even when empty: with `fallbacks` configured, next-pwa
+        // walks every runtimeCaching entry and reads `options.precacheFallback`, so an
+        // entry without an options object crashes the build.
+        options: {},
+      },
+      {
+        // App shell. Without a document strategy nothing is served for a navigation
+        // while offline, so every page was a browser error regardless of what was in
+        // IndexedDB.
+        //
+        // NetworkFirst, not CacheFirst: a reachable server always wins and the cached
+        // copy is only used once the network has actually failed. That keeps staleness
+        // to a single request and narrowly bounds the window in which one profile's
+        // cached shell could be shown to a different user.
+        //
+        // Unlike the /api/* responses excluded above, this is safe to cache: these
+        // pages are client components whose HTML is an empty shell, and tenant data is
+        // fetched at runtime. No per-user data is in the cached document.
+        urlPattern: ({ request, url }) =>
+          request.mode === 'navigate' &&
+          url.origin === self.location.origin &&
+          !url.pathname.startsWith('/api/') &&
+          !url.pathname.startsWith('/oi-api/') &&
+          !url.pathname.startsWith('/auth/'),
+        handler: 'NetworkFirst',
+        options: {
+          cacheName: 'pages',
+          networkTimeoutSeconds: 10,
+          expiration: { maxEntries: 64, maxAgeSeconds: 7 * 24 * 60 * 60 },
+        },
+      },
+      {
+        // React Server Component payloads fetched during client-side navigation. These
+        // are same-pathname requests carrying an `_rsc` query key, so they miss the
+        // navigation matcher above; without them an in-app link click offline fails
+        // before Next.js falls back to a full page load.
+        urlPattern: ({ url }) =>
+          url.origin === self.location.origin && url.searchParams.has('_rsc'),
+        handler: 'NetworkFirst',
+        options: {
+          cacheName: 'rsc-payloads',
+          networkTimeoutSeconds: 10,
+          expiration: { maxEntries: 64, maxAgeSeconds: 24 * 60 * 60 },
+        },
+      },
+      {
+        urlPattern: /\.(?:js|css)$/i,
+        handler: 'StaleWhileRevalidate',
+        options: {
+          cacheName: 'static-resources',
+          expiration: { maxEntries: 128, maxAgeSeconds: 7 * 24 * 60 * 60 },
+        },
+      },
+      {
+        urlPattern: /\.(?:png|jpg|jpeg|svg|gif|webp|avif|ico)$/i,
+        handler: 'CacheFirst',
+        options: {
+          cacheName: 'static-images',
+          expiration: { maxEntries: 128, maxAgeSeconds: 30 * 24 * 60 * 60 },
+        },
+      },
+      {
+        urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
+        handler: 'CacheFirst',
+        options: {
+          cacheName: 'google-fonts',
+          expiration: { maxEntries: 16, maxAgeSeconds: 365 * 24 * 60 * 60 },
+        },
+      },
+    ],
   });
 } catch (e) {
   // PWA plugin not installed, use identity function
@@ -17,22 +122,59 @@ try {
 }
 
 const withNextIntl = createNextIntlPlugin('./i18n.ts');
+// Derive the image remotePattern from this project's own Supabase URL at build time.
+// No URL (or an unparsable one) => no Supabase pattern at all, never a wildcard.
+const supabaseImagePatterns = (() => {
+  try {
+    if (!process.env.NEXT_PUBLIC_SUPABASE_URL) return [];
+    const u = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL);
+    return [{
+      protocol: u.protocol.replace(':', ''),
+      hostname: u.hostname,
+      port: u.port || '',
+      pathname: '/storage/v1/object/public/**',
+    }];
+  } catch {
+    return [];
+  }
+})();
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Self-contained server bundle for the Docker image only (Dockerfile.production sets
+  // BUILD_STANDALONE=1). Vercel builds are unaffected.
+  output: process.env.BUILD_STANDALONE === '1' ? 'standalone' : undefined,
   // CDN Configuration
   assetPrefix: process.env.NEXT_PUBLIC_CDN_URL || '',
 
+  // Packages that must stay outside the webpack bundle.
+  //  - pdfkit  reads .afm metric files and embedded TTFs from disk at runtime
+  //  - exceljs pulls in node streams/zip internals that don't survive bundling
+  //  - sharp   is a native binding
+  // Bundling any of these produces "ENOENT .afm" / "invalid ELF header" style
+  // failures only at runtime, which is how PDF and Excel export silently broke.
+  serverExternalPackages: ['pdfkit', 'exceljs', 'sharp', 'pdf-parse'],
+
+  // Ship the PDF fonts with the serverless function bundles. Without this the
+  // font files resolve in local dev but are absent in production, so PDF
+  // generation falls back to (or crashes on) missing fonts after deploy.
+  outputFileTracingIncludes: {
+    '/api/**/*': ['./assets/fonts/**/*'],
+  },
+
   // Image optimization
   images: {
-    domains: ['localhost'],
+    // SECURITY: only this project's own Supabase storage bucket may be fed to the image
+    // optimizer. A wildcard `*.supabase.co` let anyone with a Supabase project serve
+    // arbitrary content (e.g. SVG) through /_next/image on our origin.
     remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '*.supabase.co',
-        port: '',
-        pathname: '/storage/v1/object/public/**',
-      },
+      ...supabaseImagePatterns,
+      // Local Supabase / storage during development only (replaces deprecated `domains`).
+      ...(process.env.NODE_ENV === 'development' ? [{
+        protocol: 'http',
+        hostname: 'localhost',
+        pathname: '/**',
+      }] : []),
       // Add CDN domain if configured
       ...(process.env.NEXT_PUBLIC_CDN_DOMAIN ? [{
         protocol: 'https',
@@ -41,6 +183,10 @@ const nextConfig = {
         pathname: '/**',
       }] : []),
     ],
+    // Never rasterise/serve SVG through the optimizer, and force a download disposition
+    // so an optimizer response can't be rendered as a document on our origin.
+    dangerouslyAllowSVG: false,
+    contentDispositionType: 'attachment',
     formats: ['image/avif', 'image/webp'],
     minimumCacheTTL: 60,
     deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
@@ -83,11 +229,13 @@ const nextConfig = {
 
     // Production optimizations
     if (!dev && !isServer) {
-      // Enable tree shaking
+      // Enable tree shaking. Do NOT force `sideEffects: false` here: it tells webpack that
+      // every module (including our own CSS and polyfill imports) is side-effect free, so
+      // bare `import './x.css'` / polyfill imports can be dropped. Packages declare their
+      // own sideEffects in package.json and webpack honours that by default.
       config.optimization = {
         ...config.optimization,
         usedExports: true,
-        sideEffects: false,
       }
 
       // Split chunks for better caching
@@ -246,10 +394,19 @@ const nextConfig = {
             key: 'X-DNS-Prefetch-Control',
             value: 'on',
           },
-          {
-            key: 'Strict-Transport-Security',
-            value: 'max-age=63072000; includeSubDomains; preload',
-          },
+          // HSTS only in production. Sending it in dev poisons the browser's HSTS
+          // cache for `localhost` (a 2-year forced upgrade to https://localhost),
+          // which then fails against the plain-HTTP dev server with
+          // ERR_SSL_PROTOCOL_ERROR. In production the platform terminates TLS, so
+          // this still protects real traffic.
+          ...(process.env.NODE_ENV === 'production'
+            ? [
+                {
+                  key: 'Strict-Transport-Security',
+                  value: 'max-age=63072000; includeSubDomains; preload',
+                },
+              ]
+            : []),
           {
             key: 'X-Frame-Options',
             value: 'SAMEORIGIN',
@@ -271,7 +428,7 @@ const nextConfig = {
             value: process.env.NODE_ENV === 'development'
               ? [
                 "default-src 'self'",
-                "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net",
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
                 "font-src 'self' https://fonts.gstatic.com data:",
                 "img-src 'self' data: https: blob:",
@@ -283,7 +440,7 @@ const nextConfig = {
               ].join('; ')
               : [
                 "default-src 'self'",
-                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+                "script-src 'self' 'unsafe-inline'",
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
                 "font-src 'self' https://fonts.gstatic.com data:",
                 "img-src 'self' data: https: blob:",

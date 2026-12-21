@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Trend Analysis API Route
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { trendAnalysisService, ComparisonPeriod } from '@/lib/services/reports/trend-analysis'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -100,9 +100,8 @@ export async function POST(request: NextRequest) {
     if (error instanceof ApiError) {
       return NextResponse.json(
         {
-          error: error.message,
-          code: error.code,
-          details: error.details
+          error: publicErrorMessage(error, 'Request failed'),
+          code: error.code
         },
         { status: error.statusCode }
       )

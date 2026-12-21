@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Post-Migration Monitoring Service
  * 

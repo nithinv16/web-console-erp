@@ -1,6 +1,7 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server'
 import { asyncReportGenerator } from '@/lib/services/reports/async-report-generator'
+import { requireCompanyContext, forbidden } from '@/lib/api/route-guard'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/reports/async/generate
@@ -9,14 +10,18 @@ import { asyncReportGenerator } from '@/lib/services/reports/async-report-genera
  */
 export async function POST(request: NextRequest) {
   try {
+    // SECURITY: companyId and userId were previously taken from the request body
+    // with no authentication, so a caller could queue reports for any tenant and
+    // attribute them to any user. Both are now derived from the verified session.
+    const auth = await requireCompanyContext()
+    if (!auth.ok) return auth.response
+
     const body = await request.json()
     const {
       reportId,
       reportName,
       parameters,
       filters,
-      companyId,
-      userId,
       format,
       emailOnComplete,
       emailTo
@@ -37,19 +42,12 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    if (!companyId) {
-      return NextResponse.json(
-        { error: 'Company ID is required' },
-        { status: 400 }
-      )
+    const requestedCompanyId = body?.companyId
+    if (requestedCompanyId && !auth.context.companyIds.includes(requestedCompanyId)) {
+      return forbidden('Requested company does not belong to the current user')
     }
-
-    if (!userId) {
-      return NextResponse.json(
-        { error: 'User ID is required' },
-        { status: 400 }
-      )
-    }
+    const companyId = requestedCompanyId || auth.context.companyId
+    const userId = auth.context.userId
 
     if (!format || !['json', 'csv', 'excel', 'pdf'].includes(format)) {
       return NextResponse.json(
@@ -61,6 +59,16 @@ export async function POST(request: NextRequest) {
     if (emailOnComplete && !emailTo) {
       return NextResponse.json(
         { error: 'Email address is required when emailOnComplete is true' },
+        { status: 400 }
+      )
+    }
+
+    if (
+      emailOnComplete &&
+      (typeof emailTo !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTo))
+    ) {
+      return NextResponse.json(
+        { error: 'A valid email address is required when emailOnComplete is true' },
         { status: 400 }
       )
     }
@@ -86,7 +94,7 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error('Error queuing report:', error)
     return NextResponse.json(
-      { error: error.message || 'Failed to queue report' },
+      { error: publicErrorMessage(error, 'Failed to queue report') },
       { status: 500 }
     )
   }

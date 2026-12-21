@@ -27,6 +27,7 @@ import {
   Error as ErrorIcon,
 } from '@mui/icons-material'
 import toast from 'react-hot-toast'
+import { buildCsv, parseCsv } from '@/lib/utils/csv'
 
 interface ProductImportProps {
   open: boolean
@@ -86,12 +87,13 @@ export default function ProductImport({
   }
 
   const downloadTemplate = () => {
-    const csvContent = [
-      CSV_TEMPLATE_HEADERS.join(','),
-      'PROD001,Sample Product,Sample description,,Sample Brand,PCS,100,150,180,18,1234,BAR001,10,100,20,7,none,active,0.5',
-    ].join('\n')
+    // buildCsv quotes every cell and neutralises spreadsheet formulas.
+    const csvContent = buildCsv([
+      CSV_TEMPLATE_HEADERS,
+      ['PROD001', 'Sample Product', 'Sample description', '', 'Sample Brand', 'PCS', 100, 150, 180, 18, '1234', 'BAR001', 10, 100, 20, 7, 'none', 'active', 0.5],
+    ])
 
-    const blob = new Blob([csvContent], { type: 'text/csv' })
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' })
     const url = window.URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -104,16 +106,17 @@ export default function ProductImport({
   }
 
   const parseCSV = (text: string): any[] => {
-    const lines = text.split('\n').filter(line => line.trim())
-    if (lines.length < 2) {
+    // Quote-aware: the downloaded template (buildCsv) quotes every cell.
+    const records = parseCsv(text)
+    if (records.length < 2) {
       throw new Error('CSV file is empty or invalid')
     }
 
-    const headers = lines[0].split(',').map(h => h.trim())
+    const headers = records[0]
     const products: any[] = []
 
-    for (let i = 1; i < lines.length; i++) {
-      const values = lines[i].split(',').map(v => v.trim())
+    for (let i = 1; i < records.length; i++) {
+      const values = records[i]
       const product: any = {}
 
       headers.forEach((header, index) => {

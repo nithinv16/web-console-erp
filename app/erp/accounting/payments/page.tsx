@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -29,16 +28,14 @@ import {
 import {
   Add,
   Search,
-  Edit,
-  Delete,
-  Visibility,
-  GetApp,
-  Payment
+  ReceiptLong,
+  OpenInNew
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { toast } from 'react-hot-toast'
+import { printReceipt, sellerBlock } from '@/lib/services/print-document'
 
 interface PaymentRecord {
   id: string
@@ -74,7 +71,7 @@ const getPaymentMethodLabel = (method: string) => {
 }
 
 export default function PaymentsPage() {
-  const { user } = useAuth()
+  const { user, sellerDetails } = useAuth()
   const [payments, setPayments] = useState<PaymentRecord[]>([])
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -89,12 +86,29 @@ export default function PaymentsPage() {
   const fetchPayments = async () => {
     try {
       setLoading(true)
+      // payments has payment_date (not date) and stores ids, not names: embed the
+      // customer and invoice. Scoped to the seller explicitly rather than relying on RLS.
       const { data, error } = await supabase
         .from('payments')
-        .select('*')
-        .order('date', { ascending: false })
+        .select(
+          'id, payment_number, payment_date, amount, payment_method, status, reference_number, customer:customers(business_name), invoice:invoices(invoice_number)'
+        )
+        .eq('seller_id', user!.id)
+        .order('payment_date', { ascending: false })
       if (error) throw error
-      setPayments(data || [])
+      setPayments(
+        (data || []).map((p: any) => ({
+          id: p.id,
+          payment_number: p.payment_number || '',
+          customer_name: p.customer?.business_name || 'Walk-in',
+          invoice_number: p.invoice?.invoice_number || '-',
+          date: p.payment_date,
+          amount: Number(p.amount) || 0,
+          payment_method: p.payment_method,
+          status: p.status,
+          reference_number: p.reference_number || undefined,
+        }))
+      )
     } catch (error: any) {
       console.error('Error fetching payments:', error)
       toast.error('Failed to load payments')
@@ -107,13 +121,16 @@ export default function PaymentsPage() {
   const filteredPayments = payments.filter(payment => {
     const matchesSearch = payment.payment_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
                          payment.customer_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         payment.invoice_number.toLowerCase().includes(searchTerm.toLowerCase())
+                         payment.invoice_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                         (payment.reference_number || '').toLowerCase().includes(searchTerm.toLowerCase())
     const matchesStatus = statusFilter === 'all' || payment.status === statusFilter
     return matchesSearch && matchesStatus
   })
 
+  // There is no standalone payment form: a payment is recorded against an invoice
+  // (erp_record_payment), so send the user to the invoice list.
   const handleCreatePayment = () => {
-    router.push('/erp/accounting/payments/new')
+    router.push('/erp/accounting/invoices')
   }
 
   return (
@@ -135,7 +152,7 @@ export default function PaymentsPage() {
         <Grid item xs={12} md={6}>
           <TextField
             fullWidth
-            placeholder="Search payments..."
+            placeholder="Search payment, customer, invoice or reference"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             InputProps={{
@@ -188,9 +205,9 @@ export default function PaymentsPage() {
                     <TableCell>{payment.payment_number}</TableCell>
                     <TableCell>{payment.customer_name}</TableCell>
                     <TableCell>{payment.invoice_number}</TableCell>
-                    <TableCell>{new Date(payment.date).toLocaleDateString()}</TableCell>
-                    <TableCell>₹{payment.amount.toLocaleString()}</TableCell>
-                    <TableCell>{getPaymentMethodLabel(payment.payment_method)}</TableCell>
+                    <TableCell>{new Date(payment.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</TableCell>
+                    <TableCell>₹{payment.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                    <TableCell>{getPaymentMethodLabel(String(payment.payment_method || '').toLowerCase())}</TableCell>
                     <TableCell>{payment.reference_number || '-'}</TableCell>
                     <TableCell>
                       <Chip
@@ -200,17 +217,29 @@ export default function PaymentsPage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <IconButton size="small" title="View">
-                        <Visibility />
-                      </IconButton>
-                      <IconButton size="small" title="Edit">
-                        <Edit />
-                      </IconButton>
-                      <IconButton size="small" title="Receipt">
-                        <GetApp />
-                      </IconButton>
-                      <IconButton size="small" title="Delete">
-                        <Delete />
+                      {/* Payments are not edited or deleted: they are recorded through
+                          erp_record_payment and reversed with a credit note. */}
+                      {payment.invoice_number !== '-' && (
+                        <IconButton size="small" title="View invoice" aria-label="View invoice"
+                          onClick={() => router.push(`/erp/accounting/invoices?search=${encodeURIComponent(payment.invoice_number)}`)}>
+                          <OpenInNew />
+                        </IconButton>
+                      )}
+                      <IconButton size="small" title="Print receipt" aria-label="Print receipt"
+                        onClick={() => {
+                          const ok = printReceipt({
+                            number: payment.payment_number,
+                            date: new Date(payment.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
+                            amount: payment.amount,
+                            method: getPaymentMethodLabel(String(payment.payment_method || '').toLowerCase()),
+                            reference: payment.reference_number,
+                            invoiceNumber: payment.invoice_number !== '-' ? payment.invoice_number : null,
+                            partyName: payment.customer_name,
+                            seller: sellerBlock(sellerDetails),
+                          })
+                          if (!ok) toast.error('Allow pop-ups to print the receipt')
+                        }}>
+                        <ReceiptLong />
                       </IconButton>
                     </TableCell>
                   </TableRow>

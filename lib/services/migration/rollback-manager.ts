@@ -5,6 +5,7 @@
  */
 
 import { createClient } from '@/lib/supabase/server';
+import { NotImplementedError } from '@/lib/utils/errors';
 
 export interface Snapshot {
     id: string;
@@ -267,33 +268,14 @@ export class RollbackManager {
 
         if (updateError) throw updateError;
 
-        // In production, this would trigger actual database restore
-        // For now, we'll simulate it
-        console.log('Executing rollback (restore job would be triggered here):', request.id);
 
         try {
-            // TODO: Implement actual restore logic
-            // This would involve:
-            // 1. Stop all write operations
-            // 2. Restore from snapshot using pg_restore or similar
-            // 3. Verify data integrity
-            // 4. Resume operations
-
-            // Simulate rollback duration
-            await new Promise(resolve => setTimeout(resolve, 1000));
-
-            // Update rollback request as completed
-            await supabase
-                .from('rollback_requests')
-                .update({
-                    status: 'completed',
-                    completed_at: new Date().toISOString(),
-                    rollback_duration_seconds: 60,
-                    tables_restored: request.snapshot?.tables_included || [],
-                })
-                .eq('id', params.rollbackRequestId);
-
-            await this.sendRollbackNotification(params.rollbackRequestId, 'completed');
+            // No restore mechanism exists (no snapshot restore job). Never mark
+            // the rollback 'completed'; the catch below records it as failed.
+            throw new NotImplementedError(
+                'Rollback restore is not implemented; restore from a Supabase backup / PITR instead',
+                { rollbackRequestId: params.rollbackRequestId }
+            );
         } catch (error: any) {
             // Update rollback request as failed
             await supabase

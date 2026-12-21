@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * PIN Code Validation Service
  * 
@@ -14,13 +13,10 @@
  * - Alert on mismatches
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // ============================================================================
 // Type Definitions

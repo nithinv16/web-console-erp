@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * A/B Experiment Rollout API
  */
@@ -10,10 +9,11 @@ import { cookies } from 'next/headers';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = createRouteHandlerClient({ cookies });
+    const cookieStore = await cookies();
+    const supabase = createRouteHandlerClient({ cookies: () => cookieStore } as any);
     const { data: { user } } = await supabase.auth.getUser();
 
     if (!user) {
@@ -31,7 +31,7 @@ export async function POST(
     }
 
     const result = await ABRolloutManager.rolloutWinningVariant(
-      params.id,
+      (await params).id,
       variant_id
     );
 

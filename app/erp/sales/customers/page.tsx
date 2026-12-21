@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -52,16 +51,18 @@ import {
   Phone,
   Business,
   LocationOn,
-  AttachMoney,
+  CurrencyRupee,
   ShoppingCart,
   TrendingUp,
   Print,
-  Download,
   AccountCircle,
   Refresh,
   Storefront
 } from '@mui/icons-material'
 import { createClient } from '@/lib/supabase'
+import { syncMarketplaceCustomers } from '@/lib/repositories/marketplace-customers'
+import { isStructurallyValidGSTIN } from '@/lib/utils/gstin-validator'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/contexts/AuthContext'
 import { UnifiedERPDataService } from '@/lib/services/erp/unified-erp-data'
@@ -115,110 +116,146 @@ export default function CustomersPage() {
     }
   }, [page, rowsPerPage, filters, user, authLoading])
 
+  // One list for every channel: `customers` rows (seller-scoped). Marketplace buyers are
+  // linked in on load (lib/repositories/marketplace-customers.ts), so shops that order
+  // on the DukaaOn app, POS walk-ins saved with a phone, and customers added here all
+  // appear once. A seller who does not use the marketplace sees only their own.
+  const syncedRef = React.useRef(false)
   const fetchCustomers = async () => {
     if (!user?.id) {
       setError('Please login to view customers')
       setLoading(false)
       return
     }
-
     try {
       setLoading(true)
       setError(null)
+      const sellerId = user.id
 
-      // Get unique retailer IDs from orders for this seller
-      const { data: ordersData } = await supabase
-        .from('orders')
-        .select('retailer_id, total_amount, created_at')
-        .eq('seller_id', user.id)
-        .order('created_at', { ascending: false })
-
-      if (!ordersData || ordersData.length === 0) {
-        setCustomers([])
-        setTotalCount(0)
-        setLoading(false)
-        return
+      if (!syncedRef.current) {
+        syncedRef.current = true
+        await syncMarketplaceCustomers(supabase as any, sellerId)
       }
 
-      // Aggregate order stats by retailer
-      const retailerStats = new Map<string, {
-        total_orders: number,
-        total_spent: number,
-        last_order_date: string
-      }>()
-
-      ordersData.forEach(order => {
-        const existing = retailerStats.get(order.retailer_id)
-        if (existing) {
-          existing.total_orders++
-          existing.total_spent += order.total_amount || 0
-        } else {
-          retailerStats.set(order.retailer_id, {
-            total_orders: 1,
-            total_spent: order.total_amount || 0,
-            last_order_date: order.created_at
-          })
-        }
-      })
-
-      const uniqueRetailerIds = Array.from(retailerStats.keys())
-
-      // Fetch profiles for these retailers
       let query = supabase
-        .from('profiles')
-        .select('*', { count: 'exact' })
-        .in('id', uniqueRetailerIds)
-
-      // Apply search filter
+        .from('customers')
+        .select('id, business_name, owner_name, phone_number, email, address, location_address, customer_type, status, retailer_profile_id, gst_number, created_at', { count: 'exact' })
+        .eq('seller_id', sellerId)
       if (filters.search) {
-        query = query.or(`phone_number.ilike.%${filters.search}%,business_name.ilike.%${filters.search}%,email.ilike.%${filters.search}%`)
+        const safeSearch = sanitizePostgRestFilterValue(filters.search)
+        query = query.or(`business_name.ilike.%${safeSearch}%,owner_name.ilike.%${safeSearch}%,phone_number.ilike.%${safeSearch}%,email.ilike.%${safeSearch}%,gst_number.ilike.%${safeSearch}%`)
       }
+      if (filters.role) query = query.eq('customer_type', filters.role)
 
-      // Apply role filter
-      if (filters.role) {
-        query = query.eq('role', filters.role)
-      }
-
-      const { data: profiles, error: profilesError, count } = await query
-        .order('created_at', { ascending: false })
+      const { data: rows, error: rowsError, count } = await query
+        .order('business_name', { ascending: true })
         .range(page * rowsPerPage, (page + 1) * rowsPerPage - 1)
-
-      if (profilesError) throw profilesError
-
+      if (rowsError) throw rowsError
       setTotalCount(count || 0)
 
-      // Map profiles to customers with order stats
-      const customersWithStats: Customer[] = (profiles || []).map(profile => {
-        const stats = retailerStats.get(profile.id) || {
-          total_orders: 0,
-          total_spent: 0,
-          last_order_date: undefined
-        }
+      const ids = (rows || []).map((r: any) => r.id)
+      const profileIds = (rows || []).map((r: any) => r.retailer_profile_id).filter(Boolean)
 
+      // Activity from both channels: ERP/POS invoices by customer_id, marketplace
+      // orders by the linked buyer profile. Cancelled/rejected orders and credit notes
+      // are not money spent.
+      const [invRes, ordRes] = await Promise.all([
+        ids.length
+          ? supabase.from('invoices').select('customer_id, total_amount, status, invoice_date, reverses_invoice_id').eq('seller_id', sellerId).eq('invoice_type', 'sales').in('customer_id', ids)
+          : Promise.resolve({ data: [] as any[] }),
+        profileIds.length
+          ? supabase.from('orders').select('user_id, retailer_id, total_amount, status, created_at').eq('seller_id', sellerId).in('user_id', profileIds)
+          : Promise.resolve({ data: [] as any[] }),
+      ])
+      const stats = new Map<string, { total_orders: number; total_spent: number; last_order_date?: string }>()
+      const bump = (key: string, amount: number, date?: string) => {
+        const st = stats.get(key) || { total_orders: 0, total_spent: 0, last_order_date: undefined }
+        st.total_orders += 1
+        st.total_spent += amount
+        if (date && (!st.last_order_date || date > st.last_order_date)) st.last_order_date = date
+        stats.set(key, st)
+      }
+      const customerByProfile = new Map((rows || []).filter((r: any) => r.retailer_profile_id).map((r: any) => [r.retailer_profile_id, r.id]))
+      for (const inv of (invRes as any).data || []) {
+        if (inv.status === 'cancelled' || inv.status === 'draft') continue
+        // Credit notes carry a negative total_amount.
+        const signed = Number(inv.total_amount) || 0
+        if (inv.reverses_invoice_id) {
+          const st = stats.get(inv.customer_id)
+          if (st) st.total_spent += signed
+          continue
+        }
+        bump(inv.customer_id, signed, inv.invoice_date)
+      }
+      for (const o of (ordRes as any).data || []) {
+        const cid = customerByProfile.get(o.user_id)
+        if (!cid) continue
+        const spent = ['cancelled', 'rejected'].includes(String(o.status)) ? 0 : Number(o.total_amount) || 0
+        bump(cid, spent, o.created_at)
+      }
+
+      setCustomers((rows || []).map((r: any) => {
+        const st = stats.get(r.id) || { total_orders: 0, total_spent: 0, last_order_date: undefined }
+        const addr = r.address && typeof r.address === 'object'
+          ? [r.address.street, r.address.city, r.address.state, r.address.pincode].filter(Boolean).join(', ')
+          : (typeof r.address === 'string' ? r.address : '')
         return {
-          id: profile.id,
-          phone_number: profile.phone_number,
-          email: profile.email || undefined,
-          business_name: profile.business_name || profile.business_details?.shopName,
-          owner_name: profile.business_details?.ownerName,
-          shop_name: profile.business_details?.shopName,
-          address: profile.business_details?.address || profile.location_address,
-          role: profile.role,
-          status: profile.status,
-          created_at: profile.created_at || new Date().toISOString(),
-          total_orders: stats.total_orders,
-          total_spent: stats.total_spent,
-          last_order_date: stats.last_order_date
+          id: r.id,
+          phone_number: r.phone_number,
+          email: r.email || undefined,
+          business_name: r.business_name,
+          owner_name: r.owner_name || undefined,
+          shop_name: undefined,
+          address: addr || r.location_address || undefined,
+          role: r.customer_type || 'manual',
+          status: r.status,
+          created_at: r.created_at,
+          total_orders: st.total_orders,
+          total_spent: st.total_spent,
+          last_order_date: st.last_order_date,
         }
-      })
-
-      setCustomers(customersWithStats)
-
+      }))
     } catch (err) {
       console.error('Error fetching customers:', err)
       setError('Failed to load customers')
     } finally {
       setLoading(false)
+    }
+  }
+
+  // Add a direct (non-marketplace) customer: walk-in shops, institutional buyers, etc.
+  const emptyDraft = { business_name: '', owner_name: '', phone_number: '', email: '', gst_number: '', street: '', city: '', state: '' }
+  const [addOpen, setAddOpen] = useState(false)
+  const [draft, setDraft] = useState(emptyDraft)
+  const [saving, setSaving] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
+  const draftGstinError = draft.gst_number.trim() && !isStructurallyValidGSTIN(draft.gst_number.trim().toUpperCase()) ? 'Not a valid GSTIN' : null
+  const saveCustomer = async () => {
+    if (!user?.id || !draft.business_name.trim() || !draft.phone_number.trim() || draftGstinError) return
+    setSaving(true)
+    setAddError(null)
+    try {
+      const gst = draft.gst_number.trim().toUpperCase()
+      const { error: upsertError } = await supabase.rpc('erp_upsert_customer', {
+        p_seller_id: user.id,
+        p_customer_id: crypto.randomUUID(),
+        p_business_name: draft.business_name.trim(),
+        p_phone_number: draft.phone_number.trim(),
+        p_owner_name: draft.owner_name.trim() || null,
+        p_email: draft.email.trim() || null,
+        p_gst_number: gst || null,
+        p_address: { street: draft.street.trim() || null, city: draft.city.trim() || null, state: draft.state.trim() || null },
+        p_customer_type: 'manual',
+        p_request_id: crypto.randomUUID(),
+      } as any)
+      if (upsertError) throw upsertError
+      setAddOpen(false)
+      setDraft(emptyDraft)
+      fetchCustomers()
+    } catch (e: any) {
+      setAddError(e?.message || 'Could not save the customer')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -297,7 +334,7 @@ export default function CustomersPage() {
             Customers
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Retailers who have placed orders with you • {totalCount} customers
+            Shops from the DukaaOn app and your direct customers • {totalCount} customers
           </Typography>
         </Box>
         <Box sx={{
@@ -313,12 +350,8 @@ export default function CustomersPage() {
           >
             Refresh
           </Button>
-          <Button
-            variant="outlined"
-            startIcon={<Download />}
-            onClick={() => {/* TODO: Implement export */ }}
-          >
-            Export
+          <Button variant="contained" onClick={() => { setDraft(emptyDraft); setAddError(null); setAddOpen(true) }}>
+            Add Customer
           </Button>
         </Box>
       </Box>
@@ -336,7 +369,7 @@ export default function CustomersPage() {
             <Grid item xs={12} md={6}>
               <TextField
                 fullWidth
-                placeholder="Search by name, phone, or email..."
+                placeholder="Search by name, phone, email or GSTIN..."
                 value={filters.search}
                 onChange={(e) => setFilters({ ...filters, search: e.target.value })}
                 InputProps={{
@@ -357,10 +390,9 @@ export default function CustomersPage() {
                   label="Customer Type"
                   onChange={(e) => setFilters({ ...filters, role: e.target.value })}
                 >
-                  <MenuItem value="">All Types</MenuItem>
-                  <MenuItem value="retailer">Retailers</MenuItem>
-                  <MenuItem value="wholesaler">Wholesalers</MenuItem>
-                  <MenuItem value="manufacturer">Manufacturers</MenuItem>
+                  <MenuItem value="">All customers</MenuItem>
+                  <MenuItem value="retailer">From the DukaaOn app</MenuItem>
+                  <MenuItem value="manual">Direct customers</MenuItem>
                 </Select>
               </FormControl>
             </Grid>
@@ -445,7 +477,7 @@ export default function CustomersPage() {
                       </TableCell>
                       <TableCell>
                         <Chip
-                          label={customer.role}
+                          label={customer.role === 'retailer' ? 'DukaaOn app' : 'Direct'}
                           size="small"
                           color={getRoleColor(customer.role) as any}
                           sx={{ textTransform: 'capitalize' }}
@@ -665,6 +697,28 @@ export default function CustomersPage() {
               View Orders
             </Button>
           )}
+        </DialogActions>
+      </Dialog>
+      <Dialog open={addOpen} onClose={() => !saving && setAddOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Add customer</DialogTitle>
+        <DialogContent>
+          <Grid container spacing={2} sx={{ mt: 0.5 }}>
+            <Grid item xs={12}><TextField label="Business name" required fullWidth value={draft.business_name} onChange={(e) => setDraft({ ...draft, business_name: e.target.value })} /></Grid>
+            <Grid item xs={12} sm={6}><TextField label="Phone" required fullWidth value={draft.phone_number} onChange={(e) => setDraft({ ...draft, phone_number: e.target.value })} helperText="Used to match the same shop across POS and invoices" /></Grid>
+            <Grid item xs={12} sm={6}><TextField label="Owner name" fullWidth value={draft.owner_name} onChange={(e) => setDraft({ ...draft, owner_name: e.target.value })} /></Grid>
+            <Grid item xs={12} sm={6}><TextField label="GSTIN (for B2B invoices)" fullWidth value={draft.gst_number} onChange={(e) => setDraft({ ...draft, gst_number: e.target.value })} inputProps={{ maxLength: 15, style: { textTransform: 'uppercase' } }} error={!!draftGstinError} helperText={draftGstinError || ' '} /></Grid>
+            <Grid item xs={12} sm={6}><TextField label="Email" type="email" fullWidth value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></Grid>
+            <Grid item xs={12}><TextField label="Address" fullWidth value={draft.street} onChange={(e) => setDraft({ ...draft, street: e.target.value })} /></Grid>
+            <Grid item xs={12} sm={6}><TextField label="City" fullWidth value={draft.city} onChange={(e) => setDraft({ ...draft, city: e.target.value })} /></Grid>
+            <Grid item xs={12} sm={6}><TextField label="State" fullWidth value={draft.state} onChange={(e) => setDraft({ ...draft, state: e.target.value })} /></Grid>
+          </Grid>
+          {addError && <Alert severity="error" sx={{ mt: 2 }}>{addError}</Alert>}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setAddOpen(false)} disabled={saving}>Cancel</Button>
+          <Button variant="contained" onClick={saveCustomer} disabled={saving || !draft.business_name.trim() || !draft.phone_number.trim() || !!draftGstinError}>
+            {saving ? 'Saving…' : 'Add customer'}
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>

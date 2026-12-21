@@ -1,68 +1,66 @@
 # Production Dockerfile for DukaaOn ERP System
-# Multi-stage build for optimized production image
+# Multi-stage build: deps (full install) -> builder (next build, standalone) -> runner (minimal).
+#
+# NEXT_PUBLIC_* values are inlined into the client bundle at build time, so they must be
+# passed as build args (the .env* files are excluded from the build context on purpose):
+#   docker build -f Dockerfile.production \
+#     --build-arg NEXT_PUBLIC_SUPABASE_URL=... --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=... .
+# Server-only secrets are provided at runtime (env_file in docker-compose.production.yml).
 
-# Stage 1: Dependencies
-FROM node:18-alpine AS deps
+ARG NODE_IMAGE=node:20-alpine
+
+# Stage 1: Dependencies (includes devDependencies: `next build` needs typescript, etc.)
+FROM ${NODE_IMAGE} AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
-
-# Copy package files
+# Skip husky's git-hook install inside the image (no .git in the build context).
+ENV HUSKY=0
 COPY package.json package-lock.json ./
-
-# Install dependencies
-RUN npm ci --only=production && \
-    npm cache clean --force
+RUN npm ci && npm cache clean --force
 
 # Stage 2: Builder
-FROM node:18-alpine AS builder
+FROM ${NODE_IMAGE} AS builder
+RUN apk add --no-cache libc6-compat
 WORKDIR /app
-
-# Copy dependencies from deps stage
 COPY --from=deps /app/node_modules ./node_modules
-
-# Copy application files
 COPY . .
-
-# Set environment to production
-ENV NODE_ENV production
-ENV NEXT_TELEMETRY_DISABLED 1
-
-# Build application
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ARG NEXT_PUBLIC_CDN_URL
+ARG NEXT_PUBLIC_CDN_DOMAIN
+# BUILD_STANDALONE=1 enables `output: 'standalone'` in next.config.js (Docker only; Vercel builds don't set it).
+ENV NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL} \
+    NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY} \
+    NEXT_PUBLIC_CDN_URL=${NEXT_PUBLIC_CDN_URL} \
+    NEXT_PUBLIC_CDN_DOMAIN=${NEXT_PUBLIC_CDN_DOMAIN} \
+    NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    BUILD_STANDALONE=1
 RUN npm run build
 
 # Stage 3: Runner
-FROM node:18-alpine AS runner
+FROM ${NODE_IMAGE} AS runner
+RUN apk add --no-cache libc6-compat
 WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
 
-# Set environment
-ENV NODE_ENV production
-ENV NEXT_TELEMETRY_DISABLED 1
-
-# Create non-root user
 RUN addgroup --system --gid 1001 nodejs && \
-    adduser --system --uid 1001 nextjs
+    adduser --system --uid 1001 --ingroup nodejs nextjs
 
-# Copy necessary files from builder
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
+# Standalone server + its traced node_modules, then the assets standalone does not include.
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+# PDF fonts are read from disk at runtime (lib/services/pdf/fonts.ts -> assets/fonts).
+COPY --from=builder --chown=nextjs:nodejs /app/assets/fonts ./assets/fonts
 
-# Set correct permissions
-RUN chown -R nextjs:nodejs /app
-
-# Switch to non-root user
 USER nextjs
-
-# Expose port
 EXPOSE 3000
 
-# Set port environment variable
-ENV PORT 3000
-ENV HOSTNAME "0.0.0.0"
-
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD node -e "require('http').get('http://localhost:3000/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+    CMD node -e "require('http').get('http://localhost:3000/api/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)}).on('error', () => process.exit(1))"
 
-# Start application
 CMD ["node", "server.js"]

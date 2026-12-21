@@ -1,8 +1,8 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
 import {
+  FormHelperText,
   Box,
   Card,
   CardContent,
@@ -31,6 +31,7 @@ import {
 } from '@mui/icons-material'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/contexts/AuthContext'
+import { useColorMode } from '@/contexts/ColorModeContext'
 import { createClient } from '@/lib/supabase'
 
 interface UserSettings {
@@ -43,6 +44,9 @@ interface UserSettings {
 }
 
 export default function SettingsPage() {
+  // The theme is driven by ColorModeContext (localStorage 'dukaaon-theme'); the switch
+  // used to save user_settings.dark_mode only, which nothing reads.
+  const { mode, toggleColorMode } = useColorMode()
   const router = useRouter()
   const { user } = useAuth()
   const [settings, setSettings] = useState<UserSettings>({
@@ -121,12 +125,22 @@ export default function SettingsPage() {
 
       const { error } = await supabase
         .from('user_settings')
-        .upsert({
-          user_id: user?.id,
-          ...settings,
-          updated_at: new Date().toISOString()
-        })
-        .eq('user_id', user?.id)
+        // Conflict on user_id (unique idx_user_settings_user_id). Without onConflict the
+        // upsert keyed on the primary key, so saving an existing row always failed with
+        // 23505 "duplicate key" and Settings could never be saved.
+        .upsert(
+          {
+            user_id: user?.id,
+            notifications_enabled: settings.notifications_enabled,
+            order_updates_enabled: settings.order_updates_enabled,
+            promotions_enabled: settings.promotions_enabled,
+            dark_mode: settings.dark_mode,
+            language: settings.language,
+            email_notifications: settings.email_notifications,
+            updated_at: new Date().toISOString()
+          },
+          { onConflict: 'user_id' }
+        )
 
       if (error) {
         // If table doesn't exist, show helpful error
@@ -156,49 +170,9 @@ export default function SettingsPage() {
     }
   }, [user?.id])
 
-  // Function to create user_settings table if it doesn't exist
-  const createUserSettingsTable = async () => {
-    try {
-      const { data, error } = await supabase.rpc('exec_sql', {
-        sql: `
-          CREATE TABLE IF NOT EXISTS public.user_settings (
-            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-            notifications_enabled BOOLEAN DEFAULT TRUE,
-            order_updates_enabled BOOLEAN DEFAULT TRUE,
-            promotions_enabled BOOLEAN DEFAULT FALSE,
-            dark_mode BOOLEAN DEFAULT FALSE,
-            language VARCHAR(10) DEFAULT 'en',
-            email_notifications BOOLEAN DEFAULT TRUE,
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-          );
-          
-          CREATE UNIQUE INDEX IF NOT EXISTS idx_user_settings_user_id ON public.user_settings(user_id);
-          
-          ALTER TABLE public.user_settings ENABLE ROW LEVEL SECURITY;
-          
-          CREATE POLICY IF NOT EXISTS "Users can view their own settings" ON public.user_settings
-            FOR SELECT USING (auth.uid() = user_id);
-          
-          CREATE POLICY IF NOT EXISTS "Users can insert their own settings" ON public.user_settings
-            FOR INSERT WITH CHECK (auth.uid() = user_id);
-          
-          CREATE POLICY IF NOT EXISTS "Users can update their own settings" ON public.user_settings
-            FOR UPDATE USING (auth.uid() = user_id);
-        `
-      });
-      
-      if (error) {
-        console.error('Error creating table:', error);
-        return false;
-      }
-      return true;
-    } catch (err) {
-      console.error('Error creating table:', err);
-      return false;
-    }
-  };
+  // user_settings is created by the shared database (trigger_create_user_settings on
+  // profiles). The browser must never create schema: the previous helper called an
+  // `exec_sql` RPC, which would let any signed-in user run arbitrary SQL if it existed.
 
   const handleSettingChange = (key: keyof UserSettings, value: boolean | string) => {
     setSettings(prev => ({
@@ -326,8 +300,11 @@ export default function SettingsPage() {
               <FormControlLabel
                 control={
                   <Switch
-                    checked={settings.dark_mode}
-                    onChange={(e) => handleSettingChange('dark_mode', e.target.checked)}
+                    checked={mode === 'dark'}
+                    onChange={(e) => {
+                      if ((mode === 'dark') !== e.target.checked) toggleColorMode()
+                      handleSettingChange('dark_mode', e.target.checked)
+                    }}
                   />
                 }
                 label="Dark Mode"
@@ -351,6 +328,9 @@ export default function SettingsPage() {
                   <MenuItem value="mr">मराठी (Marathi)</MenuItem>
                   <MenuItem value="bn">বাংলা (Bengali)</MenuItem>
                 </Select>
+                <FormHelperText>
+                  The console is in English for now; your choice is saved for when other languages are added.
+                </FormHelperText>
               </FormControl>
             </CardContent>
           </Card>

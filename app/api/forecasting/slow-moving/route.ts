@@ -1,7 +1,7 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { SlowMovingAnalyzer } from '@/lib/services/forecasting/slow-moving-analyzer';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * Get slow-moving and dead stock
@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
     } catch (error: any) {
         console.error('Error fetching slow-moving stock:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to fetch slow-moving stock' },
+            { error: publicErrorMessage(error, 'Failed to fetch slow-moving stock') },
             { status: 500 }
         );
     }
@@ -95,7 +95,7 @@ export async function POST(request: NextRequest) {
     } catch (error: any) {
         console.error('Error running slow-moving analysis:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to run analysis' },
+            { error: publicErrorMessage(error, 'Failed to run analysis') },
             { status: 500 }
         );
     }

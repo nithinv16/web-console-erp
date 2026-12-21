@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 /**
@@ -20,11 +19,15 @@ import {
 import { Home as HomeIcon } from '@mui/icons-material'
 import JobMonitor from '@/components/common/JobMonitor'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 
 export default function JobsPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
 
-  if (!user?.company_id) {
+  if (!sellerId) {
     return (
       <Container>
         <Typography>Please select a company</Typography>
@@ -57,7 +60,7 @@ export default function JobsPage() {
         </Typography>
       </Box>
 
-      <JobMonitor companyId={user.company_id} autoRefresh refreshInterval={10000} />
+      <JobMonitor companyId={sellerId} autoRefresh refreshInterval={10000} />
     </Container>
   )
 }

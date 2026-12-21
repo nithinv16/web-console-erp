@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Inventory Intelligence Service
  * 
@@ -14,12 +13,10 @@
  */
 
 import { BaseAIService, AIPredictionInput, AIPredictionOutput } from './base-ai-service';
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 
 // Initialize Supabase client
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-const supabase = createClient(supabaseUrl, supabaseKey);
+const supabase = createSessionClient();
 
 // ============================================================================
 // Types and Interfaces
@@ -847,16 +844,21 @@ export class InventoryIntelligence extends BaseAIService {
     }
   }
 
+  /**
+   * On-hand stock of a product summed over all of the seller's warehouses
+   * (inventory_stock has one row per product and warehouse; RLS limits it to the seller).
+   */
   private async getCurrentStock(productId: string): Promise<number> {
     try {
       const { data, error } = await supabase
-        .from('inventory')
-        .select('quantity_on_hand')
-        .eq('product_id', productId)
-        .single();
-
+        .from('inventory_stock')
+        .select('quantity')
+        .eq('product_id', productId);
       if (error) throw error;
-      return data?.quantity_on_hand || 0;
+      return (data || []).reduce(
+        (sum: number, row: { quantity: number | string | null }) => sum + (Number(row.quantity) || 0),
+        0
+      );
     } catch (error) {
       console.error('Error fetching current stock:', error);
       return 0;

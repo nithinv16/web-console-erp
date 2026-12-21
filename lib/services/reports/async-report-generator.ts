@@ -10,6 +10,7 @@ import { jobQueueService, JobType } from '../job-queue'
 import { reportService, ReportExecutionParams, ReportResult } from './report-service'
 import { reportExportService } from './report-export'
 import { createClient } from '@/lib/supabase'
+import { sendEmail } from '@/lib/services/email-sender'
 
 export interface AsyncReportRequest {
   reportId: string
@@ -155,13 +156,23 @@ export class AsyncReportGenerator {
       )
 
       // Step 3: Send email notification if requested
+      // The report itself is done; record honestly whether the email went.
+      let emailSent: boolean | undefined
+      let emailError: string | undefined
       if (payload.emailOnComplete && payload.emailTo) {
-        await this.sendReportEmail(
-          payload.emailTo,
-          payload.reportName,
-          downloadUrl,
-          reportResult
-        )
+        try {
+          await this.sendReportEmail(
+            payload.emailTo,
+            payload.reportName,
+            downloadUrl,
+            reportResult
+          )
+          emailSent = true
+        } catch (emailErr: any) {
+          emailSent = false
+          emailError = emailErr?.message || 'Email not sent'
+          console.error('Report email not sent:', emailError)
+        }
       }
 
       // Step 4: Complete job
@@ -171,7 +182,8 @@ export class AsyncReportGenerator {
           downloadUrl,
           totalRows: reportResult.totalRows,
           format: payload.format,
-          generatedAt: new Date().toISOString()
+          generatedAt: new Date().toISOString(),
+          ...(emailSent !== undefined ? { emailSent, emailError } : {})
         }
       })
 
@@ -282,24 +294,18 @@ export class AsyncReportGenerator {
     downloadUrl?: string,
     reportResult?: ReportResult
   ): Promise<void> {
-    // This would integrate with your email service
-    // For now, just log
-    console.log('Sending report email:', {
+    // Throws NotConfiguredError when no email provider is configured.
+    const safeUrl = downloadUrl && /^https?:\/\//i.test(downloadUrl) ? downloadUrl : undefined
+    await sendEmail({
       to: emailTo,
-      reportName,
-      downloadUrl,
-      rowCount: reportResult?.totalRows
+      subject: `Report Ready: ${reportName}`,
+      text:
+        `Your report "${reportName}" is ready` +
+        (reportResult?.totalRows !== undefined ? ` (${reportResult.totalRows} rows)` : '') +
+        '.\n' +
+        (safeUrl ? `Download: ${safeUrl}\n` : 'Open the Reports page to download it.\n'),
     })
-
-    // TODO: Integrate with email service (SendGrid, AWS SES, etc.)
-    // await emailService.send({
-    //   to: emailTo,
-    //   subject: `Report Ready: ${reportName}`,
-    //   template: 'report-ready',
-    //   data: { reportName, downloadUrl, rowCount: reportResult?.totalRows }
-    // })
   }
-
   /**
    * Get content type for file format
    */

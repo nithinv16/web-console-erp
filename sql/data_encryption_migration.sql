@@ -114,6 +114,7 @@ CREATE POLICY "System admins can view encryption key audit"
 CREATE POLICY "System can insert encryption key audit"
     ON encryption_key_audit
     FOR INSERT
+    TO service_role
     WITH CHECK (true);
 
 -- Create function to log encryption key operations

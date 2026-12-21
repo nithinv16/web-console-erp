@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -42,10 +41,14 @@ import { Customer, customerService } from '@/lib/services/customer';
 import CustomerForm from '@/components/customers/CustomerForm';
 import { formatCurrency } from '@/lib/utils/formatting';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 export default function CustomersPage() {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,13 +64,13 @@ export default function CustomersPage() {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadCustomers();
     }
   }, [user, statusFilter, typeFilter, territoryFilter]);
 
   const loadCustomers = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       setLoading(true);
@@ -84,7 +87,7 @@ export default function CustomersPage() {
         filters.territory = territoryFilter;
       }
 
-      const data = await customerService.getCustomers(user.company_id, filters);
+      const data = await customerService.getCustomers(sellerId, filters);
       setCustomers(data);
     } catch (err) {
       console.error('Error loading customers:', err);

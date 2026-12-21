@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AI Assistant Conversation History API
  * 
@@ -50,7 +49,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Get history error:', error);
     return NextResponse.json(
-      { error: 'Failed to retrieve history', details: error instanceof Error ? error.message : 'Unknown error' },
+      { error: 'Failed to retrieve history', details: undefined },
       { status: 500 }
     );
   }
@@ -95,7 +94,7 @@ export async function DELETE(request: NextRequest) {
   } catch (error) {
     console.error('Delete history error:', error);
     return NextResponse.json(
-      { error: 'Failed to delete history', details: error instanceof Error ? error.message : 'Unknown error' },
+      { error: 'Failed to delete history', details: undefined },
       { status: 500 }
     );
   }

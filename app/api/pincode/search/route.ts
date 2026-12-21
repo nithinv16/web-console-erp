@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * PIN Code Search API
  * 
@@ -11,6 +10,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { pincodeValidator } from '@/lib/services/pincode-validator';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -48,8 +48,7 @@ export async function GET(request: NextRequest) {
           success: false,
           error: {
             code: error.code,
-            message: error.message,
-            details: error.details
+            message: publicErrorMessage(error, 'Request failed')
           }
         },
         { status: error.statusCode }
@@ -62,7 +61,7 @@ export async function GET(request: NextRequest) {
         error: {
           code: ErrorCode.INTERNAL_ERROR,
           message: 'Internal server error',
-          details: error instanceof Error ? error.message : 'Unknown error'
+          details: undefined
         }
       },
       { status: 500 }

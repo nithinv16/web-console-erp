@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Comprehensive Manufacturer Service
  * Handles all manufacturer-specific features including:

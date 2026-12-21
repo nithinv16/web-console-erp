@@ -39,12 +39,16 @@ export function PerformanceMonitor() {
     renderCount: 0,
   })
 
-  // Only show in development
-  if (process.env.NODE_ENV !== 'development') {
-    return null
-  }
+  // This component is development-only, but the check cannot short-circuit before
+  // the hooks below: returning early would make the hook call order differ between
+  // renders, which is what `react-hooks/rules-of-hooks` flags and what breaks React's
+  // internal hook bookkeeping. The effect body no-ops instead, and the early return
+  // now happens after every hook has been called.
+  const isDevelopment = process.env.NODE_ENV === 'development'
 
   useEffect(() => {
+    if (!isDevelopment) return
+
     let frameCount = 0
     let lastTime = performance.now()
     let animationFrameId: number
@@ -83,12 +87,16 @@ export function PerformanceMonitor() {
     return () => {
       cancelAnimationFrame(animationFrameId)
     }
-  }, [])
+  }, [isDevelopment])
 
   const getFPSColor = (fps: number) => {
     if (fps >= 55) return 'success'
     if (fps >= 30) return 'warning'
     return 'error'
+  }
+
+  if (!isDevelopment) {
+    return null
   }
 
   return (

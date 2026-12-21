@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Model Serving Client - TypeScript client for model serving API
  * Implements Task 30.2: Implement model serving

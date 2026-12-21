@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Product Bundling Service
  * 
@@ -426,19 +425,39 @@ export class ProductBundling extends RuleBasedAIService {
   }
 
   /**
-   * Get product details (simulated)
+   * Get product details from the products table. Products that cannot be
+   * found are dropped rather than shown with invented names/prices.
    */
   private async getProductDetails(productIds: string[]): Promise<BundleProduct[]> {
-    // In a real implementation, this would fetch from database
-    return productIds.map(id => ({
-      productId: id,
-      productName: `Product ${id}`,
-      quantity: 1,
-      price: Math.floor(Math.random() * 500) + 100,
-      category: 'General'
-    }));
+    const ids = Array.from(new Set(productIds.filter(Boolean)));
+    if (ids.length === 0) return [];
+    try {
+      const { createClient } = await import('@/lib/supabase');
+      const supabase = createClient() as any;
+      const { data, error } = await supabase
+        .from('products')
+        .select('id, name, price, category')
+        .in('id', ids);
+      if (error || !data) {
+        console.warn('Bundle product lookup failed:', error?.message);
+        return [];
+      }
+      const byId = new Map<string, any>(data.map((p: any) => [String(p.id), p]));
+      return productIds
+        .map(id => byId.get(String(id)))
+        .filter(Boolean)
+        .map((p: any) => ({
+          productId: String(p.id),
+          productName: p.name ?? '',
+          quantity: 1,
+          price: Number(p.price) || 0,
+          category: p.category ?? undefined,
+        }));
+    } catch (error) {
+      console.warn('Bundle product lookup failed:', error instanceof Error ? error.message : error);
+      return [];
+    }
   }
-
   /**
    * Calculate bundle discount suggestion
    */

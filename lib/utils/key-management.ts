@@ -10,6 +10,30 @@ import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 
 /**
+ * Server-only guard. This module uses the Supabase service-role key, which
+ * bypasses RLS, and node:crypto. It must never run in a browser bundle
+ * (the `server-only` package is not installed, so this is enforced at
+ * runtime).
+ */
+function assertServerOnly(): void {
+  if (typeof window !== 'undefined') {
+    throw new Error(
+      'lib/utils/key-management is server-only; call it from an API route or server action, not a client component'
+    );
+  }
+}
+
+function getServiceRoleClient() {
+  assertServerOnly();
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) {
+    throw new Error('Key management requires NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server');
+  }
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
+/**
  * Key metadata interface
  */
 export interface KeyMetadata {
@@ -74,10 +98,7 @@ export class KeyManagementService {
    * Store key metadata (not the actual key!)
    */
   public async storeKeyMetadata(metadata: Omit<KeyMetadata, 'id' | 'created_at'>): Promise<string> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
     
     const keyId = this.generateKeyId();
     const now = new Date().toISOString();
@@ -106,10 +127,7 @@ export class KeyManagementService {
    * Get active key metadata
    */
   public async getActiveKeyMetadata(purpose: string): Promise<KeyMetadata | null> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
 
     const { data, error } = await supabase
       .from('encryption_keys')
@@ -131,10 +149,7 @@ export class KeyManagementService {
    * Check if key rotation is needed
    */
   public async isRotationNeeded(keyId: string): Promise<boolean> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
 
     const { data, error } = await supabase
       .from('encryption_keys')
@@ -157,10 +172,7 @@ export class KeyManagementService {
    * Rotate encryption key
    */
   public async rotateKey(oldKeyId: string, purpose: string): Promise<string> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
 
     // Mark old key as rotated
     const { error: updateError } = await supabase
@@ -193,10 +205,7 @@ export class KeyManagementService {
    * Revoke a key
    */
   public async revokeKey(keyId: string): Promise<void> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
 
     const { error } = await supabase
       .from('encryption_keys')
@@ -215,10 +224,7 @@ export class KeyManagementService {
    * Clean up expired keys
    */
   public async cleanupExpiredKeys(): Promise<number> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
     const now = new Date().toISOString();
 
     const { data, error } = await supabase
@@ -249,10 +255,7 @@ export class KeyManagementService {
     revokedKeys: number;
     keysNeedingRotation: number;
   }> {
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    const supabase = getServiceRoleClient();
 
     const { data: allKeys } = await supabase
       .from('encryption_keys')
@@ -358,12 +361,12 @@ export function validateEncryptionEnvironment(): {
   const warnings: string[] = [];
 
   // Check for master key
-  if (!process.env.ENCRYPTION_MASTER_KEY) {
-    issues.push('ENCRYPTION_MASTER_KEY environment variable is not set');
+  if (!process.env.ENCRYPTION_KEY) {
+    issues.push('ENCRYPTION_KEY environment variable is not set');
   } else {
-    const keyLength = process.env.ENCRYPTION_MASTER_KEY.length;
+    const keyLength = process.env.ENCRYPTION_KEY.length;
     if (keyLength !== 64) { // 32 bytes = 64 hex characters
-      issues.push(`ENCRYPTION_MASTER_KEY must be 64 hex characters (got ${keyLength})`);
+      issues.push(`ENCRYPTION_KEY must be 64 hex characters (got ${keyLength})`);
     }
   }
 
@@ -393,7 +396,7 @@ export function generateSetupInstructions(): string {
 ## 1. Generate Master Key
 Add this to your .env.local file:
 
-ENCRYPTION_MASTER_KEY=${masterKey}
+ENCRYPTION_KEY=${masterKey}
 
 ## 2. Database Setup
 Run the encryption keys migration to create the encryption_keys table.

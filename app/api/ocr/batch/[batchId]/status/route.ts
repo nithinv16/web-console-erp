@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Batch Status API Route
  * 
@@ -8,15 +7,16 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export const runtime = 'nodejs';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { batchId: string } }
+  { params }: { params: Promise<{ batchId: string }> }
 ) {
   try {
-    const { batchId } = params;
+    const { batchId } = await params;
 
     // In a real implementation, this would query a database or cache
     // For now, return a mock response
@@ -37,7 +37,7 @@ export async function GET(
   } catch (error: any) {
     console.error('Batch status error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to get batch status' },
+      { error: publicErrorMessage(error, 'Failed to get batch status') },
       { status: 500 }
     );
   }

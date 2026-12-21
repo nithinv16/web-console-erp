@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -32,7 +31,8 @@ import {
   Alert,
   Tabs,
   Tab,
-  Badge
+  Badge,
+  Tooltip
 } from '@mui/material';
 import {
   Search,
@@ -53,6 +53,8 @@ import { createClient } from '@/lib/supabase';
 import { Product } from '@/types';
 import { toast } from 'react-hot-toast';
 import { MainLayout } from '@/components/layout';
+import { setProductStock } from '@/lib/services/stock-ledger';
+import { buildCsv } from '@/lib/utils/csv';
 
 interface InventoryStats {
   totalProducts: number;
@@ -61,11 +63,26 @@ interface InventoryStats {
   outOfStockProducts: number;
 }
 
+/**
+ * Read a product's on-hand quantity.
+ *
+ * The rows returned by Supabase carry `stock_available`, but `fetchProducts` maps them
+ * into the local `Product` shape under `stock`. Both names are declared optional on the
+ * `Product` type, so reading the wrong one is not a type error — it silently yields
+ * `undefined`, which previously made every KPI tile, every stock filter and (worse) both
+ * stock-adjustment paths treat on-hand quantity as 0. Going through one accessor keeps
+ * the two shapes from drifting apart again.
+ */
+const stockOf = (product: Partial<Product> | null | undefined): number =>
+  Number(product?.stock ?? product?.stock_available ?? 0);
+
 interface StockAdjustment {
   productId: string;
   productName: string;
   currentStock: number;
   adjustment: number;
+  /** What is typed, so "-" and "2." can be entered on the way to -2 or 2.5. */
+  adjustmentText?: string;
   reason: string;
 }
 
@@ -181,9 +198,9 @@ export default function InventoryPage() {
   const calculateStats = (productsData: Product[]) => {
     const stats = {
       totalProducts: productsData.length,
-      totalValue: productsData.reduce((sum, p) => sum + (p.price * (p.stock_available || 0)), 0),
-      lowStockProducts: productsData.filter(p => (p.stock_available || 0) > 0 && (p.stock_available || 0) < 10).length,
-      outOfStockProducts: productsData.filter(p => (p.stock_available || 0) === 0).length
+      totalValue: productsData.reduce((sum, p) => sum + (p.price * stockOf(p)), 0),
+      lowStockProducts: productsData.filter(p => stockOf(p) > 0 && stockOf(p) < 10).length,
+      outOfStockProducts: productsData.filter(p => stockOf(p) === 0).length
     };
     setStats(stats);
   };
@@ -208,16 +225,16 @@ export default function InventoryPage() {
     if (stockFilter !== 'all') {
       switch (stockFilter) {
         case 'in_stock':
-          filtered = filtered.filter(p => (p.stock_available || 0) >= 50);
+          filtered = filtered.filter(p => stockOf(p) >= 50);
           break;
         case 'low_stock':
-          filtered = filtered.filter(p => (p.stock_available || 0) > 0 && (p.stock_available || 0) < 10);
+          filtered = filtered.filter(p => stockOf(p) > 0 && stockOf(p) < 10);
           break;
         case 'out_of_stock':
-          filtered = filtered.filter(p => (p.stock_available || 0) === 0);
+          filtered = filtered.filter(p => stockOf(p) === 0);
           break;
         case 'medium_stock':
-          filtered = filtered.filter(p => (p.stock_available || 0) >= 10 && (p.stock_available || 0) < 50);
+          filtered = filtered.filter(p => stockOf(p) >= 10 && stockOf(p) < 50);
           break;
       }
     }
@@ -235,8 +252,9 @@ export default function InventoryPage() {
     setStockAdjustment({
       productId: product.id,
       productName: product.name,
-      currentStock: product.stock_available || 0,
+      currentStock: stockOf(product),
       adjustment: 0,
+      adjustmentText: '',
       reason: ''
     });
     setAdjustmentOpen(true);
@@ -256,17 +274,11 @@ export default function InventoryPage() {
         return;
       }
 
-      const { error } = await supabase
-        .from('products')
-        .update({ 
-          stock_available: newStock,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', stockAdjustment.productId);
-
-      if (error) throw error;
-
-      // In a real app, you'd also log this adjustment to a stock_adjustments table
+      if (!user?.id) throw new Error('Not signed in');
+      // Through the stock ledger: products.stock_available is a rollup of inventory_stock
+      // and a direct write is undone by the next sale. This also records the adjustment
+      // (with its reason) on Stock Adjustments.
+      await setProductStock(supabase as any, user.id, stockAdjustment.productId, newStock, stockAdjustment.reason.trim());
       toast.success('Stock adjusted successfully');
       setAdjustmentOpen(false);
       fetchProducts();
@@ -281,22 +293,15 @@ export default function InventoryPage() {
       const product = products.find(p => p.id === productId);
       if (!product) return;
 
-      const newStock = (product.stock_available || 0) + adjustment;
-      
+      const newStock = stockOf(product) + adjustment;
+
       if (newStock < 0) {
         toast.error('Stock cannot be negative');
         return;
       }
 
-      const { error } = await supabase
-        .from('products')
-        .update({ 
-          stock_available: newStock,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', productId);
-
-      if (error) throw error;
+      if (!user?.id) throw new Error('Not signed in');
+      await setProductStock(supabase as any, user.id, productId, newStock, `Quick ${adjustment > 0 ? 'increase' : 'decrease'} on Inventory page`);
 
       toast.success(`Stock ${adjustment > 0 ? 'increased' : 'decreased'} successfully`);
       fetchProducts();
@@ -306,12 +311,54 @@ export default function InventoryPage() {
     }
   };
 
+  /**
+   * Export whatever the table is currently showing, so the file matches what the user
+   * filtered to. Uses buildCsv for formula-injection neutralisation and a UTF-8 BOM,
+   * which is what makes ₹ and Indic product names survive Excel on Windows.
+   */
+  const handleExport = () => {
+    const rows = filteredProducts.length > 0 ? filteredProducts : products;
+
+    if (rows.length === 0) {
+      toast.error('Nothing to export');
+      return;
+    }
+
+    const header = [
+      'Product', 'Category', 'Unit', 'Price', 'Stock', 'Stock Value', 'Status',
+    ];
+    const body = rows.map(p => [
+      p.name,
+      p.category,
+      p.unit,
+      p.price,
+      stockOf(p),
+      Number(p.price || 0) * stockOf(p),
+      p.isActive === false ? 'Inactive' : 'Active',
+    ]);
+
+    const csv = buildCsv([header, ...body]);
+    const stamp = new Date().toISOString().slice(0, 10);
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `inventory_${stamp}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    toast.success(`Exported ${rows.length} product${rows.length === 1 ? '' : 's'}`);
+  };
+
   const getLowStockProducts = () => {
-    return products.filter(p => (p.stock_available || 0) > 0 && (p.stock_available || 0) < 10);
+    return products.filter(p => stockOf(p) > 0 && stockOf(p) < 10);
   };
 
   const getOutOfStockProducts = () => {
-    return products.filter(p => (p.stock_available || 0) === 0);
+    return products.filter(p => stockOf(p) === 0);
   };
 
   if (loading) {
@@ -342,15 +389,20 @@ export default function InventoryPage() {
             <Button
               variant="outlined"
               startIcon={<Download />}
+              onClick={handleExport}
+              disabled={products.length === 0}
             >
               Export
             </Button>
-            <Button
-              variant="outlined"
-              startIcon={<Upload />}
-            >
-              Import
-            </Button>
+            {/* No import pipeline is wired to this screen yet. Shown disabled with a
+                reason rather than as a button that silently does nothing. */}
+            <Tooltip title="Bulk import isn't available yet">
+              <span>
+                <Button variant="outlined" startIcon={<Upload />} disabled>
+                  Import
+                </Button>
+              </span>
+            </Tooltip>
             <Button
               variant="outlined"
               startIcon={<Refresh />}
@@ -572,6 +624,7 @@ export default function InventoryPage() {
                             <IconButton
                               size="small"
                               onClick={() => handleQuickAdjustment(product.id, -1)}
+                              aria-label="Decrease stock by 1"
                               disabled={product.stock === 0}
                               color="error"
                             >
@@ -580,6 +633,7 @@ export default function InventoryPage() {
                             <IconButton
                               size="small"
                               onClick={() => handleStockAdjustment(product)}
+                              aria-label="Adjust stock"
                               color="primary"
                             >
                               <Edit fontSize="small" />
@@ -587,6 +641,7 @@ export default function InventoryPage() {
                             <IconButton
                               size="small"
                               onClick={() => handleQuickAdjustment(product.id, 1)}
+                              aria-label="Increase stock by 1"
                               color="success"
                             >
                               <Add fontSize="small" />
@@ -758,12 +813,15 @@ export default function InventoryPage() {
                 fullWidth
                 label="Adjustment"
                 type="number"
-                value={stockAdjustment.adjustment}
+                value={stockAdjustment.adjustmentText ?? String(stockAdjustment.adjustment)}
+                inputProps={{ step: 'any' }}
                 onChange={(e) => setStockAdjustment(prev => ({
                   ...prev,
-                  adjustment: parseInt(e.target.value) || 0
+                  adjustmentText: e.target.value,
+                  // parseFloat: stock is fractional (kg, litres); parseInt dropped 0.5.
+                  adjustment: Number.isFinite(parseFloat(e.target.value)) ? parseFloat(e.target.value) : 0
                 }))}
-                helperText={`New stock will be: ${stockAdjustment.currentStock + stockAdjustment.adjustment}`}
+                helperText={`Use a minus sign to remove stock. New stock will be: ${Math.round((stockAdjustment.currentStock + stockAdjustment.adjustment) * 1000) / 1000}`}
                 sx={{ mb: 2 }}
               />
               
@@ -788,7 +846,7 @@ export default function InventoryPage() {
             <Button
               variant="contained"
               onClick={handleSaveAdjustment}
-              disabled={!stockAdjustment.reason.trim()}
+              disabled={!stockAdjustment.reason.trim() || stockAdjustment.adjustment === 0}
             >
               Save Adjustment
             </Button>

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Data Import/Export Service
  * 
@@ -14,6 +13,8 @@
 
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import { formatDate } from '@/lib/utils/formatting';
+import { readSheetObjects } from '@/lib/utils/excel';
+import { buildCsv } from '@/lib/utils/csv';
 
 // ============================================================================
 // Types and Interfaces
@@ -446,43 +447,20 @@ export class DataImportService {
    */
   private async parseExcel(file: File, options: ImportOptions): Promise<ParsedData> {
     try {
-      // Dynamic import of xlsx library
-      // @ts-ignore - xlsx is an optional dependency
-      const XLSX = await import('xlsx');
-      
       const arrayBuffer = await file.arrayBuffer();
-      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
 
-      // Get sheet
-      const sheetName = options.sheet_name || workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[sheetName];
-
-      if (!worksheet) {
-        throw new ApiError(
-          ErrorCode.VALIDATION_ERROR,
-          `Sheet not found: ${sheetName}`
-        );
-      }
-
-      // Convert to JSON
-      const jsonData = XLSX.utils.sheet_to_json(worksheet, {
-        header: options.has_header ? undefined : 1,
-        defval: null,
-        blankrows: false,
+      const { sheetName, headers, rows } = await readSheetObjects(arrayBuffer, {
+        sheet: options.sheet_name,
+        hasHeader: options.has_header !== false,
+        maxRows: options.max_rows,
       });
 
-      if (jsonData.length === 0) {
-        throw new ApiError(ErrorCode.VALIDATION_ERROR, 'Sheet is empty');
+      if (rows.length === 0) {
+        throw new ApiError(
+          ErrorCode.VALIDATION_ERROR,
+          `Sheet "${sheetName}" contains no data rows`
+        );
       }
-
-      // Extract headers
-      const headers = options.has_header
-        ? Object.keys(jsonData[0] as Record<string, any>)
-        : Object.keys(jsonData[0] as Record<string, any>).map((_, i) => `Column${i + 1}`);
-
-      // Apply max rows limit
-      const maxRows = options.max_rows || jsonData.length;
-      const rows = jsonData.slice(0, maxRows) as Array<Record<string, any>>;
 
       return {
         headers,
@@ -499,7 +477,9 @@ export class DataImportService {
       }
       throw new ApiError(
         ErrorCode.VALIDATION_ERROR,
-        'Failed to parse Excel file. Make sure xlsx library is installed.'
+        `Failed to parse Excel file: ${
+          error instanceof Error ? error.message : 'unrecognised or corrupt workbook'
+        }`
       );
     }
   }
@@ -910,7 +890,7 @@ export class DataImportService {
   generateTemplate(entityType: ImportEntityType): Blob {
     const mapping = this.getMapping(entityType);
     const headers = mapping.columns.map(col => col.source_column);
-    const csv = headers.join(',') + '\n';
+    const csv = buildCsv([headers]);
 
     return new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   }
@@ -935,27 +915,19 @@ export class DataImportService {
    * Requirement 14.8: Implement error reporting
    */
   exportErrors(errors: ImportValidationError[]): Blob {
-    let csv = 'Row,Column,Field,Value,Error,Severity\n';
-
-    errors.forEach(error => {
-      const row = [
+    // Error rows echo user-supplied cell values; buildCsv quotes them and
+    // neutralises spreadsheet formulas (=, +, -, @ ...).
+    const csv = buildCsv([
+      ['Row', 'Column', 'Field', 'Value', 'Error', 'Severity'],
+      ...errors.map(error => [
         error.row,
         error.column || '',
         error.field || '',
         error.value !== undefined ? String(error.value) : '',
         error.error,
         error.severity,
-      ];
-
-      csv += row.map(val => {
-        const str = String(val);
-        if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-          return `"${str.replace(/"/g, '""')}"`;
-        }
-        return str;
-      }).join(',') + '\n';
-    });
-
+      ]),
+    ]);
     return new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   }
 

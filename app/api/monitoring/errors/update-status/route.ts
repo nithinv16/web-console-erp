@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Update Error Status API
  * 

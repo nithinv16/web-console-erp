@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Benchmarking Suite for AWS AI Services
  * 

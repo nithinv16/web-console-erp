@@ -10,6 +10,8 @@
 
 import { supabase } from '@/lib/supabase';
 import { BaseService } from './base';
+import { nextDocumentNumberForCurrentUser } from '@/lib/services/document-number';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 export interface RateContract {
   id: string;
@@ -95,23 +97,9 @@ export class RateContractService extends BaseService {
    * Generate next contract number
    */
   private async generateContractNumber(): Promise<string> {
-    const { data, error } = await supabase
-      .from('rate_contracts')
-      .select('contract_number')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
-
-    if (error && error.code !== 'PGRST116') {
-      throw this.handleError(error);
-    }
-
-    if (!data) {
-      return 'RC-0001';
-    }
-
-    const lastNumber = parseInt(data.contract_number.split('-')[1] || '0');
-    return `RC-${String(lastNumber + 1).padStart(4, '0')}`;
+    // Atomic per-seller, per-financial-year sequence; the seller is the
+    // signed-in user (erp_next_document_number checks p_seller_id = auth.uid()).
+    return nextDocumentNumberForCurrentUser(supabase, 'rate_contract', 'RC');
   }
 
   /**
@@ -425,8 +413,8 @@ export class RateContractService extends BaseService {
         .select('rate')
         .eq('rate_contract_id', contractId)
         .eq('product_id', productId)
-        .or(`minimum_quantity.is.null,minimum_quantity.lte.${quantity}`)
-        .or(`maximum_quantity.is.null,maximum_quantity.gte.${quantity}`)
+        .or(`minimum_quantity.is.null,minimum_quantity.lte.${escapeOrValue(quantity)}`)
+        .or(`maximum_quantity.is.null,maximum_quantity.gte.${escapeOrValue(quantity)}`)
         .order('rate', { ascending: true })
         .limit(1)
         .single();

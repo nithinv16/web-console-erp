@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Reconciliation Audit Trail Service
  * 
@@ -17,13 +16,12 @@
  * - Enable rollback and correction tracking
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { buildCsv } from '@/lib/utils/csv';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // =====================================================
 // TYPE DEFINITIONS
@@ -688,11 +686,12 @@ export class ReconciliationAuditTrailService {
     companyId: string;
   }): Promise<AuditLogEntry[]> {
     try {
+      const safeTransactionId = sanitizePostgRestFilterValue(params.transactionId);
       const { data, error } = await supabase
         .from('reconciliation_audit_log')
         .select('*')
         .eq('company_id', params.companyId)
-        .or(`source_transaction_id.eq.${params.transactionId},target_transaction_id.eq.${params.transactionId}`)
+        .or(`source_transaction_id.eq.${safeTransactionId},target_transaction_id.eq.${safeTransactionId}`)
         .order('performed_at', { ascending: true });
 
       if (error) {
@@ -773,12 +772,9 @@ export class ReconciliationAuditTrailService {
       entry.notes || '',
     ]);
 
-    const csvContent = [
-      headers.join(','),
-      ...rows.map(row => row.map(cell => `"${cell}"`).join(',')),
-    ].join('\n');
-
-    return csvContent;
+    // Quoting alone does not stop a spreadsheet evaluating a leading = + - @ as a
+    // formula, and these rows include free-text reason/notes fields.
+    return buildCsv([headers, ...rows]);
   }
 }
 

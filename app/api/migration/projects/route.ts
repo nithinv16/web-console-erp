@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
 
     if (error) {
       console.error('Error fetching projects:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: publicErrorMessage(error, 'Request failed') }, { status: 500 });
     }
 
     return NextResponse.json(projects);
@@ -93,7 +93,7 @@ export async function POST(request: NextRequest) {
 
     if (error) {
       console.error('Error creating project:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: publicErrorMessage(error, 'Request failed') }, { status: 500 });
     }
 
     // Create initial snapshot

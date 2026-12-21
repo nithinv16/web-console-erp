@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * CDN Manager Service
  * 
@@ -250,14 +249,17 @@ export class CDNManagerService {
     totalSize: number
     bandwidth: number
     requests: number
+    /** true: no CDN analytics source, numbers are not measurements */
+    insufficientData?: boolean
   }> {
-    // This would integrate with your CDN provider's analytics API
-    // For now, return mock data
+    // No CDN analytics integration: report zeros explicitly flagged as
+    // unavailable rather than as measured values.
     return {
       totalAssets: 0,
       totalSize: 0,
       bandwidth: 0,
       requests: 0,
+      insufficientData: true,
     }
   }
 }

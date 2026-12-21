@@ -19,6 +19,7 @@ import {
 import { useForm, Controller } from 'react-hook-form'
 import { warehouseService, type WarehouseWithUtilization } from '@/lib/services/warehouse'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import toast from 'react-hot-toast'
 
 interface WarehouseFormProps {
@@ -41,6 +42,9 @@ interface WarehouseFormData {
 
 export function WarehouseForm({ warehouse, onClose }: WarehouseFormProps) {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(false)
 
   const {
@@ -63,7 +67,7 @@ export function WarehouseForm({ warehouse, onClose }: WarehouseFormProps) {
   })
 
   const onSubmit = async (data: WarehouseFormData) => {
-    if (!user?.company_id) {
+    if (!sellerId) {
       toast.error('Company ID not found')
       return
     }
@@ -72,7 +76,7 @@ export function WarehouseForm({ warehouse, onClose }: WarehouseFormProps) {
       setLoading(true)
 
       const warehouseData = {
-        company_id: user.company_id,
+        company_id: sellerId,
         code: data.code.trim(),
         name: data.name.trim(),
         address: {

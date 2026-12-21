@@ -1,0 +1,521 @@
+-- =============================================================================
+-- erp_create_invoice: support service / non-stock lines
+--
+-- Supersedes the definition in 20260916000002. Signature is UNCHANGED, so this is a
+-- true CREATE OR REPLACE and no dependent function needs touching.
+-- =============================================================================
+--
+-- WHY
+--
+-- The original body rejected any line without a product_id:
+--
+--     IF (v_elem ->> 'product_id') IS NULL THEN
+--         RAISE EXCEPTION 'Line % has no product_id'
+--
+-- That makes it unusable for the accounting invoice screen
+-- (app/erp/accounting/invoices/new/page.tsx), whose lines are free-text descriptions —
+-- professional fees, freight, labour, an ad-hoc charge. Those are ordinary GST supplies
+-- with an SAC code and no inventory behind them.
+--
+-- invoice_items.product_id is already nullable in the deployed schema, so the storage
+-- was always there; only the command refused it.
+--
+-- WHAT A SERVICE LINE MUST STILL SUPPLY
+--
+--   description  required — there is no product row to take a name from
+--   tax_rate     required — there is no products.tax_rate to fall back on, and the
+--                function does not guess a rate for anything
+--   hsn_code     optional but expected: a service carries an SAC code, which GSTR-1
+--                reports in the same field
+--
+-- AND WHAT IT DOES NOT DO
+--
+--   No stock movement. A service has no inventory, so the movement is skipped for that
+--   line only — a mixed invoice with both goods and services moves stock for the goods
+--   and not the services. This is per line, not per invoice.
+--
+-- Everything else is identical to 20260916000002: numbering, GST derivation, the offline
+-- auto-adjustment, idempotency, and the payment delegation.
+--
+-- Requires: 20260916000002 (and therefore 000000 and 000001). Idempotent.
+-- =============================================================================
+
+
+-- -----------------------------------------------------------------------------
+-- 0. Guard
+-- -----------------------------------------------------------------------------
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname='public' AND p.proname='erp_create_invoice') THEN
+        RAISE EXCEPTION 'erp_create_invoice is missing; apply 20260916000002 first';
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='invoice_items'
+                  AND column_name='product_id' AND is_nullable='NO') THEN
+        RAISE EXCEPTION 'invoice_items.product_id is NOT NULL; service lines cannot be stored';
+    END IF;
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION erp_create_invoice(
+    p_seller_id          UUID,
+    p_lines              JSONB,
+    p_customer_id        UUID        DEFAULT NULL,
+    p_supplier_id        UUID        DEFAULT NULL,
+    p_invoice_type       TEXT        DEFAULT 'sales',
+    p_supply_segment     TEXT        DEFAULT NULL,
+    p_is_interstate      BOOLEAN     DEFAULT NULL,
+    p_place_of_supply    TEXT        DEFAULT NULL,
+    p_invoice_date       DATE        DEFAULT NULL,
+    p_due_date           DATE        DEFAULT NULL,
+    p_payment_terms      TEXT        DEFAULT NULL,
+    p_notes              TEXT        DEFAULT NULL,
+    p_warehouse_id       UUID        DEFAULT NULL,
+    p_source_order_id    UUID        DEFAULT NULL,
+    p_apply_stock_movement BOOLEAN   DEFAULT NULL,
+    p_amount_paid        NUMERIC     DEFAULT 0,
+    p_payment_method     TEXT        DEFAULT NULL,
+    p_invoice_number     TEXT        DEFAULT NULL,
+    p_device_id          TEXT        DEFAULT NULL,
+    p_created_offline_at TIMESTAMPTZ DEFAULT NULL,
+    p_created_by         UUID        DEFAULT NULL,
+    p_request_id         TEXT        DEFAULT NULL)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_existing        JSONB;
+    v_invoice_id      UUID;
+    v_invoice_number  TEXT;
+    v_doc_type        TEXT;
+    v_prefix          TEXT;
+    v_period          TEXT;
+    v_invoice_date    DATE := COALESCE(p_invoice_date, CURRENT_DATE);
+    v_warehouse       UUID;
+    v_apply_stock     BOOLEAN;
+    v_is_offline      BOOLEAN := p_created_offline_at IS NOT NULL;
+    v_segment         TEXT;
+    v_pos             TEXT;
+    v_seller_state    TEXT;
+    v_interstate      BOOLEAN;
+    v_cust_state      TEXT;
+    v_cust_gstin      TEXT;
+
+    v_elem            JSONB;
+    v_product         RECORD;
+    v_product_id      UUID;
+    v_is_service      BOOLEAN;
+    v_sort            INTEGER := 0;
+
+    v_qty             NUMERIC(14,3);
+    v_price           NUMERIC(12,2);
+    v_disc_pct        NUMERIC(5,2);
+    v_gross           NUMERIC(14,2);
+    v_disc_amt        NUMERIC(14,2);
+    v_taxable         NUMERIC(14,2);
+    v_rate            NUMERIC(5,2);
+    v_rate_source     TEXT;
+    v_tax             NUMERIC(14,2);
+    v_cgst            NUMERIC(14,2);
+    v_sgst            NUMERIC(14,2);
+    v_igst            NUMERIC(14,2);
+    v_line_total      NUMERIC(14,2);
+    v_hsn             TEXT;
+    v_unit            TEXT;
+    v_label           TEXT;
+
+    v_sum_taxable     NUMERIC(15,2) := 0;
+    v_sum_disc        NUMERIC(15,2) := 0;
+    v_sum_cgst        NUMERIC(15,2) := 0;
+    v_sum_sgst        NUMERIC(15,2) := 0;
+    v_sum_igst        NUMERIC(15,2) := 0;
+    v_sum_gross       NUMERIC(15,2) := 0;
+    v_grand           NUMERIC(15,2);
+    v_rounded         NUMERIC(15,2);
+    v_round_off       NUMERIC(6,2);
+
+    v_shortfall       NUMERIC(14,3);
+    v_on_hand         NUMERIC(14,3);
+    v_adjustments     JSONB := '[]'::JSONB;
+    v_line_count      INTEGER := 0;
+    v_service_count   INTEGER := 0;
+    v_status          TEXT;
+    v_result          JSONB;
+BEGIN
+    PERFORM erp_assert_seller_owner(p_seller_id);
+
+    -- Idempotent replay, before any write, so a re-flushed offline queue returns the
+    -- original invoice instead of creating a second one.
+    IF p_request_id IS NOT NULL THEN
+        v_existing := erp_lookup_operation(p_seller_id, 'create_invoice', p_request_id);
+        IF v_existing IS NOT NULL THEN
+            RETURN v_existing || jsonb_build_object('idempotent_replay', TRUE);
+        END IF;
+    END IF;
+
+    IF p_lines IS NULL OR jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
+        RAISE EXCEPTION 'An invoice needs at least one line' USING ERRCODE = '22023';
+    END IF;
+
+    IF p_invoice_type NOT IN ('sales','purchase') THEN
+        RAISE EXCEPTION 'invoice_type must be sales or purchase, got %', p_invoice_type
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- Customer. Scalars rather than a RECORD: an unassigned RECORD cannot be referenced
+    -- later without erroring, and only the state and GSTIN are needed downstream.
+    IF p_customer_id IS NOT NULL THEN
+        SELECT c.state_code, c.gst_number
+          INTO v_cust_state, v_cust_gstin
+          FROM customers c
+         WHERE c.id = p_customer_id AND c.seller_id = p_seller_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Customer % not found for this seller', p_customer_id
+                USING ERRCODE = 'P0002';
+        END IF;
+    END IF;
+
+    -- Checked explicitly: this function is SECURITY DEFINER, so RLS does not apply to
+    -- its own statements and a guessed id would attach another seller's supplier.
+    IF p_supplier_id IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM suppliers
+                        WHERE id = p_supplier_id AND seller_id = p_seller_id) THEN
+            RAISE EXCEPTION 'Supplier % not found for this seller', p_supplier_id
+                USING ERRCODE = 'P0002';
+        END IF;
+    END IF;
+
+    -- b2b vs b2c follows the presence of a recipient GSTIN, exactly as GSTR-1 splits them.
+    v_segment := COALESCE(
+        p_supply_segment,
+        CASE WHEN NULLIF(TRIM(COALESCE(v_cust_gstin, '')), '') IS NOT NULL
+             THEN 'b2b' ELSE 'b2c' END);
+
+    IF v_segment NOT IN ('b2b','b2c','export','sez') THEN
+        RAISE EXCEPTION 'supply_segment must be b2b, b2c, export or sez, got %', v_segment
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- Place of supply and the interstate decision, derived here so no caller can produce
+    -- a wrong GST split.
+    v_seller_state := erp_seller_state_code(p_seller_id);
+
+    v_pos := COALESCE(
+        p_place_of_supply,
+        v_cust_state,
+        CASE WHEN v_cust_gstin ~ '^[0-9]{2}' THEN LEFT(v_cust_gstin, 2) END,
+        v_seller_state);
+
+    v_interstate := COALESCE(
+        p_is_interstate,
+        CASE WHEN v_seller_state IS NULL OR v_pos IS NULL THEN FALSE
+             ELSE v_pos <> v_seller_state END);
+
+    -- Stock moves unless this invoice bills an order that already shipped.
+    v_apply_stock := COALESCE(p_apply_stock_movement, p_source_order_id IS NULL);
+
+    IF v_apply_stock AND p_invoice_type = 'sales' THEN
+        v_warehouse := COALESCE(p_warehouse_id, erp_ensure_default_warehouse(p_seller_id));
+    END IF;
+
+    -- Each device gets its own series so two offline machines cannot collide.
+    v_doc_type := 'invoice' || COALESCE(':' || p_device_id, '');
+    v_prefix   := 'INV' || COALESCE('-' || p_device_id, '');
+    v_period   := to_char(v_invoice_date, 'YYYYMMDD');
+
+    IF p_invoice_number IS NOT NULL THEN
+        v_invoice_number := p_invoice_number;
+        PERFORM erp_reserve_document_number(
+            p_seller_id, v_doc_type, v_period,
+            COALESCE(NULLIF(regexp_replace(p_invoice_number, '^.*[^0-9]', ''), '')::BIGINT, 0));
+    ELSE
+        v_invoice_number := erp_next_document_number(p_seller_id, v_doc_type, v_prefix, v_period);
+    END IF;
+
+    INSERT INTO invoices (
+        seller_id, invoice_number, invoice_type, customer_id, supplier_id, source_order_id,
+        invoice_date, due_date, status, payment_terms, notes,
+        supply_segment, place_of_supply, payment_method,
+        device_id, created_offline_at, created_by,
+        subtotal, taxable_amount, discount_amount, tax_amount, total_amount, paid_amount)
+    VALUES (
+        p_seller_id, v_invoice_number, p_invoice_type, p_customer_id, p_supplier_id, p_source_order_id,
+        v_invoice_date, p_due_date, 'draft', p_payment_terms, p_notes,
+        v_segment, v_pos, p_payment_method,
+        p_device_id, p_created_offline_at, p_created_by,
+        0, 0, 0, 0, 0, 0)
+    RETURNING id INTO v_invoice_id;
+
+    FOR v_elem IN SELECT line FROM jsonb_array_elements(p_lines) AS t(line)
+    LOOP
+        v_sort := v_sort + 1;
+
+        v_product_id := NULLIF(v_elem ->> 'product_id', '')::UUID;
+        v_is_service := v_product_id IS NULL;
+
+        IF v_is_service THEN
+            -- A service line has no catalogue row, so the description IS the line and
+            -- there is nothing to fall back on for the rate.
+            v_label := NULLIF(TRIM(COALESCE(v_elem ->> 'description', '')), '');
+            IF v_label IS NULL THEN
+                RAISE EXCEPTION
+                    'Line %: a line with no product_id must carry a description', v_sort
+                    USING ERRCODE = '22023';
+            END IF;
+
+            v_hsn  := NULLIF(TRIM(COALESCE(v_elem ->> 'hsn_code', '')), '');
+            v_unit := NULLIF(TRIM(COALESCE(v_elem ->> 'unit', '')), '');
+            v_service_count := v_service_count + 1;
+        ELSE
+            SELECT * INTO v_product FROM products
+             WHERE id = v_product_id AND seller_id = p_seller_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Line %: product % does not belong to this seller',
+                    v_sort, v_product_id USING ERRCODE = 'P0002';
+            END IF;
+
+            v_label := COALESCE(NULLIF(TRIM(COALESCE(v_elem ->> 'description', '')), ''),
+                                v_product.name);
+            v_hsn   := COALESCE(NULLIF(TRIM(COALESCE(v_elem ->> 'hsn_code', '')), ''),
+                                v_product.hsn_code);
+            v_unit  := COALESCE(NULLIF(TRIM(COALESCE(v_elem ->> 'unit', '')), ''),
+                                v_product.unit);
+        END IF;
+
+        v_qty      := COALESCE(NULLIF(v_elem ->> 'quantity', '')::NUMERIC, 0);
+        v_price    := COALESCE(NULLIF(v_elem ->> 'unit_price', '')::NUMERIC,
+                               CASE WHEN v_is_service THEN NULL ELSE v_product.price END, 0);
+        v_disc_pct := COALESCE(NULLIF(v_elem ->> 'discount_percentage', '')::NUMERIC, 0);
+
+        IF v_qty <= 0 THEN
+            RAISE EXCEPTION 'Line % (%): quantity must be greater than 0', v_sort, v_label
+                USING ERRCODE = '22023';
+        END IF;
+        IF v_price < 0 THEN
+            RAISE EXCEPTION 'Line % (%): unit_price cannot be negative', v_sort, v_label
+                USING ERRCODE = '22023';
+        END IF;
+
+        -- Rate: caller-supplied wins (that is how an offline client passes a rate from
+        -- its local cache), then the catalogue. Never guessed.
+        IF NULLIF(v_elem ->> 'tax_rate', '') IS NOT NULL THEN
+            v_rate := (v_elem ->> 'tax_rate')::NUMERIC;
+            v_rate_source := COALESCE(NULLIF(v_elem ->> 'tax_rate_source', ''), 'manual');
+        ELSIF NOT v_is_service AND v_product.tax_rate IS NOT NULL THEN
+            v_rate := v_product.tax_rate;
+            v_rate_source := 'product';
+        ELSIF v_is_service THEN
+            RAISE EXCEPTION
+                'Line % (%): a service line must carry an explicit tax_rate; there is no '
+                'product to read one from.', v_sort, v_label
+                USING ERRCODE = '22023';
+        ELSE
+            RAISE EXCEPTION
+                'Line % (%): no tax rate. Set products.tax_rate or pass tax_rate on the line.',
+                v_sort, v_label USING ERRCODE = '22023';
+        END IF;
+
+        IF v_rate < 0 THEN
+            RAISE EXCEPTION 'Line % (%): tax_rate cannot be negative', v_sort, v_label
+                USING ERRCODE = '22023';
+        END IF;
+
+        -- An unregistered seller cannot collect GST; a bill of supply carries none.
+        -- Refused rather than silently zeroed, because a 0 that should have been 18 is
+        -- indistinguishable from a genuinely exempt line once the invoice is issued.
+        IF v_rate > 0 AND v_seller_state IS NULL THEN
+            RAISE EXCEPTION
+                'Line % (%): seller has no GSTIN on seller_details, so GST cannot be '
+                'charged (line tax rate is %). Add the GSTIN, or set the tax rate to 0 '
+                'for an exempt supply.',
+                v_sort, v_label, v_rate
+                USING ERRCODE = '42501';
+        END IF;
+
+        -- Money, rounded to paise at each step so the stored line values add up to the
+        -- stored header totals exactly.
+        v_gross    := ROUND(v_qty * v_price, 2);
+        v_disc_amt := ROUND(v_gross * v_disc_pct / 100.0, 2);
+        v_taxable  := v_gross - v_disc_amt;
+        v_tax      := ROUND(v_taxable * v_rate / 100.0, 2);
+
+        IF v_interstate THEN
+            v_igst := v_tax; v_cgst := 0; v_sgst := 0;
+        ELSE
+            -- Halve, then give the odd paisa to CGST so cgst + sgst = tax exactly.
+            v_sgst := ROUND(v_tax / 2.0, 2);
+            v_cgst := v_tax - v_sgst;
+            v_igst := 0;
+        END IF;
+
+        v_line_total := v_taxable + v_tax;
+
+        INSERT INTO invoice_items (
+            invoice_id, product_id, description, hsn_code, unit,
+            quantity, unit_price, discount_percentage, discount_amount,
+            taxable_amount, tax_rate, tax_amount,
+            cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount,
+            total_amount, sort_order, tax_rate_source)
+        VALUES (
+            v_invoice_id, v_product_id, v_label, v_hsn, v_unit,
+            v_qty, v_price, v_disc_pct, v_disc_amt,
+            v_taxable, v_rate, v_tax,
+            CASE WHEN v_interstate THEN 0 ELSE v_rate / 2 END, v_cgst,
+            CASE WHEN v_interstate THEN 0 ELSE v_rate / 2 END, v_sgst,
+            CASE WHEN v_interstate THEN v_rate ELSE 0 END, v_igst,
+            v_line_total, v_sort, v_rate_source);
+
+        v_sum_gross   := v_sum_gross   + v_gross;
+        v_sum_disc    := v_sum_disc    + v_disc_amt;
+        v_sum_taxable := v_sum_taxable + v_taxable;
+        v_sum_cgst    := v_sum_cgst    + v_cgst;
+        v_sum_sgst    := v_sum_sgst    + v_sgst;
+        v_sum_igst    := v_sum_igst    + v_igst;
+        v_line_count  := v_line_count + 1;
+
+        -- Stock, for goods only. A service has no inventory, so the movement is skipped
+        -- for that line alone: a mixed invoice moves stock for its goods and not its
+        -- services.
+        IF v_apply_stock AND p_invoice_type = 'sales' AND NOT v_is_service THEN
+            SELECT quantity INTO v_on_hand FROM inventory_stock
+             WHERE seller_id = p_seller_id AND product_id = v_product_id
+               AND warehouse_id = v_warehouse
+             FOR UPDATE;
+
+            v_shortfall := v_qty - COALESCE(v_on_hand, 0);
+
+            IF v_shortfall > 0 THEN
+                IF NOT v_is_offline THEN
+                    RAISE EXCEPTION 'Line % (%): only % in stock, invoice needs %',
+                        v_sort, v_label, COALESCE(v_on_hand, 0), v_qty
+                        USING ERRCODE = '23514';
+                END IF;
+
+                -- Bill already issued on the device; cover the gap and record why.
+                --
+                -- 'in', NOT 'adjustment': erp_apply_stock_movement treats every type
+                -- except 'in' as outbound, so 'adjustment' would subtract the shortfall
+                -- and then raise 23514. reference_type is what marks this a variance.
+                PERFORM erp_apply_stock_movement(
+                    p_seller_id, v_product_id, v_warehouse, 'in', v_shortfall,
+                    v_product.price, 'offline_invoice_adjustment', v_invoice_id, NULL, NULL,
+                    format('Auto-adjustment: invoice %s raised offline for %s %s, only %s on hand',
+                           v_invoice_number, v_qty, COALESCE(v_unit,'units'),
+                           COALESCE(v_on_hand, 0)),
+                    p_created_by, 0);
+
+                v_adjustments := v_adjustments || jsonb_build_object(
+                    'product_id', v_product_id,
+                    'product_name', v_label,
+                    'shortfall', v_shortfall,
+                    'on_hand_before', COALESCE(v_on_hand, 0));
+            END IF;
+
+            PERFORM erp_apply_stock_movement(
+                p_seller_id, v_product_id, v_warehouse, 'out', v_qty,
+                NULL, 'invoice', v_invoice_id, NULL, NULL,
+                'Sold on invoice ' || v_invoice_number, p_created_by, 0);
+        END IF;
+    END LOOP;
+
+    -- round_off is the difference to the nearest rupee, which is how an Indian invoice
+    -- presents the payable amount.
+    v_grand     := v_sum_taxable + v_sum_cgst + v_sum_sgst + v_sum_igst;
+    v_rounded   := ROUND(v_grand, 0);
+    v_round_off := v_rounded - v_grand;
+
+    UPDATE invoices
+       SET subtotal        = v_sum_gross,
+           taxable_amount  = v_sum_taxable,
+           discount_amount = v_sum_disc,
+           cgst_amount     = v_sum_cgst,
+           sgst_amount     = v_sum_sgst,
+           igst_amount     = v_sum_igst,
+           tax_amount      = v_sum_cgst + v_sum_sgst + v_sum_igst,
+           round_off       = v_round_off,
+           total_amount    = v_rounded,
+           status          = CASE WHEN p_invoice_type = 'purchase' THEN 'draft' ELSE 'sent' END,
+           updated_at      = NOW()
+     WHERE id = v_invoice_id AND seller_id = p_seller_id;
+
+    -- Payment delegated to the existing command so numbering, the paid/partial
+    -- transition and the balance update stay in one implementation.
+    IF COALESCE(p_amount_paid, 0) > 0 THEN
+        PERFORM erp_record_payment(
+            p_seller_id, v_invoice_id, LEAST(p_amount_paid, v_rounded), p_payment_method,
+            v_invoice_date, NULL, 'Collected with invoice ' || v_invoice_number,
+            p_created_by,
+            CASE WHEN p_request_id IS NULL THEN NULL ELSE p_request_id || ':payment' END);
+    END IF;
+
+    SELECT status INTO v_status FROM invoices WHERE id = v_invoice_id;
+
+    v_result := jsonb_build_object(
+        'invoice_id',        v_invoice_id,
+        'invoice_number',    v_invoice_number,
+        'invoice_type',      p_invoice_type,
+        'supply_segment',    v_segment,
+        'place_of_supply',   v_pos,
+        'seller_state_code', v_seller_state,
+        'is_interstate',     v_interstate,
+        'line_count',        v_line_count,
+        'service_line_count', v_service_count,
+        'taxable_amount',    v_sum_taxable,
+        'cgst_amount',       v_sum_cgst,
+        'sgst_amount',       v_sum_sgst,
+        'igst_amount',       v_sum_igst,
+        'round_off',         v_round_off,
+        'total_amount',      v_rounded,
+        'status',            v_status,
+        'stock_applied',     v_apply_stock AND p_invoice_type = 'sales',
+        'warehouse_id',      v_warehouse,
+        'stock_adjustments', v_adjustments,
+        'created_offline',   v_is_offline);
+
+    IF p_request_id IS NOT NULL THEN
+        INSERT INTO erp_operation_log (seller_id, operation, request_id, result)
+        VALUES (p_seller_id, 'create_invoice', p_request_id, v_result)
+        ON CONFLICT (seller_id, operation, request_id) DO NOTHING;
+    END IF;
+
+    RETURN v_result;
+END;
+$$;
+
+COMMENT ON FUNCTION erp_create_invoice IS
+    'Single transactional entry point for invoice creation. Lines with a product_id move '
+    'stock; lines without one are service/charge lines that must carry a description and '
+    'an explicit tax_rate and move no stock. Idempotent by p_request_id.';
+
+
+-- -----------------------------------------------------------------------------
+-- Grants are unchanged by CREATE OR REPLACE, but reapplied so this migration is
+-- self-sufficient if the function was ever recreated by hand.
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE v_fn TEXT;
+BEGIN
+    FOR v_fn IN
+        SELECT p.oid::regprocedure::TEXT
+          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public' AND p.proname = 'erp_create_invoice'
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_fn);
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM anon', v_fn); END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated', v_fn); END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', v_fn); END IF;
+    END LOOP;
+END;
+$$;
+
+DO $$
+BEGIN
+    RAISE NOTICE 'erp_create_invoice now accepts service lines (null product_id).';
+END;
+$$;

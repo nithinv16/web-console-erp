@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { PriceListManager } from '@/lib/services/pricing-engine';
 import { supabase } from '@/lib/supabase';
@@ -9,7 +8,7 @@ import { supabase } from '@/lib/supabase';
  */
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const body = await request.json();
@@ -23,7 +22,7 @@ export async function POST(
     }
 
     // Get all product prices for this price list
-    const productPrices = await PriceListManager.getProductPrices(params.id);
+    const productPrices = await PriceListManager.getProductPrices((await params).id);
 
     // Update each price
     const updates = productPrices.map(async (pp) => {

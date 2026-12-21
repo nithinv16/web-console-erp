@@ -18,6 +18,7 @@ from app.core.model_versioning import (
     ModelStage,
     ModelVersion
 )
+from app.core.security import validate_model_name
 
 router = APIRouter(prefix="/api/v1/models", tags=["Model Registry"])
 
@@ -131,8 +132,13 @@ async def register_model(
     tags: str = Form(default="{}"),
     description: str = Form(default="")
 ):
-    """Register a new model version"""
+    """Register a new model version.
+
+    Uploaded artifacts are stored only; they are never unpickled. The model manager loads
+    only files it saved itself (see app/core/security.py manifest).
+    """
     import json
+    validate_model_name(model_name)
     
     try:
         metrics_dict = json.loads(metrics)

@@ -1,5 +1,6 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
 import { Database } from '../../types/database'
+import { nextDocumentNumber } from '@/lib/services/document-number'
 
 export interface ChartOfAccount {
   id: string
@@ -356,12 +357,8 @@ export class AccountingApi {
     }
 
     // Generate entry number
-    const { count } = await this.supabase
-      .from('journal_entries')
-      .select('*', { count: 'exact', head: true })
-      .eq('company_id', data.company_id)
-    
-    const entryNumber = `JE${String((count || 0) + 1).padStart(6, '0')}`
+    // Atomic sequence; company_id resolves to the seller (auth user) id.
+    const entryNumber = await nextDocumentNumber(this.supabase, data.company_id, 'journal', 'JE')
 
     // Create journal entry
     const { data: entry, error: entryError } = await this.supabase

@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Product Integration Service
  * 
@@ -77,7 +78,7 @@ export class ProductIntegrationService {
         .eq('company_id', companyId)
 
       if (search) {
-        erpQuery = erpQuery.or(`name.ilike.%${search}%,sku.ilike.%${search}%,barcode.ilike.%${search}%`)
+        erpQuery = erpQuery.or(`name.ilike.%${sanitizePostgRestFilterValue(search)}%,sku.ilike.%${sanitizePostgRestFilterValue(search)}%,barcode.ilike.%${sanitizePostgRestFilterValue(search)}%`)
       }
       if (category) {
         erpQuery = erpQuery.eq('category_id', category)
@@ -126,7 +127,7 @@ export class ProductIntegrationService {
         .eq('seller_id', sellerId)
 
       if (search) {
-        sellerQuery = sellerQuery.or(`name.ilike.%${search}%,category.ilike.%${search}%`)
+        sellerQuery = sellerQuery.or(`name.ilike.%${sanitizePostgRestFilterValue(search)}%,category.ilike.%${sanitizePostgRestFilterValue(search)}%`)
       }
       if (category) {
         sellerQuery = sellerQuery.eq('category', category)
@@ -214,7 +215,12 @@ export class ProductIntegrationService {
       stock_available: erpProduct.current_stock || 0,
       unit: erpProduct.unit || 'piece',
       image_url: erpProduct.image_url || null,
+      // Keep both activation columns in step. The seller-facing product screens read
+      // `is_active`, while their add/edit forms read and write the `status` text column,
+      // so writing only one left synced products inconsistent between the two views.
+      // Normalised to the two values those forms understand rather than passed through.
       is_active: erpProduct.status === 'active',
+      status: erpProduct.status === 'active' ? 'active' : 'inactive',
       seller_id: sellerId,
       updated_at: new Date().toISOString()
     }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Fraud Detection Service
  * 
@@ -51,7 +50,7 @@ export interface GSTINValidation {
   reasons: string[];
   businessName?: string;
   registrationDate?: Date;
-  status?: 'active' | 'cancelled' | 'suspended';
+  status?: 'active' | 'cancelled' | 'suspended' | 'unverified';
 }
 
 export interface ShrinkageReport {
@@ -435,13 +434,12 @@ export class FraudDetection {
       return validation;
     }
 
-    // Check GST portal (mock - real implementation would call GST API)
-    // For now, we'll simulate validation
+    // No GST portal lookup is available: the registration status and legal
+    // name are unknown, so do not invent them.
     validation.valid = true;
     validation.risk = 'low';
-    validation.businessName = 'Sample Business Name';
-    validation.status = 'active';
-    validation.reasons.push('GSTIN format valid and not in fake list');
+    validation.status = 'unverified';
+    validation.reasons.push('GSTIN format valid and not in fake list (registration not verified with GST portal)');
 
     return validation;
   }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Combined Sales Register API Route
  * GET /api/sales-register
@@ -7,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { salesRegisterService } from '@/lib/services/sales-register';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
 
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        { error: publicErrorMessage(error, 'Request failed'), code: error.code },
         { status: error.code === ErrorCode.NOT_FOUND ? 404 : 400 }
       );
     }

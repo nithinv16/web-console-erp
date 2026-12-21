@@ -30,10 +30,14 @@ import {
 } from '@mui/icons-material';
 import { pushNotificationService } from '@/lib/services/push-notification';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import toast from 'react-hot-toast';
 
 export default function PushNotificationManager() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [isSupported, setIsSupported] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission>('default');
   const [isSubscribed, setIsSubscribed] = useState(false);
@@ -60,12 +64,12 @@ export default function PushNotificationManager() {
   };
 
   const checkSubscription = async () => {
-    if (!user?.id || !user?.company_id) return;
+    if (!user?.id || !sellerId) return;
 
     try {
       const subscribed = await pushNotificationService.isSubscribed(
         user.id,
-        user.company_id
+        sellerId
       );
       setIsSubscribed(subscribed);
     } catch (error) {
@@ -74,7 +78,7 @@ export default function PushNotificationManager() {
   };
 
   const handleToggleSubscription = async () => {
-    if (!user?.id || !user?.company_id) {
+    if (!user?.id || !sellerId) {
       toast.error('User not authenticated');
       return;
     }
@@ -85,12 +89,12 @@ export default function PushNotificationManager() {
     try {
       if (isSubscribed) {
         // Unsubscribe
-        await pushNotificationService.unsubscribe(user.id, user.company_id);
+        await pushNotificationService.unsubscribe(user.id, sellerId);
         setIsSubscribed(false);
         toast.success('Push notifications disabled');
       } else {
         // Subscribe
-        await pushNotificationService.subscribe(user.id, user.company_id);
+        await pushNotificationService.subscribe(user.id, sellerId);
         setIsSubscribed(true);
         toast.success('Push notifications enabled');
         
@@ -119,8 +123,8 @@ export default function PushNotificationManager() {
       if (perm === 'granted') {
         toast.success('Notification permission granted');
         // Automatically subscribe after permission granted
-        if (user?.id && user?.company_id) {
-          await pushNotificationService.subscribe(user.id, user.company_id);
+        if (user?.id && sellerId) {
+          await pushNotificationService.subscribe(user.id, sellerId);
           setIsSubscribed(true);
           pushNotificationService.registerDefaultHandlers();
         }
@@ -227,9 +231,9 @@ export default function PushNotificationManager() {
                 Notification permission has been denied. To enable push notifications, you need to:
               </Typography>
               <ol style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>
-                <li>Click the lock icon in your browser's address bar</li>
-                <li>Find "Notifications" in the permissions list</li>
-                <li>Change it to "Allow"</li>
+                <li>Click the lock icon in your browser&apos;s address bar</li>
+                <li>Find &quot;Notifications&quot; in the permissions list</li>
+                <li>Change it to &quot;Allow&quot;</li>
                 <li>Refresh this page</li>
               </ol>
             </Alert>

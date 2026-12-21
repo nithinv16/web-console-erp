@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Upcoming Tax Rate Changes API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxRateManager } from '@/lib/services/tax-rate-manager';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/tax/rates/upcoming-changes
@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }

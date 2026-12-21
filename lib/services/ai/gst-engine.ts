@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * GST Compliance Engine
  * 
@@ -14,6 +13,8 @@
  */
 
 import { RuleBasedAIService, AIPredictionInput, AIPredictionOutput } from './base-ai-service';
+import { NotConfiguredError } from '@/lib/utils/errors';
+import { isValidGSTINChecksum } from '@/lib/utils/gstin-validator';
 
 // ============================================================================
 // Types and Interfaces
@@ -27,7 +28,10 @@ export interface GSTTransaction {
   transactionId: string;
   type: 'sale' | 'purchase';
   transactionCategory: TransactionType;
+  /** The filer's own GSTIN (seller for sales, buyer for purchases). */
   gstin: string;
+  /** The other party's GSTIN: the customer for sales, the supplier for purchases. */
+  counterpartyGSTIN?: string;
   invoiceNumber: string;
   invoiceDate: Date;
   hsnCode: string;
@@ -607,6 +611,8 @@ export class GSTEngine extends RuleBasedAIService {
         type: transaction.type,
         transactionCategory,
         gstin: transaction.type === 'sale' ? transaction.sellerGSTIN : transaction.buyerGSTIN || '',
+        counterpartyGSTIN:
+          (transaction.type === 'sale' ? transaction.buyerGSTIN : transaction.sellerGSTIN) || undefined,
         invoiceNumber: transaction.invoiceNumber,
         invoiceDate: transaction.invoiceDate,
         hsnCode: transaction.hsnCode,
@@ -793,9 +799,9 @@ export class GSTEngine extends RuleBasedAIService {
       return { valid: false, error: '14th character must be Z' };
     }
 
-    // Check digit validation (15th character)
+    // Check digit validation (15th character): mod-36 checksum over the first 14
     const checkDigit = gstin.charAt(14);
-    if (!/^[0-9A-Z]$/.test(checkDigit)) {
+    if (!/^[0-9A-Z]$/.test(checkDigit) || !isValidGSTINChecksum(gstin)) {
       return { valid: false, error: 'Invalid check digit' };
     }
 
@@ -854,8 +860,10 @@ export class GSTR1Generator extends RuleBasedAIService {
 
       const { startDate, endDate } = this.parsePeriod(period);
       const transactions = this.gstEngine.getTransactionLog(startDate, endDate);
-      const salesTransactions = transactions.filter((t) => t.type === 'sale');
-
+      // Only this filer's own outward supplies
+      const salesTransactions = transactions.filter(
+        (t) => t.type === 'sale' && (!t.gstin || t.gstin === gstin)
+      );
       // Group transactions by category
       const b2b = this.generateB2BEntries(salesTransactions);
       const b2cl = this.generateB2CLEntries(salesTransactions);
@@ -894,15 +902,17 @@ export class GSTR1Generator extends RuleBasedAIService {
    * Generate B2B entries (registered customers)
    */
   private generateB2BEntries(transactions: GSTTransaction[]): GSTR1B2BEntry[] {
-    const b2bTransactions = transactions.filter((t) => t.transactionCategory === 'B2B');
-    
-    // Group by GSTIN
+    const b2bTransactions = transactions.filter(
+      (t) => t.transactionCategory === 'B2B' && Boolean(t.counterpartyGSTIN)
+    );
+    // Group by the customer's GSTIN (ctin), not the filer's own
     const groupedByGSTIN = new Map<string, GSTTransaction[]>();
     b2bTransactions.forEach((t) => {
-      if (!groupedByGSTIN.has(t.gstin)) {
-        groupedByGSTIN.set(t.gstin, []);
+      const ctin = t.counterpartyGSTIN as string;
+      if (!groupedByGSTIN.has(ctin)) {
+        groupedByGSTIN.set(ctin, []);
       }
-      groupedByGSTIN.get(t.gstin)!.push(t);
+      groupedByGSTIN.get(ctin)!.push(t);
     });
 
     const b2bEntries: GSTR1B2BEntry[] = [];
@@ -1609,53 +1619,22 @@ export class GSTPortalClient extends RuleBasedAIService {
    * Authenticate with GST portal
    * Requirements: 2.5, 10.4
    */
-  async authenticate(gstin: string, username: string, password: string): Promise<void> {
-    try {
-      // Authenticating with GST portal
-
-      // Step 1: Request OTP
-      await this.requestOTP(gstin, username);
-
-      // Step 2: User enters OTP (would be handled by UI)
-      // For now, we'll simulate this step
-
-      // Step 3: Verify OTP and get session token
-      // This would be implemented with actual API calls
-
-      // Authentication successful
-    } catch (error) {
-      // Authentication failed
-      throw error;
-    }
+  async authenticate(_gstin: string, _username: string, _password: string): Promise<void> {
+    throw GSTPortalClient.notConfigured();
   }
-
-  /**
-   * Request OTP for authentication
-   */
-  private async requestOTP(gstin: string, username: string): Promise<void> {
-    // Placeholder for actual API call
-    // OTP requested
-  }
-
   /**
    * Verify OTP and establish session
    */
-  async verifyOTP(gstin: string, otp: string): Promise<string> {
-    try {
-      // Verifying OTP
-
-      // Placeholder for actual API call
-      // In production, this would call the GST portal API
-      this.sessionToken = `session-${Date.now()}`;
-
-      // OTP verified successfully
-      return this.sessionToken;
-    } catch (error) {
-      // OTP verification failed
-      throw error;
-    }
+  async verifyOTP(_gstin: string, _otp: string): Promise<string> {
+    // No GSP/ASP integration exists; never fabricate a session token.
+    throw GSTPortalClient.notConfigured();
   }
-
+  private static notConfigured(): NotConfiguredError {
+    return new NotConfiguredError(
+      'GST portal integration is not configured; file returns and download GSTR-2A/2B on gst.gov.in',
+      { integration: 'gst_portal' }
+    );
+  }
   /**
    * File GSTR-1 return
    * Requirements: 2.5, 10.4
@@ -1675,86 +1654,18 @@ export class GSTPortalClient extends RuleBasedAIService {
   /**
    * File return with retry logic
    */
-  private async fileReturn(returnType: 'GSTR1' | 'GSTR3B', data: any): Promise<FilingStatus> {
-    let attempt = 0;
-
-    while (attempt < this.maxRetries) {
-      try {
-        // Filing return
-
-        // Validate session
-        if (!this.sessionToken) {
-          throw new Error('Not authenticated. Please authenticate first.');
-        }
-
-        // Placeholder for actual API call
-        // In production, this would call the GST portal API
-        const arn = `ARN-${Date.now()}`;
-
-        const status: FilingStatus = {
-          returnType,
-          period: data.period,
-          status: 'filed',
-          arn,
-          filedDate: new Date(),
-        };
-
-        // Return filed successfully
-        return status;
-      } catch (error) {
-        attempt++;
-        console.warn(`Filing attempt ${attempt} failed`, error);
-
-        if (attempt >= this.maxRetries) {
-          console.error(`Failed to file ${returnType} after ${this.maxRetries} attempts`, error);
-          return {
-            returnType,
-            period: data.period,
-            status: 'failed',
-            error: error instanceof Error ? error.message : 'Unknown error',
-          };
-        }
-
-        // Wait before retrying
-        await this.delayRetry(this.retryDelayMs * attempt);
-      }
-    }
-
-    throw new Error('Filing failed after maximum retries');
+  private async fileReturn(_returnType: 'GSTR1' | 'GSTR3B', _data: any): Promise<FilingStatus> {
+    // Never fabricate an ARN: filing must happen on gst.gov.in.
+    throw GSTPortalClient.notConfigured();
   }
-
   /**
    * Fetch GSTR-2A data from portal
    * Requirements: 2.4, 10.3
    */
-  async fetchGSTR2A(gstin: string, period: string): Promise<GSTR2AData> {
-    try {
-      // Fetching GSTR-2A from portal
-
-      // Validate session
-      if (!this.sessionToken) {
-        throw new Error('Not authenticated. Please authenticate first.');
-      }
-
-      // Placeholder for actual API call
-      // In production, this would call the GST portal API
-      const gstr2aData: GSTR2AData = {
-        gstin,
-        period,
-        b2b: [],
-        b2ba: [],
-        cdn: [],
-        cdna: [],
-      };
-
-      // GSTR-2A fetched successfully
-      return gstr2aData;
-    } catch (error) {
-      // Error fetching GSTR-2A
-      throw error;
-    }
+  async fetchGSTR2A(_gstin: string, _period: string): Promise<GSTR2AData> {
+    // Returning empty arrays would look like "no supplier invoices".
+    throw GSTPortalClient.notConfigured();
   }
-
   /**
    * Validate GSTIN with GST portal
    * Requirements: 2.6, 10.5
@@ -1774,19 +1685,15 @@ export class GSTPortalClient extends RuleBasedAIService {
         };
       }
 
-      // Placeholder for actual API call to GST portal
-      // In production, this would call the GST portal API to verify GSTIN
+      // Only the structure could be checked; registration status, legal
+      // name and address are unknown without a GST portal integration.
       const validation: GSTINValidation = {
         gstin,
         valid: true,
-        active: true,
-        businessName: 'Sample Business Name',
-        businessType: 'Regular',
-        registrationDate: '01-01-2020',
+        active: false,
         state: STATE_CODES[gstin.substring(0, 2)],
-        address: 'Sample Address',
+        error: 'Registration status not verified: GST portal integration is not configured',
       };
-
       // GSTIN validated successfully
       return validation;
     } catch (error) {

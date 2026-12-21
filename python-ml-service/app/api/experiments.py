@@ -10,6 +10,7 @@ import tempfile
 import os
 
 from app.core.model_versioning import experiment_tracker, lineage_tracker
+from app.core.security import sanitize_artifact_name
 
 router = APIRouter(prefix="/api/v1/experiments", tags=["Experiment Tracking"])
 
@@ -196,6 +197,8 @@ async def log_artifact(
     artifact_name: Optional[str] = None
 ):
     """Log an artifact for a run"""
+    # Validate the client-supplied name before touching disk (400 on failure, see main.py).
+    name = sanitize_artifact_name(artifact_name or artifact.filename or "")
     # Save uploaded file to temp location
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
         content = await artifact.read()
@@ -203,7 +206,6 @@ async def log_artifact(
         tmp_path = tmp.name
     
     try:
-        name = artifact_name or artifact.filename
         experiment_tracker.log_artifact(run_id, tmp_path, name)
         
         return {

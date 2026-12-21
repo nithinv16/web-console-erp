@@ -7,6 +7,7 @@
  * 
  * Requirements: 24.1, 24.6, 24.7
  */
+import { NotConfiguredError } from '@/lib/utils/errors';
 
 export interface SmartNotification {
   id: string;
@@ -163,7 +164,7 @@ export class NotificationManager {
 
       // Check if category is enabled
       if (!preferences.categories[notification.category]) {
-        console.log(`Notification category ${notification.category} disabled for user ${notification.userId}`);
+        console.log(`Notification category ${notification.category} disabled for this user`);
         return;
       }
 
@@ -172,13 +173,32 @@ export class NotificationManager {
         channel => preferences.channels[channel]
       );
 
+      const failedChannels: string[] = [];
+      let delivered = 0;
       for (const channel of enabledChannels) {
-        await this.sendThroughChannel(notification, channel);
+        try {
+          await this.sendThroughChannel(notification, channel);
+          delivered++;
+        } catch (channelError) {
+          failedChannels.push(channel);
+          console.warn(
+            `Notification ${notification.id} not delivered via ${channel}:`,
+            channelError instanceof Error ? channelError.message : channelError
+          );
+        }
       }
 
-      // Mark as sent
-      notification.sentAt = new Date();
-      await this.saveNotification(notification);
+      // Only mark as sent if some channel actually delivered it.
+      if (delivered > 0) {
+        notification.sentAt = new Date();
+        await this.saveNotification(notification);
+      }
+      if (failedChannels.length > 0 && delivered === 0) {
+        throw new NotConfiguredError(
+          `Notification not delivered: ${failedChannels.join(', ')} not configured`,
+          { notificationId: notification.id, channels: failedChannels }
+        );
+      }
 
     } catch (error) {
       console.error('Error sending notification:', error);
@@ -431,28 +451,24 @@ export class NotificationManager {
   }
 
   private async sendAppNotification(notification: SmartNotification): Promise<void> {
-    // In production, use push notification service
-    console.log('Sending app notification:', notification);
+    // In-app notifications are stored and read by the client.
     
     // Store in database for in-app notification center
     await this.saveNotification(notification);
   }
 
-  private async sendSMSNotification(notification: SmartNotification): Promise<void> {
-    // In production, integrate with SMS gateway (MSG91, Twilio, etc.)
-    console.log('Sending SMS notification:', notification);
+  // No SMS / WhatsApp / email provider is wired into this manager. These
+  // used to console.log the whole notification (incl. recipient data) and
+  // pretend delivery; they now fail so the caller knows nothing was sent.
+  private async sendSMSNotification(_notification: SmartNotification): Promise<void> {
+    throw new NotConfiguredError('SMS delivery is not configured', { channel: 'sms' });
   }
-
-  private async sendWhatsAppNotification(notification: SmartNotification): Promise<void> {
-    // In production, integrate with WhatsApp Business API
-    console.log('Sending WhatsApp notification:', notification);
+  private async sendWhatsAppNotification(_notification: SmartNotification): Promise<void> {
+    throw new NotConfiguredError('WhatsApp delivery is not configured for smart notifications', { channel: 'whatsapp' });
   }
-
-  private async sendEmailNotification(notification: SmartNotification): Promise<void> {
-    // In production, integrate with email service
-    console.log('Sending email notification:', notification);
+  private async sendEmailNotification(_notification: SmartNotification): Promise<void> {
+    throw new NotConfiguredError('Email delivery is not configured for smart notifications', { channel: 'email' });
   }
-
   private generateGroupSummary(notifications: SmartNotification[]): string {
     const count = notifications.length;
     const category = notifications[0].category;

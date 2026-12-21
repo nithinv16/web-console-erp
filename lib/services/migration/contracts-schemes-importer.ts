@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Contracts and Schemes Importer Service
  * 

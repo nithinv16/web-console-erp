@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Reactivate Suspended Subscription
  * POST /api/subscriptions/[id]/reactivate
@@ -14,7 +13,7 @@ import { subscriptionPaymentFailureHandler } from '@/lib/services/subscription-p
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -25,7 +24,7 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const subscriptionId = params.id;
+    const subscriptionId = (await params).id;
 
     // Verify user has access to this subscription
     const { data: subscriptionData, error: subError } = await supabase
@@ -79,7 +78,7 @@ export async function POST(
     return NextResponse.json(
       {
         error: 'Failed to reactivate subscription',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -29,6 +28,7 @@ import {
   Assessment,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { SalesAnalyticsService } from '@/lib/services/sales-analytics'
 import { createClient } from '@/lib/supabase'
 import {
@@ -77,6 +77,9 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'
 
 export default function SalesPipelinePage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tabValue, setTabValue] = useState(0)
@@ -95,13 +98,13 @@ export default function SalesPipelinePage() {
   const analyticsService = new SalesAnalyticsService(supabase)
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData()
     }
-  }, [user?.company_id, dateRange])
+  }, [sellerId, dateRange])
 
   const loadData = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
@@ -126,16 +129,16 @@ export default function SalesPipelinePage() {
         productsData,
         segmentsData,
       ] = await Promise.all([
-        analyticsService.getSalesPipeline(user.company_id, filters),
-        analyticsService.getConversionMetrics(user.company_id, filters),
-        analyticsService.getSalesForecast(user.company_id, 6),
-        analyticsService.getSalesRepPerformance(user.company_id, filters),
-        analyticsService.getSalesTrends(user.company_id, {
+        analyticsService.getSalesPipeline(sellerId, filters),
+        analyticsService.getConversionMetrics(sellerId, filters),
+        analyticsService.getSalesForecast(sellerId, 6),
+        analyticsService.getSalesRepPerformance(sellerId, filters),
+        analyticsService.getSalesTrends(sellerId, {
           ...filters,
           granularity: parseInt(dateRange) > 90 ? 'month' : 'day',
         }),
-        analyticsService.getTopProducts(user.company_id, { ...filters, limit: 10 }),
-        analyticsService.getCustomerSegments(user.company_id, filters),
+        analyticsService.getTopProducts(sellerId, { ...filters, limit: 10 }),
+        analyticsService.getCustomerSegments(sellerId, filters),
       ])
 
       setPipeline(pipelineData)

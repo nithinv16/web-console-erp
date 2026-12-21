@@ -127,16 +127,25 @@ export default function KeyboardNavigationGuide({
 
       {/* Modal */}
       {isOpen && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50"
-          onClick={() => setIsOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="keyboard-guide-title"
-        >
-          <div 
-            className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col"
-            onClick={(e) => e.stopPropagation()}
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          {/*
+            The click-outside target is a real <button> rather than a div with an
+            onClick: a non-interactive element carrying a mouse handler is
+            unreachable by keyboard (jsx-a11y/no-noninteractive-element-interactions).
+            As a button it is focusable and Enter/Space dismiss the guide too.
+            role="dialog" also belongs on the panel below, not on the backdrop.
+          */}
+          <button
+            type="button"
+            aria-label="Close keyboard guide"
+            onClick={() => setIsOpen(false)}
+            className="absolute inset-0 bg-black bg-opacity-50 cursor-default"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="keyboard-guide-title"
+            className="relative bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col"
           >
             {/* Header */}
             <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">

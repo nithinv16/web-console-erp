@@ -1,146 +1,130 @@
+/**
+ * Operational Intelligence works on the seller's own ERP data (seller_id = auth.uid()):
+ * customers are the retailers, invoices + payments are the credit book, DukaaOn app
+ * orders and invoices are the sales, field_visits are the visits, employees are the
+ * staff and inventory_stock is the stock. Nothing here is shared between sellers.
+ */
+
 export interface Retailer {
-  id: string
+  id: string // customers.id
   name: string
   owner: string
-  area: string
   phone: string
-  credit_limit: number
-  credit_days: number
-  segment: 'A' | 'B' | 'C'
-  archetype: 'reliable' | 'average' | 'risky'
-  since: string
+  area: string // derived from the address; 'No area' when unknown
+  credit_limit: number // 0 = no limit set
+  credit_days: number | null // parsed from payment_terms ('cash' = 0)
+  payment_terms: string
+  channel: 'app' | 'direct' // 'app' = DukaaOn buyer linked by retailer_profile_id
+  since: string // yyyy-mm-dd
+  notes: string
 }
 
-export interface Order {
+/** One sale: an issued sales invoice (credit notes negative) or an accepted app order not yet invoiced. */
+export interface Sale {
   id: string
-  retailer_id: string
+  retailer_id: string | null
+  date: string // yyyy-mm-dd
+  amount: number
+  source: 'invoice' | 'app_order'
+  ref: string
+  lines: Array<{ product_id: string; quantity: number }>
+}
+
+/** An issued sales invoice (not a credit note). */
+export interface Receivable {
+  id: string
+  number: string
+  retailer_id: string | null
+  invoice_date: string
+  due_date: string // falls back to invoice_date
+  total: number
+  balance: number // clamped at 0
+  settled: boolean
+  paid_date: string | null // last payment date once settled; null when open or unknown
+}
+
+export interface Payment {
+  id: string
+  retailer_id: string | null
+  invoice_id: string | null
+  amount: number
   date: string
-  amount: number
-  items: number
-  status: 'delivered' | 'pending' | 'cancelled'
-}
-
-export interface Invoice {
-  id: string
-  order_id: string
-  retailer_id: string
-  amount: number
-  issue_date: string
-  due_date: string
-  paid_date: string | null
-  paid_amount: number
-}
-
-export interface Rep {
-  id: string
-  name: string
-  phone: string
-  joined: string
-}
-
-export interface RouteBeat {
-  id: string
-  name: string
-  area: string
-  day: number
-  rep_id: string
-  retailer_ids: string[]
+  method: string
 }
 
 export interface Visit {
   id: string
-  date: string
-  route_id: string
-  rep_id: string
-  retailer_id: string
-  status: 'productive' | 'no_order' | 'missed'
+  retailer_id: string | null
+  date: string // local yyyy-mm-dd of check-in
+  check_in_at: string | null
+  check_out_at: string | null
+  purpose: string
+  outcome: string
+  notes: string
+  order_id: string | null
   order_amount: number
-  collected_amount: number
-  no_order_reason?: string
+  productive: boolean // a sales order is linked, or the outcome says an order was taken
+  source: 'field_app' | 'console'
+}
+
+export interface Staff {
+  id: string
+  name: string
+  designation: string
+  department: string
+  phone: string
 }
 
 export interface StockItem {
-  sku: string
+  product_id: string
   name: string
   category: string
-  warehouse: string
+  unit: string
   qty: number
-  unit_cost: number
-  mrp: number
-  avg_daily_sales: number
-  last_sold_days_ago: number
-  reorder_level: number
+  unit_cost: number // weighted average cost across warehouses
+  value: number
+  warehouses: number
+  sold30: number
+  avg_daily_sales: number // sold30 / 30
+  last_sold_days_ago: number | null // null = no sale in the history window (180 days)
+  active: boolean
 }
 
-export interface StockMovement {
-  id: string
-  sku: string
-  type: 'in' | 'out' | 'adjust'
-  qty: number
-  date: string
-  ref: string
-  warehouse: string
-}
-
-export interface Scheme {
-  id: string
-  name: string
-  type: 'qty_discount' | 'free_goods' | 'display' | 'cashback'
-  product_focus: string
-  start_date: string
-  end_date: string
-  budget: number
-  spent: number
-  target_count: number
-  participating_ids: string[]
-  baseline_sales: number
-  scheme_sales: number
-}
-
-export interface MarketSignal {
-  id: string
-  date: string
-  area: string
-  rep_id: string
-  type: 'competitor' | 'demand' | 'price' | 'stockout'
-  note: string
-  severity: 'low' | 'medium' | 'high'
-}
-
-export interface MemoryNote {
-  id: string
-  retailer_id: string
-  date: string
-  author: string
-  note: string
-  tag: 'preference' | 'credit' | 'complaint' | 'opportunity' | 'general'
+export interface PendingAppOrders {
+  count: number
+  amount: number
+  oldest: string | null
 }
 
 export interface OiDataset {
+  sellerId: string
   retailers: Retailer[]
-  orders: Order[]
-  invoices: Invoice[]
-  reps: Rep[]
-  routes: RouteBeat[]
+  sales: Sale[]
+  receivables: Receivable[]
+  payments: Payment[]
   visits: Visit[]
+  staff: Staff[]
   stock: StockItem[]
-  movements: StockMovement[]
-  schemes: Scheme[]
-  signals: MarketSignal[]
-  memories: MemoryNote[]
-  source: 'demo' | 'supabase'
+  pendingAppOrders: PendingAppOrders
+  loadedAt: number
 }
+
+export type Grade = 'Platinum' | 'Gold' | 'Silver' | 'Watch' | 'Risk' | 'New'
 
 export interface TrustScore {
   retailer_id: string
-  score: number
-  grade: 'Platinum' | 'Gold' | 'Silver' | 'Watch' | 'Risk'
-  on_time_rate: number
-  avg_delay_days: number
+  score: number | null // null = not enough history (grade 'New')
+  grade: Grade
+  on_time_rate: number | null
+  avg_delay_days: number | null
   order_consistency: number
-  credit_utilization: number
+  credit_utilization: number | null // null = no credit limit set
   outstanding: number
   overdue: number
   total_business_90d: number
+  orders_90d: number
   open_invoices: number
+  settled_invoices: number
+  last_sale: string | null
+  last_visit: string | null
 }

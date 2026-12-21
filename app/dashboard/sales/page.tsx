@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 /**
@@ -44,7 +43,7 @@ import {
   TrendingDown,
   ShoppingCart,
   People,
-  AttachMoney,
+  CurrencyRupee,
   Assessment,
 } from '@mui/icons-material'
 import {
@@ -65,6 +64,7 @@ import {
   AreaChart,
 } from 'recharts'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { SalesAnalyticsService } from '@/lib/services/sales-analytics'
 import { createClient } from '@/lib/supabase'
 import { formatCurrency, formatNumber } from '@/lib/utils/formatting'
@@ -95,6 +95,9 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'
 
 export default function SalesAnalyticsDashboard() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tabValue, setTabValue] = useState(0)
@@ -112,13 +115,13 @@ export default function SalesAnalyticsDashboard() {
   const [pipeline, setPipeline] = useState<any[]>([])
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadAnalytics()
     }
-  }, [user?.company_id, dateRange, granularity])
+  }, [sellerId, dateRange, granularity])
 
   const loadAnalytics = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
@@ -148,14 +151,14 @@ export default function SalesAnalyticsDashboard() {
         conversionData,
         pipelineData,
       ] = await Promise.all([
-        service.getSalesTrends(user.company_id, { ...filters, granularity }),
-        service.getTopProducts(user.company_id, { ...filters, limit: 10 }),
-        service.getTopProducts(user.company_id, { ...filters, limit: 10 }), // Will be replaced with customer query
-        service.getCustomerSegments(user.company_id, filters),
-        service.getSalesRepPerformance(user.company_id, filters),
-        service.getSalesForecast(user.company_id, 6),
-        service.getConversionMetrics(user.company_id, filters),
-        service.getSalesPipeline(user.company_id, filters),
+        service.getSalesTrends(sellerId, { ...filters, granularity }),
+        service.getTopProducts(sellerId, { ...filters, limit: 10 }),
+        service.getTopProducts(sellerId, { ...filters, limit: 10 }), // Will be replaced with customer query
+        service.getCustomerSegments(sellerId, filters),
+        service.getSalesRepPerformance(sellerId, filters),
+        service.getSalesForecast(sellerId, 6),
+        service.getConversionMetrics(sellerId, filters),
+        service.getSalesPipeline(sellerId, filters),
       ])
 
       setSalesTrends(trendsData)
@@ -266,7 +269,7 @@ export default function SalesAnalyticsDashboard() {
                     </Typography>
                   </Box>
                 </Box>
-                <AttachMoney sx={{ fontSize: 48, color: 'primary.main', opacity: 0.3 }} />
+                <CurrencyRupee sx={{ fontSize: 48, color: 'primary.main', opacity: 0.3 }} />
               </Box>
             </CardContent>
           </Card>

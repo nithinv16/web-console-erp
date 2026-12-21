@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Accounting Service
  * 
@@ -14,6 +13,7 @@
 
 import { createClient } from '@/lib/supabase';
 import type { Account, AccountType, AccountHierarchy, AccountBalance } from '@/types/erp';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 export interface CreateAccountInput {
   company_id: string;
@@ -82,7 +82,7 @@ export class AccountingService {
 
       if (filters?.search) {
         query = query.or(
-          `account_code.ilike.%${filters.search}%,account_name.ilike.%${filters.search}%`
+          `account_code.ilike.%${escapeOrValue(filters.search)}%,account_name.ilike.%${escapeOrValue(filters.search)}%`
         );
       }
 

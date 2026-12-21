@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -40,6 +39,7 @@ import {
   Description as DescriptionIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { createClient } from '@/lib/supabase';
 import { DocumentCategoryService } from '@/lib/services/document';
 import { DocumentTagService } from '@/lib/services/document-tags';
@@ -71,6 +71,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function DocumentSettingsPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const supabase = createClient();
   const [tabValue, setTabValue] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -94,20 +97,20 @@ export default function DocumentSettingsPage() {
   const templateService = new DocumentTemplateService(supabase);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData();
     }
-  }, [user?.company_id]);
+  }, [sellerId]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     try {
       setLoading(true);
       const [categoriesData, tagsData, templatesData] = await Promise.all([
-        categoryService.getCategoriesByCompany(user.company_id),
-        tagService.getTagsByCompany(user.company_id),
-        templateService.getTemplatesByCompany(user.company_id),
+        categoryService.getCategoriesByCompany(sellerId),
+        tagService.getTagsByCompany(sellerId),
+        templateService.getTemplatesByCompany(sellerId),
       ]);
 
       setCategories(categoriesData);
@@ -127,7 +130,7 @@ export default function DocumentSettingsPage() {
 
   // Category handlers
   const handleSaveCategory = async (categoryData: Partial<DocumentCategory>) => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     try {
       if (editingCategory) {
@@ -136,7 +139,7 @@ export default function DocumentSettingsPage() {
       } else {
         await categoryService.create({
           ...categoryData,
-          company_id: user.company_id,
+          company_id: sellerId,
         });
         toast.success('Category created successfully');
       }
@@ -164,7 +167,7 @@ export default function DocumentSettingsPage() {
 
   // Tag handlers
   const handleSaveTag = async (tagData: Partial<DocumentTag>) => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     try {
       if (editingTag) {
@@ -176,7 +179,7 @@ export default function DocumentSettingsPage() {
         toast.success('Tag updated successfully');
       } else {
         await tagService.createTag(
-          user.company_id,
+          sellerId,
           tagData.name!,
           tagData.color,
           tagData.description

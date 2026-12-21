@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Scheme Performance Reporting Service
  * 

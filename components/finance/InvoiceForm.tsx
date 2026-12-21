@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Box,
   Button,
@@ -37,6 +37,7 @@ import { ProductService } from '@/lib/services/product';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatCurrency } from '@/lib/utils/formatting';
 import { createClient } from '@/lib/supabase';
+import { newRequestId } from '@/lib/services/erp-rpc';
 
 interface InvoiceFormProps {
   invoiceType: 'sales' | 'purchase';
@@ -58,7 +59,14 @@ interface InvoiceLineItem {
 export default function InvoiceForm({ invoiceType, initialData, onSuccess }: InvoiceFormProps) {
   const router = useRouter();
   const { user } = useAuth();
+  // Seller-scoped tenancy: profiles has no company_id, the seller's own id is the scope.
+  const sellerId = user?.id ?? null;
   const [loading, setLoading] = useState(false);
+  // Re-entry guard: `loading` state lags a render behind a double click.
+  const submittingRef = useRef(false);
+  // One idempotency key per form session; renewed when the form changes or after a save.
+  const requestIdRef = useRef<string>(newRequestId('create_invoice'));
+  const formTouchedRef = useRef(false);
   const [customers, setCustomers] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
@@ -85,21 +93,30 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
   );
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadParties();
       loadProducts();
     }
-  }, [user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sellerId]);
+
+  useEffect(() => {
+    if (!formTouchedRef.current) {
+      formTouchedRef.current = true;
+      return;
+    }
+    requestIdRef.current = newRequestId('create_invoice');
+  }, [items, formData]);
 
   const loadParties = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       if (invoiceType === 'sales') {
-        const data = await customerService.getCustomers(user.company_id);
+        const data = await customerService.getCustomers(sellerId);
         setCustomers(data);
       } else {
-        const data = await supplierService.getSuppliers(user.company_id);
+        const data = await supplierService.getSuppliers(sellerId);
         setSuppliers(data);
       }
     } catch (error) {
@@ -108,12 +125,12 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
   };
 
   const loadProducts = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     try {
       const supabase = createClient();
       const productService = new ProductService(supabase);
-      const result = await productService.getProducts({ company_id: user.company_id });
+      const result = await productService.getProducts({ company_id: sellerId } as any);
       setProducts(result.products);
     } catch (error) {
       console.error('Error loading products:', error);
@@ -140,27 +157,36 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
     }
   };
 
-  const handleItemChange = (index: number, field: keyof InvoiceLineItem, value: any) => {
-    const newItems = [...items];
-    newItems[index] = { ...newItems[index], [field]: value };
-
-    // Recalculate amounts
-    const item = newItems[index];
-    const subtotal = item.quantity * item.unit_price;
-    
-    item.tax_amount = (subtotal * item.tax_rate) / 100;
-    item.total_amount = subtotal + item.tax_amount;
-
-    setItems(newItems);
+  const updateItemFields = (index: number, patch: Partial<InvoiceLineItem>) => {
+    setItems((prev) =>
+      prev.map((existing, i) => {
+        if (i !== index) return existing;
+        const item = { ...existing, ...patch };
+        // Indicative only; the server recomputes tax on save.
+        const subtotal = item.quantity * item.unit_price;
+        item.tax_amount = (subtotal * item.tax_rate) / 100;
+        item.total_amount = subtotal + item.tax_amount;
+        return item;
+      })
+    );
   };
 
+  const handleItemChange = (index: number, field: keyof InvoiceLineItem, value: any) => {
+    updateItemFields(index, { [field]: value } as Partial<InvoiceLineItem>);
+  };
+
+  // One combined update: five sequential handleItemChange calls each started from the same
+  // stale `items`, so only the last field survived.
   const handleProductSelect = (index: number, product: any) => {
     if (product) {
-      handleItemChange(index, 'product_id', product.id);
-      handleItemChange(index, 'product_name', product.name);
-      handleItemChange(index, 'description', product.name);
-      handleItemChange(index, 'unit_price', product.selling_price || 0);
-      handleItemChange(index, 'tax_rate', product.tax_rate || 0);
+      updateItemFields(index, {
+        product_id: product.id,
+        product_name: product.name,
+        description: product.name,
+        // products has `price`; there is no selling_price column.
+        unit_price: Number(product.price ?? product.selling_price ?? 0),
+        tax_rate: Number(product.tax_rate ?? 0),
+      });
     }
   };
 
@@ -173,7 +199,8 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
   };
 
   const handleSubmit = async (sendImmediately: boolean = false) => {
-    if (!user?.company_id || !user?.id) return;
+    if (submittingRef.current) return;
+    if (!sellerId || !user?.id) return;
 
     if (!formData.party_id) {
       alert(`Please select a ${invoiceType === 'sales' ? 'customer' : 'supplier'}`);
@@ -185,11 +212,14 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
       return;
     }
 
+    submittingRef.current = true;
     try {
       setLoading(true);
 
       const request: InvoiceCreateRequest = {
-        company_id: user.company_id,
+        // Same key for a retry of this unchanged form.
+        request_id: requestIdRef.current,
+        company_id: sellerId,
         invoice_type: invoiceType,
         ...(invoiceType === 'sales' 
           ? { customer_id: formData.party_id }
@@ -212,6 +242,7 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
       };
 
       const invoice = await invoiceService.createInvoice(request);
+      requestIdRef.current = newRequestId('create_invoice');
 
       if (sendImmediately) {
         await invoiceService.sendInvoice(invoice.id, user.id);
@@ -224,8 +255,9 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
       }
     } catch (error) {
       console.error('Error creating invoice:', error);
-      alert('Failed to create invoice');
+      alert((error as any)?.message || 'Failed to create invoice');
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -252,7 +284,7 @@ export default function InvoiceForm({ invoiceType, initialData, onSuccess }: Inv
                 >
                   {parties.map((party) => (
                     <MenuItem key={party.id} value={party.id}>
-                      {party.name}
+                      {party.business_name || party.name}
                     </MenuItem>
                   ))}
                 </Select>

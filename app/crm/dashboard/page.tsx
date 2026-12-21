@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import { useState, useEffect } from 'react'
@@ -38,6 +37,7 @@ import {
   Timeline,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { CRMAnalyticsService } from '@/lib/services/crm-analytics'
 import { createClient } from '@/lib/supabase'
 import {
@@ -88,6 +88,9 @@ const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'
 
 export default function CRMDashboardPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tabValue, setTabValue] = useState(0)
@@ -107,13 +110,13 @@ export default function CRMDashboardPage() {
   const analyticsService = new CRMAnalyticsService(supabase)
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData()
     }
-  }, [user?.company_id, dateRange])
+  }, [sellerId, dateRange])
 
   const loadData = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
@@ -139,14 +142,14 @@ export default function CRMDashboardPage() {
         supportData,
         trendsData,
       ] = await Promise.all([
-        analyticsService.getSalesPipeline(user.company_id, filters),
-        analyticsService.getConversionMetrics(user.company_id, filters),
-        analyticsService.getSalesVelocity(user.company_id, filters),
-        analyticsService.getWinLossAnalysis(user.company_id, filters),
-        analyticsService.getCustomerMetrics(user.company_id, filters),
-        analyticsService.getInteractionMetrics(user.company_id, filters),
-        analyticsService.getSupportMetrics(user.company_id, filters),
-        analyticsService.getCRMTrends(user.company_id, filters),
+        analyticsService.getSalesPipeline(sellerId, filters),
+        analyticsService.getConversionMetrics(sellerId, filters),
+        analyticsService.getSalesVelocity(sellerId, filters),
+        analyticsService.getWinLossAnalysis(sellerId, filters),
+        analyticsService.getCustomerMetrics(sellerId, filters),
+        analyticsService.getInteractionMetrics(sellerId, filters),
+        analyticsService.getSupportMetrics(sellerId, filters),
+        analyticsService.getCRMTrends(sellerId, filters),
       ])
 
       setPipeline(pipelineData)

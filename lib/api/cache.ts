@@ -3,6 +3,13 @@
  * 
  * Provides client-side caching strategy for API responses
  * Implements TTL-based caching with cache invalidation
+ *
+ * Tenant isolation: the cache is a process-wide singleton. On the server one
+ * process serves many tenants, so the cache refuses to store anything there
+ * (every get misses, set is a no-op) unless `allowServerSide` is passed
+ * explicitly. Keys built with CacheKeyBuilder always carry a scope
+ * (tenant/user id) so entries from one user are never served to another in
+ * the same browser after a re-login.
  */
 
 /**
@@ -22,6 +29,8 @@ export interface CacheConfig {
   defaultTTL?: number // Default time-to-live in milliseconds
   maxSize?: number // Maximum number of entries
   enableLogging?: boolean
+  /** Allow use outside the browser (tests / single-tenant scripts only). */
+  allowServerSide?: boolean
 }
 
 /**
@@ -42,20 +51,32 @@ export class ApiCache {
   private config: Required<CacheConfig>
   private stats: { hits: number; misses: number }
 
+  private readonly disabled: boolean
   constructor(config: CacheConfig = {}) {
     this.cache = new Map()
     this.config = {
       defaultTTL: config.defaultTTL || 5 * 60 * 1000, // 5 minutes default
       maxSize: config.maxSize || 100,
-      enableLogging: config.enableLogging ?? false
+      enableLogging: config.enableLogging ?? false,
+      allowServerSide: config.allowServerSide ?? false
     }
     this.stats = { hits: 0, misses: 0 }
+    // A server-side singleton would be shared by all tenants of the process.
+    this.disabled = typeof window === 'undefined' && !this.config.allowServerSide
+  }
+  /** True when the cache is bypassed (server-side without allowServerSide). */
+  get isBypassed(): boolean {
+    return this.disabled
   }
 
   /**
    * Get data from cache
    */
   get<T>(key: string): T | null {
+    if (this.disabled) {
+      this.stats.misses++
+      return null
+    }
     const entry = this.cache.get(key)
 
     if (!entry) {
@@ -82,6 +103,7 @@ export class ApiCache {
    * Set data in cache
    */
   set<T>(key: string, data: T, ttl?: number): void {
+    if (this.disabled) return
     // Enforce max size by removing oldest entries
     if (this.cache.size >= this.config.maxSize) {
       this.evictOldest()
@@ -102,6 +124,7 @@ export class ApiCache {
    * Check if key exists and is valid
    */
   has(key: string): boolean {
+    if (this.disabled) return false
     const entry = this.cache.get(key)
     if (!entry) return false
 
@@ -248,9 +271,19 @@ export class ApiCache {
 }
 
 /**
- * Cache key builder utilities
+ * Cache key builder utilities.
+ *
+ * Every key starts with a required scope (tenant / seller / user id) so that
+ * cached rows can never be served across tenants or users.
  */
 export class CacheKeyBuilder {
+  private static requireScope(scope: string): string {
+    const value = typeof scope === 'string' ? scope.trim() : ''
+    if (!value) {
+      throw new Error('CacheKeyBuilder: a scope (tenant or user id) is required')
+    }
+    return value
+  }
   /**
    * Build a cache key from components
    */
@@ -260,51 +293,51 @@ export class CacheKeyBuilder {
       .map(p => String(p))
       .join(':')
   }
-
+  /**
+   * Build a scoped cache key: `scope:<id>:...parts`
+   */
+  static scoped(scope: string, ...parts: (string | number | boolean | undefined | null)[]): string {
+    return this.build('scope', this.requireScope(scope), ...parts)
+  }
   /**
    * Build a cache key for a query
    */
   static query(
+    scope: string,
     table: string,
     filters?: Record<string, any>,
     options?: Record<string, any>
   ): string {
-    const parts = [table]
-    
+    const parts: string[] = [table]
     if (filters) {
       const filterStr = Object.entries(filters)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => `${k}=${v}`)
+        .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
         .join('&')
       parts.push(filterStr)
     }
-
     if (options) {
       const optionsStr = Object.entries(options)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => `${k}=${v}`)
+        .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
         .join('&')
       parts.push(optionsStr)
     }
-
-    return this.build(...parts)
+    return this.scoped(scope, ...parts)
   }
-
   /**
    * Build a cache key for a single record
    */
-  static record(table: string, id: string | number): string {
-    return this.build(table, 'record', id)
+  static record(scope: string, table: string, id: string | number): string {
+    return this.scoped(scope, table, 'record', id)
   }
-
   /**
    * Build a cache key for a list
    */
-  static list(table: string, page?: number, limit?: number): string {
-    return this.build(table, 'list', page, limit)
+  static list(scope: string, table: string, page?: number, limit?: number): string {
+    return this.scoped(scope, table, 'list', page, limit)
   }
 }
-
 /**
  * Predefined cache TTL values (in milliseconds)
  */

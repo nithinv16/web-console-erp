@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Azure Form Recognizer Provider
  * 

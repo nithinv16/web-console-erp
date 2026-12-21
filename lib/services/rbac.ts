@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import {
@@ -12,6 +11,7 @@ import {
   AuditLog,
 } from '@/types/rbac'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { escapeOrValue } from '@/lib/utils/postgrest'
 
 /**
  * RBAC Service for managing roles, permissions, and access control
@@ -30,7 +30,7 @@ export class RBACService extends BaseService<Role> {
       const { data, error } = await this.supabase
         .from('roles')
         .select('*')
-        .or(`company_id.eq.${companyId},is_system_role.eq.true`)
+        .or(`company_id.eq.${escapeOrValue(companyId)},is_system_role.eq.true`)
         .order('name')
 
       if (error) {

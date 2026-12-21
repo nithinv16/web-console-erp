@@ -955,3 +955,47 @@ nextjs-portal {
   background: var(--obsidian-surface-hover);
   color: var(--accent-primary);
 }
+/* ----------------------------------------------------------------------------
+   Light ERP pages. The ERP shell (app/erp/layout.tsx) is light unless the user
+   switches to dark mode, but .erp-container hard-wired the near-black "obsidian"
+   palette, so pages using it showed black panels, black inputs and glowing white
+   cards inside a white layout. PageShell adds .erp-light in light mode, which swaps
+   the same variables for a light palette; every rule above follows automatically.
+   ---------------------------------------------------------------------------- */
+.erp-container.erp-light {
+  --obsidian-bg: #f7f7f8;
+  --obsidian-surface: #ffffff;
+  --obsidian-surface-hover: #f4f4f5;
+  --obsidian-border: #e4e4e7;
+  --obsidian-border-light: #d4d4d8;
+  --accent-primary: #111827;
+  --accent-secondary: #52525b;
+  --status-success-bg: rgba(16, 185, 129, 0.12);
+  --status-success-text: #047857;
+  --status-warning-bg: rgba(245, 158, 11, 0.14);
+  --status-warning-text: #b45309;
+  --status-error-bg: rgba(239, 68, 68, 0.1);
+  --status-error-text: #b91c1c;
+  background-color: transparent;
+}
+
+.erp-container.erp-light::before {
+  display: none;
+}
+
+.erp-container.erp-light .MuiOutlinedInput-root {
+  background: #ffffff;
+}
+
+.erp-light .erp-btn-primary {
+  color: #ffffff;
+}
+
+.erp-light .erp-btn-primary:hover {
+  background: #1f2937;
+  box-shadow: none;
+}
+
+.erp-light .erp-chip-success { color: #047857; border-color: rgba(4, 120, 87, 0.3); }
+.erp-light .erp-chip-warning { color: #b45309; border-color: rgba(180, 83, 9, 0.3); }
+.erp-light .erp-chip-error { color: #b91c1c; border-color: rgba(185, 28, 28, 0.3); }

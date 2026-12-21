@@ -1,7 +1,6 @@
-// @ts-nocheck
 'use client'
 
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { Suspense, useEffect, useMemo, useState } from 'react'
 import { Box, Typography, Paper, Grid, TextField, MenuItem, Button, Alert, Stepper, Step, StepLabel, FormControlLabel, Checkbox } from '@mui/material'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase'
@@ -9,7 +8,7 @@ import ComplianceService from '@/lib/services/compliance'
 
 const steps = ['Business Details', 'Loan Terms', 'KYC & Consents']
 
-export default function LoanApplyPage() {
+function LoanApplyPageContent() {
   const router = useRouter()
   const params = useSearchParams()
   const supabase = createClient()
@@ -278,3 +277,15 @@ export default function LoanApplyPage() {
   )
 }
 
+/**
+ * useSearchParams() forces a client-side bailout, which Next.js requires to sit
+ * inside a Suspense boundary. Without it this route failed production
+ * prerendering with "useSearchParams() should be wrapped in a suspense boundary".
+ */
+export default function LoanApplyPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoanApplyPageContent />
+    </Suspense>
+  );
+}

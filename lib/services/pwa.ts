@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * PWA Service
  * Handles Progressive Web App functionality including service worker registration,
@@ -45,7 +44,45 @@ class PWAService {
    * Register service worker
    */
   private async registerServiceWorker(): Promise<void> {
-    if ('serviceWorker' in navigator) {
+    if (!('serviceWorker' in navigator)) return;
+
+    // Never run a service worker in development.
+    //
+    // `public/sw.js` is a build artifact left behind by the last production build,
+    // and next-pwa only *generates* it for production (`disable: NODE_ENV ===
+    // 'development'` in next.config.js) — it does nothing to stop this manual
+    // registration. Registering it in dev puts Workbox in front of every request,
+    // so precached JS bundles are served instead of freshly compiled ones: source
+    // edits appear to have no effect and navigations can stall.
+    //
+    // A service worker also outlives the build that installed it. Running
+    // `npm start` once registers it for the origin, and it keeps controlling
+    // http://localhost:3000 afterwards even under `next dev`. So this does not just
+    // skip registration — it tears down any existing one and drops its caches, which
+    // self-heals a browser that already has a stale worker installed.
+    if (process.env.NODE_ENV === 'development') {
+      try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        if (registrations.length === 0) return;
+
+        await Promise.all(registrations.map(r => r.unregister()));
+
+        if (typeof caches !== 'undefined') {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        }
+
+        console.warn(
+          `[PWA] Development: unregistered ${registrations.length} service worker(s) and cleared ${'caches' in globalThis ? 'their caches' : 'no caches'}. ` +
+            'Reload once more to run uncached code.'
+        );
+      } catch (error) {
+        console.warn('[PWA] Development service worker cleanup failed:', error);
+      }
+      return;
+    }
+
+    {
       try {
         const registration = await navigator.serviceWorker.register('/sw.js', {
           scope: '/',

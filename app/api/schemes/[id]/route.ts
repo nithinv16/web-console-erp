@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { SchemeManager } from '@/lib/services/scheme-engine';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/schemes/[id]
@@ -8,10 +8,10 @@ import { SchemeManager } from '@/lib/services/scheme-engine';
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
 
     const scheme = await SchemeManager.getSchemeById(id);
 
@@ -38,10 +38,10 @@ export async function GET(
  */
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
     const body = await request.json();
 
     // Validate dates if both are provided
@@ -80,7 +80,7 @@ export async function PUT(
     }
 
     return NextResponse.json(
-      { error: error.message || 'Failed to update scheme' },
+      { error: publicErrorMessage(error, 'Failed to update scheme') },
       { status: 500 }
     );
   }
@@ -92,10 +92,10 @@ export async function PUT(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = params;
+    const { id } = await params;
 
     await SchemeManager.deactivateScheme(id);
 

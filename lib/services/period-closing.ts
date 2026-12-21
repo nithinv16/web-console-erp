@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Period Closing Service
  * 
@@ -14,6 +13,8 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { todayIST, formatYMD } from '@/lib/utils/date-ist';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 export interface FiscalPeriod {
   id: string;
@@ -144,7 +145,7 @@ export class PeriodClosingService {
     date?: string
   ): Promise<{ data: FiscalPeriod | null; error: any }> {
     try {
-      const targetDate = date || new Date().toISOString().split('T')[0];
+      const targetDate = date || todayIST();
 
       const { data, error } = await this.supabase
         .from('fiscal_periods')
@@ -171,7 +172,14 @@ export class PeriodClosingService {
     input: CreatePeriodInput
   ): Promise<{ data: FiscalPeriod | null; error: any }> {
     try {
-      // Validate dates
+      // Validate dates (also keeps the PostgREST .or() filter below safe)
+      const ymd = /^\d{4}-\d{2}-\d{2}$/;
+      if (!ymd.test(String(input.start_date)) || !ymd.test(String(input.end_date))) {
+        return {
+          data: null,
+          error: { message: 'start_date and end_date must be YYYY-MM-DD' },
+        };
+      }
       const startDate = new Date(input.start_date);
       const endDate = new Date(input.end_date);
 
@@ -188,7 +196,7 @@ export class PeriodClosingService {
         .select('id')
         .eq('company_id', input.company_id)
         .or(
-          `and(start_date.lte.${input.end_date},end_date.gte.${input.start_date})`
+          `and(start_date.lte.${escapeOrValue(input.end_date)},end_date.gte.${escapeOrValue(input.start_date)})`
         );
 
       if (overlapping && overlapping.length > 0) {
@@ -222,64 +230,58 @@ export class PeriodClosingService {
   async generateFiscalYear(
     companyId: string,
     year: number,
-    fiscalYearStart: string = '01-01' // MM-DD format
+    fiscalYearStart: string = '04-01' // MM-DD format; Indian FY starts 1 April
   ): Promise<{ data: FiscalPeriod[] | null; error: any }> {
     try {
       const periods: CreatePeriodInput[] = [];
       const [startMonth, startDay] = fiscalYearStart.split('-').map(Number);
+      if (!startMonth || startMonth < 1 || startMonth > 12 || !startDay || startDay < 1 || startDay > 28) {
+        throw new Error('fiscalYearStart must be MM-DD with a day between 01 and 28');
+      }
 
-      // Calculate fiscal year start and end
-      const fiscalStart = new Date(year, startMonth - 1, startDay);
-      const fiscalEnd = new Date(year + 1, startMonth - 1, startDay - 1);
+      // Pure calendar arithmetic (formatYMD) - no Date -> toISOString()
+      // conversion, which shifts the day back in IST.
+      const fyLabel = startMonth === 1 && startDay === 1
+        ? `FY ${year}`
+        : `FY ${year}-${String((year + 1) % 100).padStart(2, '0')}`;
 
       // Generate yearly period
       periods.push({
         company_id: companyId,
-        period_name: `FY ${year}`,
+        period_name: fyLabel,
         period_type: 'yearly',
-        start_date: fiscalStart.toISOString().split('T')[0],
-        end_date: fiscalEnd.toISOString().split('T')[0],
+        start_date: formatYMD(year, startMonth, startDay),
+        end_date: formatYMD(year + 1, startMonth, startDay - 1),
         year,
       });
 
       // Generate quarterly periods
       for (let q = 0; q < 4; q++) {
-        const quarterStart = new Date(fiscalStart);
-        quarterStart.setMonth(quarterStart.getMonth() + q * 3);
-        const quarterEnd = new Date(quarterStart);
-        quarterEnd.setMonth(quarterEnd.getMonth() + 3);
-        quarterEnd.setDate(quarterEnd.getDate() - 1);
-
         periods.push({
           company_id: companyId,
-          period_name: `Q${q + 1} ${year}`,
+          period_name: `Q${q + 1} ${fyLabel}`,
           period_type: 'quarterly',
-          start_date: quarterStart.toISOString().split('T')[0],
-          end_date: quarterEnd.toISOString().split('T')[0],
+          start_date: formatYMD(year, startMonth + q * 3, startDay),
+          end_date: formatYMD(year, startMonth + (q + 1) * 3, startDay - 1),
           year,
           quarter: q + 1,
         });
       }
 
       // Generate monthly periods
+      const monthNames = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      ];
       for (let m = 0; m < 12; m++) {
-        const monthStart = new Date(fiscalStart);
-        monthStart.setMonth(monthStart.getMonth() + m);
-        const monthEnd = new Date(monthStart);
-        monthEnd.setMonth(monthEnd.getMonth() + 1);
-        monthEnd.setDate(monthEnd.getDate() - 1);
-
-        const monthNames = [
-          'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-          'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-        ];
-
+        const start = formatYMD(year, startMonth + m, startDay);
+        const [sy, sm] = start.split('-').map(Number);
         periods.push({
           company_id: companyId,
-          period_name: `${monthNames[monthStart.getMonth()]} ${monthStart.getFullYear()}`,
+          period_name: `${monthNames[sm - 1]} ${sy}`,
           period_type: 'monthly',
-          start_date: monthStart.toISOString().split('T')[0],
-          end_date: monthEnd.toISOString().split('T')[0],
+          start_date: start,
+          end_date: formatYMD(year, startMonth + m + 1, startDay - 1),
           year,
           month: m + 1,
         });
@@ -601,9 +603,9 @@ export class PeriodClosingService {
       const carryForwards: BalanceCarryForward[] = [];
 
       // Calculate next period start date
-      const nextPeriodStart = new Date(periodEndDate);
-      nextPeriodStart.setDate(nextPeriodStart.getDate() + 1);
-      const nextPeriodStartStr = nextPeriodStart.toISOString().split('T')[0];
+      // Calendar-date arithmetic: periodEndDate is a DATE ('YYYY-MM-DD').
+      const [pey, pem, ped] = String(periodEndDate).slice(0, 10).split('-').map(Number);
+      const nextPeriodStartStr = formatYMD(pey, pem, ped + 1);
 
       // For each account, create opening balance entry
       for (const account of accounts) {

@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server'
 import { asyncReportGenerator } from '@/lib/services/reports/async-report-generator'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/reports/async/status/[jobId]
@@ -9,11 +9,10 @@ import { asyncReportGenerator } from '@/lib/services/reports/async-report-genera
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { jobId: string } }
+  { params }: { params: Promise<{ jobId: string }> }
 ) {
   try {
-    const { jobId } = params
-
+    const { jobId } = await params
     if (!jobId) {
       return NextResponse.json(
         { error: 'Job ID is required' },
@@ -35,7 +34,7 @@ export async function GET(
     }
 
     return NextResponse.json(
-      { error: error.message || 'Failed to get report status' },
+      { error: publicErrorMessage(error, 'Failed to get report status') },
       { status: 500 }
     )
   }

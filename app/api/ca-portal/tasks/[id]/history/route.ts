@@ -1,13 +1,12 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { caReturnReviewService } from '@/lib/services/ca-return-review';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const taskId = params.id;
+    const taskId = (await params).id;
 
     const result = await caReturnReviewService.getReviewHistory(taskId);
 

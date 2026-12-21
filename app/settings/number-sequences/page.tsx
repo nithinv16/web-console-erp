@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 /**
@@ -65,6 +64,7 @@ import {
   Info as InfoIcon,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import {
   numberSequenceService,
   type NumberSequence,
@@ -78,6 +78,9 @@ import toast from 'react-hot-toast'
 
 export default function NumberSequencesPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [sequences, setSequences] = useState<NumberSequence[]>([])
   const [loading, setLoading] = useState(true)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -101,17 +104,17 @@ export default function NumberSequencesPage() {
   })
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadSequences()
     }
   }, [user])
 
   const loadSequences = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setLoading(true)
-      const data = await numberSequenceService.getSequences(user.company_id)
+      const data = await numberSequenceService.getSequences(sellerId)
       setSequences(data)
     } catch (error) {
       console.error('Error loading sequences:', error)
@@ -158,7 +161,7 @@ export default function NumberSequencesPage() {
   }
 
   const handleSave = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       if (editingSequence) {
@@ -167,7 +170,7 @@ export default function NumberSequencesPage() {
       } else {
         await numberSequenceService.createSequence({
           ...formData,
-          company_id: user.company_id,
+          company_id: sellerId,
         } as NumberSequenceCreate)
         toast.success('Number sequence created successfully')
       }
@@ -307,7 +310,7 @@ export default function NumberSequencesPage() {
               <TableRow>
                 <TableCell colSpan={7} align="center">
                   <Typography color="textSecondary">
-                    No number sequences configured. Click "Add Sequence" to create one.
+                    No number sequences configured. Click &quot;Add Sequence&quot; to create one.
                   </Typography>
                 </TableCell>
               </TableRow>

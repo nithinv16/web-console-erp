@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Order Integration Service
  * 
@@ -64,7 +65,7 @@ export class OrderIntegrationService {
         erpQuery = erpQuery.eq('status', status)
       }
       if (search) {
-        erpQuery = erpQuery.or(`so_number.ilike.%${search}%,customer:customers(name).ilike.%${search}%`)
+        erpQuery = erpQuery.or(`so_number.ilike.%${sanitizePostgRestFilterValue(search)}%,customer:customers(name).ilike.%${sanitizePostgRestFilterValue(search)}%`)
       }
 
       const { data: erpOrders, error: erpError } = await erpQuery
@@ -106,7 +107,7 @@ export class OrderIntegrationService {
         sellerQuery = sellerQuery.eq('status', status)
       }
       if (search) {
-        sellerQuery = sellerQuery.or(`order_number.ilike.%${search}%`)
+        sellerQuery = sellerQuery.or(`order_number.ilike.%${sanitizePostgRestFilterValue(search)}%`)
       }
 
       const { data: sellerOrders, error: sellerError } = await sellerQuery

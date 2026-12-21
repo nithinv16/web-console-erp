@@ -1,60 +1,46 @@
-// @ts-nocheck
-/**
- * Process Scheduled Reports API Route
- * 
- * Endpoint to trigger scheduled report processing
- * This should be called by a cron job or background worker
- * 
- * Requirements: 16.8
- */
-
 import { NextRequest, NextResponse } from 'next/server';
 import { scheduleWorkerService } from '@/lib/services/reports/schedule-worker';
+import { requireCronSecret } from '@/lib/api/route-guard';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 /**
  * POST /api/reports/schedules/process
- * 
- * Trigger processing of due scheduled reports
- * This endpoint should be secured and called by a cron job
+ *
+ * Trigger processing of due scheduled reports. Called by a cron job.
+ *
+ * Previously this handler only logged "Processing scheduled reports..." and
+ * returned {success:true}, so cron saw success while no report was ever produced.
+ * It now invokes the worker and reports the real outcome, returning 500 when any
+ * schedule failed so the scheduler can alert instead of silently believing it worked.
  */
 export async function POST(request: NextRequest) {
+  // Fails closed, including when CRON_SECRET is unset.
+  const unauthorized = requireCronSecret(request);
+  if (unauthorized) return unauthorized;
+
   try {
-    // Verify authorization (e.g., API key, cron secret)
-    const authHeader = request.headers.get('authorization');
-    const cronSecret = process.env.CRON_SECRET;
+    const summary = await scheduleWorkerService.runOnce();
 
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
-    // Process schedules
-    // Note: In production, this should be handled by a proper background worker
-    // For now, we'll just log that it would be processed
-    console.log('Processing scheduled reports...');
-
-    // In a real implementation, you would:
-    // 1. Get all due schedules
-    // 2. Queue them for processing
-    // 3. Process them asynchronously
-    // 4. Send emails with results
-
-    return NextResponse.json({
-      success: true,
-      message: 'Scheduled reports processing initiated',
-      timestamp: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        success: summary.failed === 0,
+        due: summary.due,
+        succeeded: summary.succeeded,
+        failed: summary.failed,
+        errors: summary.errors,
+        timestamp: new Date().toISOString(),
+      },
+      { status: summary.failed === 0 ? 200 : 500 }
+    );
   } catch (error) {
     console.error('Error processing scheduled reports:', error);
     return NextResponse.json(
       {
+        success: false,
         error: 'Failed to process scheduled reports',
-        details: error instanceof Error ? error.message : 'Unknown error',
+        timestamp: new Date().toISOString(),
       },
       { status: 500 }
     );
@@ -63,23 +49,26 @@ export async function POST(request: NextRequest) {
 
 /**
  * GET /api/reports/schedules/process
- * 
- * Get status of schedule processing
+ *
+ * Report how many schedules are currently due. This is a real status probe
+ * rather than an unconditional "ready" claim.
  */
 export async function GET(request: NextRequest) {
+  const unauthorized = requireCronSecret(request);
+  if (unauthorized) return unauthorized;
+
   try {
+    const dueCount = await scheduleWorkerService.countDueSchedules();
+
     return NextResponse.json({
-      status: 'ready',
-      message: 'Schedule processor is ready',
+      status: 'ok',
+      dueSchedules: dueCount,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
     console.error('Error getting schedule processor status:', error);
     return NextResponse.json(
-      {
-        error: 'Failed to get status',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      },
+      { status: 'error', error: 'Failed to get status' },
       { status: 500 }
     );
   }

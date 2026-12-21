@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * A/B Testing Variants API
  * 
@@ -12,7 +11,8 @@ import { cookies } from 'next/headers';
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = createRouteHandlerClient({ cookies });
+    const cookieStore = await cookies();
+    const supabase = createRouteHandlerClient({ cookies: () => cookieStore } as any);
     const { data: { user } } = await supabase.auth.getUser();
 
     if (!user) {

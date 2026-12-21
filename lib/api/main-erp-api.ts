@@ -31,7 +31,10 @@ export interface ERPSystemHealth {
   database_status: 'connected' | 'disconnected' | 'slow';
   api_response_time: number;
   active_users: number;
+  /** Always 0 for now: no host metrics source exists. See system_load_available. */
   system_load: number;
+  /** false when system_load is not measured (callers should hide it). */
+  system_load_available?: boolean;
   last_check: string;
 }
 
@@ -191,7 +194,9 @@ export class MainERPApi {
         database_status: dbError ? 'disconnected' : apiResponseTime > 1000 ? 'slow' : 'connected',
         api_response_time: apiResponseTime,
         active_users: activeUsers?.length || 0,
-        system_load: Math.random() * 100, // Placeholder
+        // No host/CPU metrics source exists; never show a random load.
+        system_load: 0,
+        system_load_available: false,
         last_check: new Date().toISOString()
       };
     } catch (error) {
@@ -202,6 +207,7 @@ export class MainERPApi {
         api_response_time: Date.now() - startTime,
         active_users: 0,
         system_load: 0,
+        system_load_available: false,
         last_check: new Date().toISOString()
       };
     }
@@ -468,9 +474,12 @@ export class MainERPApi {
   static async exportData(companyId: string, modules: string[], format: 'json' | 'csv' | 'excel' = 'json') {
     const exportData: Record<string, any> = {};
 
-    for (const module of modules) {
+    // Named `moduleName`, not `module`: declaring a binding called `module` shadows the
+    // CommonJS `module` object inside a webpack-bundled scope, which Next flags via
+    // @next/next/no-assign-module-variable and which can break the module wrapper.
+    for (const moduleName of modules) {
       try {
-        switch (module) {
+        switch (moduleName) {
           case 'sales':
             exportData.sales = {
               orders: await this.sales.getSalesOrders(companyId),
@@ -495,7 +504,7 @@ export class MainERPApi {
           // Add other modules as needed
         }
       } catch (error) {
-        console.error(`Error exporting ${module}:`, error);
+        console.error(`Error exporting ${moduleName}:`, error);
       }
     }
 
@@ -521,9 +530,10 @@ export class MainERPApi {
 
     const searchModules = modules || ['sales', 'inventory', 'accounting', 'crm', 'hr'];
 
-    for (const module of searchModules) {
+    // See the note in exportData: avoid binding the name `module`.
+    for (const moduleName of searchModules) {
       try {
-        switch (module) {
+        switch (moduleName) {
           case 'sales':
             const { data: customers } = await supabase
               .from('customers')
@@ -563,7 +573,7 @@ export class MainERPApi {
           // Add other modules as needed
         }
       } catch (error) {
-        console.error(`Error searching ${module}:`, error);
+        console.error(`Error searching ${moduleName}:`, error);
       }
     }
 

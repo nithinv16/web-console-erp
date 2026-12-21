@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Subscription Billing Service
  * Handles automatic invoice generation for recurring subscriptions
@@ -7,6 +6,7 @@
 
 import { createClient } from '@/lib/supabase';
 import { addDays, addMonths, addYears, differenceInDays, format } from 'date-fns';
+import { nextDocumentNumber } from './document-number';
 
 export interface SubscriptionPlan {
   id: string;
@@ -262,35 +262,20 @@ export class SubscriptionBillingService {
    * Generate unique invoice number
    */
   private async generateInvoiceNumber(companyId: string): Promise<string> {
-    const { data, error } = await this.supabase
-      .from('invoices')
-      .select('invoice_number')
-      .eq('company_id', companyId)
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    if (error || !data || data.length === 0) {
-      return `SUB-${format(new Date(), 'yyyyMM')}-0001`;
-    }
-
-    const lastNumber = data[0].invoice_number;
-    const match = lastNumber.match(/SUB-\d{6}-(\d{4})/);
-    
-    if (match) {
-      const nextNum = parseInt(match[1]) + 1;
-      return `SUB-${format(new Date(), 'yyyyMM')}-${nextNum.toString().padStart(4, '0')}`;
-    }
-
-    return `SUB-${format(new Date(), 'yyyyMM')}-0001`;
+    // Atomic per-seller, per-financial-year sequence. company_id resolves to
+    // the seller (auth user) id in this deployment.
+    return nextDocumentNumber(this.supabase, companyId, 'subscription_invoice', 'SUB');
   }
 
   /**
    * Send invoice to customer via email/WhatsApp
    */
-  private async sendInvoiceToCustomer(invoice: any, customer: any): Promise<void> {
-    // TODO: Integrate with email service
-    // TODO: Integrate with WhatsApp service
-    console.log(`Sending invoice ${invoice.invoice_number} to customer ${customer.name}`);
+  private async sendInvoiceToCustomer(invoice: any, _customer: any): Promise<void> {
+    // No email/WhatsApp delivery is wired up for subscription invoices. Do
+    // not claim it was sent; the invoice stays in the list for manual send.
+    console.warn('Subscription invoice not delivered: delivery channel not configured', {
+      invoiceId: invoice?.id,
+    });
   }
 
   /**
@@ -320,59 +305,10 @@ export class SubscriptionBillingService {
       return { success: false, error: 'No payment method on file' };
     }
 
-    try {
-      // TODO: Integrate with payment gateway
-      // const paymentResult = await paymentGateway.charge({
-      //   amount: subscriptionInvoice.amount,
-      //   payment_method: subscription.payment_method_id,
-      //   description: `Subscription payment for invoice ${subscriptionInvoice.id}`
-      // });
-
-      // Update invoice status
-      await this.supabase
-        .from('subscription_invoices')
-        .update({
-          status: 'paid',
-          paid_date: format(new Date(), 'yyyy-MM-dd'),
-          payment_attempts: subscriptionInvoice.payment_attempts + 1,
-          last_payment_attempt: new Date().toISOString()
-        })
-        .eq('id', subscriptionInvoiceId);
-
-      // Update main invoice
-      if (subscriptionInvoice.invoice_id) {
-        await this.supabase
-          .from('invoices')
-          .update({ status: 'paid' })
-          .eq('id', subscriptionInvoice.invoice_id);
-      }
-
-      return { success: true };
-    } catch (error) {
-      // Update payment attempt
-      await this.supabase
-        .from('subscription_invoices')
-        .update({
-          payment_attempts: subscriptionInvoice.payment_attempts + 1,
-          last_payment_attempt: new Date().toISOString(),
-          failure_reason: error instanceof Error ? error.message : 'Unknown error'
-        })
-        .eq('id', subscriptionInvoiceId);
-
-      // Import payment failure handler
-      const { subscriptionPaymentFailureHandler } = await import('./subscription-payment-failure-handler');
-      
-      // Handle payment failure with retry logic
-      await subscriptionPaymentFailureHandler.handlePaymentFailure(
-        subscriptionInvoiceId,
-        error instanceof Error ? error.message : 'Payment failed'
-      );
-
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Payment failed'
-      };
-    }
+    // No payment gateway is integrated for recurring charges. Never mark
+    // the invoice paid without a confirmed charge, and do not record this
+    // as a customer payment failure (which would lead to suspension).
+    return { success: false, error: 'Payment gateway not configured' };
   }
 
   /**
@@ -391,7 +327,7 @@ export class SubscriptionBillingService {
     
     return {
       success: results.successful,
-      failed: results.failed
+      failed: results.failed + results.notConfigured
     };
   }
 

@@ -1,10 +1,10 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = await createClient();
@@ -25,7 +25,7 @@ export async function GET(
     let query = supabase
       .from('migration_staging_data')
       .select('*', { count: 'exact' })
-      .eq('project_id', params.id);
+      .eq('project_id', (await params).id);
 
     if (entityType) {
       query = query.eq('entity_type', entityType);
@@ -43,7 +43,7 @@ export async function GET(
 
     if (error) {
       console.error('Error fetching staging data:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: publicErrorMessage(error, 'Request failed') }, { status: 500 });
     }
 
     return NextResponse.json({
@@ -63,7 +63,7 @@ export async function GET(
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = await createClient();
@@ -88,7 +88,7 @@ export async function POST(
     const { data: stagingData, error } = await supabase
       .from('migration_staging_data')
       .insert({
-        project_id: params.id,
+        project_id: (await params).id,
         entity_type,
         source_id,
         source_data,
@@ -99,11 +99,11 @@ export async function POST(
 
     if (error) {
       console.error('Error creating staging data:', error);
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ error: publicErrorMessage(error, 'Request failed') }, { status: 500 });
     }
 
     // Update project stats
-    await supabase.rpc('update_migration_stats', { p_project_id: params.id });
+    await supabase.rpc('update_migration_stats', { p_project_id: (await params).id });
 
     return NextResponse.json(stagingData, { status: 201 });
   } catch (error) {

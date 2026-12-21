@@ -1,5 +1,7 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database'
+import { nextDocumentNumber } from '@/lib/services/document-number'
 import type {
   ERPInvoice,
   ERPPayment,
@@ -86,7 +88,7 @@ export class InvoiceApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`invoice_number.ilike.%${filters.search}%`)
+      query = query.or(`invoice_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.status) {
@@ -213,12 +215,8 @@ export class InvoiceApi {
     if (!salesOrder) throw new Error('Sales order not found')
 
     // Generate invoice number
-    const { count } = await this.supabase
-      .from('invoices')
-      .select('*', { count: 'exact', head: true })
-      .eq('company_id', salesOrder.company_id)
-    
-    const invoiceNumber = `INV${String((count || 0) + 1).padStart(6, '0')}`
+    // Atomic sequence; company_id resolves to the seller (auth user) id.
+    const invoiceNumber = await nextDocumentNumber(this.supabase, salesOrder.company_id, 'invoice_fy', 'INV')
     
     // Create invoice data from sales order
     const invoiceData: CreateInvoiceData = {
@@ -276,12 +274,8 @@ export class InvoiceApi {
 
     // Create payment record if payment data provided
     if (paymentData) {
-      const { count } = await this.supabase
-        .from('payments')
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', invoice.company_id)
-      
-      const paymentNumber = `PAY${String((count || 0) + 1).padStart(6, '0')}`
+      // Atomic sequence; company_id resolves to the seller (auth user) id.
+      const paymentNumber = await nextDocumentNumber(this.supabase, invoice.company_id, 'payment', 'PAY')
       
       await this.createPayment({
         company_id: invoice.company_id,
@@ -315,7 +309,7 @@ export class InvoiceApi {
       .eq('company_id', companyId)
     
     if (filters?.search) {
-      query = query.or(`payment_number.ilike.%${filters.search}%,reference_number.ilike.%${filters.search}%`)
+      query = query.or(`payment_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,reference_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
     }
     
     if (filters?.payment_method) {

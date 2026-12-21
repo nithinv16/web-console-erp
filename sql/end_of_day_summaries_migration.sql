@@ -26,7 +26,7 @@ ALTER TABLE end_of_day_summaries ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY end_of_day_summaries_select_policy ON end_of_day_summaries
   FOR SELECT
-  USING (true);
+  TO authenticated USING (created_by = auth.uid());
 
 CREATE POLICY end_of_day_summaries_insert_policy ON end_of_day_summaries
   FOR INSERT

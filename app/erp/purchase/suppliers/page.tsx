@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -33,7 +32,6 @@ import {
   Search,
   Edit,
   Delete,
-  Visibility,
   Business,
   Phone,
   Email,
@@ -45,6 +43,8 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { toast } from 'react-hot-toast'
+import { getStateName, isStructurallyValidGSTIN } from '@/lib/utils/gstin-validator'
+import { Dialog, DialogActions, DialogContent, DialogTitle, Stack } from '@mui/material'
 
 interface Supplier {
   id: string
@@ -110,9 +110,38 @@ export default function SuppliersPage() {
       const { data, error } = await supabase
         .from('suppliers')
         .select('*')
+        .eq('seller_id', user!.id)
         .order('name', { ascending: true })
       if (error) throw error
-      setSuppliers(data || [])
+      // The deployed table has supplier_code and a JSONB address, not code/city/state/
+      // category/rating columns. Map to the shape this page renders; unmapped, the
+      // search filter threw on supplier.code.toLowerCase() as soon as one supplier existed.
+      setSuppliers(
+        (data || []).map((row: any) => {
+          const addr = row.address && typeof row.address === 'object' ? row.address : {}
+          return {
+            id: row.id,
+            name: row.name || '',
+            code: row.supplier_code || '',
+            contact_person: row.contact_person || '',
+            email: row.email || '',
+            phone: row.phone || '',
+            address: addr.street || (typeof row.address === 'string' ? row.address : ''),
+            city: addr.city || '',
+            state: addr.state || '',
+            pincode: addr.pincode || '',
+            country: addr.country || 'India',
+            category: addr.category || 'General',
+            status: row.status || 'active',
+            rating: 0,
+            total_orders: 0,
+            total_value: 0,
+            payment_terms: row.payment_terms || '',
+            tax_id: row.gst_number || '',
+            registration_date: row.created_at,
+          } as Supplier
+        })
+      )
     } catch (error: any) {
       console.error('Error fetching suppliers:', error)
       toast.error('Failed to load suppliers')
@@ -124,7 +153,7 @@ export default function SuppliersPage() {
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to delete this supplier?')) return
     try {
-      const { error } = await supabase.from('suppliers').delete().eq('id', id)
+      const { error } = await supabase.from('suppliers').delete().eq('id', id).eq('seller_id', user!.id)
       if (error) throw error
       toast.success('Supplier deleted')
       fetchSuppliers()
@@ -145,15 +174,74 @@ export default function SuppliersPage() {
     return matchesSearch && matchesStatus && matchesCategory
   })
 
+  // There is no /erp/purchase/suppliers/new page (it 404'd); create in a dialog.
+  const emptyDraft = { name: '', contact_person: '', phone: '', email: '', gst_number: '', city: '', state: '', payment_terms: '' }
+  const [createOpen, setCreateOpen] = useState(false)
+  const [draft, setDraft] = useState(emptyDraft)
+  const [saving, setSaving] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const handleCreateSupplier = () => {
-    router.push('/erp/purchase/suppliers/new')
+    setEditingId(null)
+    setDraft(emptyDraft)
+    setCreateOpen(true)
+  }
+  const handleEditSupplier = (supplier: Supplier) => {
+    setEditingId(supplier.id)
+    setDraft({
+      name: supplier.name,
+      contact_person: supplier.contact_person,
+      phone: supplier.phone,
+      email: supplier.email,
+      gst_number: supplier.tax_id,
+      city: supplier.city,
+      state: supplier.state,
+      payment_terms: supplier.payment_terms,
+    })
+    setCreateOpen(true)
+  }
+  const gstinError = (() => {
+    const g = draft.gst_number.trim().toUpperCase()
+    if (!g) return null
+    if (!isStructurallyValidGSTIN(g)) return 'Not a valid GSTIN'
+    return null
+  })()
+  const saveSupplier = async () => {
+    if (!user || !draft.name.trim() || gstinError) return
+    setSaving(true)
+    try {
+      const gst = draft.gst_number.trim().toUpperCase()
+      const values = {
+        name: draft.name.trim(),
+        contact_person: draft.contact_person.trim() || null,
+        phone: draft.phone.trim() || null,
+        email: draft.email.trim() || null,
+        gst_number: gst || null,
+        pan_number: gst ? gst.substring(2, 12) : null,
+        payment_terms: draft.payment_terms.trim() || null,
+        address: { city: draft.city.trim() || null, state: draft.state.trim() || (gst ? getStateName(gst) : null) },
+      }
+      const { error } = editingId
+        ? await supabase.from('suppliers').update({ ...values, updated_at: new Date().toISOString() }).eq('id', editingId).eq('seller_id', user.id)
+        : await supabase.from('suppliers').insert({ ...values, seller_id: user.id, status: 'active' })
+      if (error) throw error
+      toast.success(editingId ? 'Supplier updated' : 'Supplier added')
+      setCreateOpen(false)
+      fetchSuppliers()
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not add the supplier')
+    } finally {
+      setSaving(false)
+    }
   }
 
   // Calculate summary statistics
   const totalSuppliers = suppliers.length
   const activeSuppliers = suppliers.filter(s => s.status === 'active').length
   const totalValue = suppliers.reduce((sum, s) => sum + s.total_value, 0)
-  const avgRating = suppliers.reduce((sum, s) => sum + s.rating, 0) / suppliers.length
+  // suppliers has no rating column; average only the rows that carry one, and show a
+  // dash rather than NaN when there are none.
+  const rated = suppliers.filter((s) => Number.isFinite(Number(s.rating)) && Number(s.rating) > 0)
+  const avgRating = rated.length ? rated.reduce((sum, s) => sum + Number(s.rating), 0) / rated.length : null
 
   const categories = Array.from(new Set(suppliers.map(s => s.category)))
 
@@ -206,7 +294,7 @@ export default function SuppliersPage() {
               <Avatar sx={{ bgcolor: 'info.main', mx: 'auto', mb: 1 }}>
                 <LocationOn />
               </Avatar>
-              <Typography variant="h4">₹{(totalValue / 1000000).toFixed(1)}M</Typography>
+              <Typography variant="h4">₹{Number(totalValue || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</Typography>
               <Typography variant="body2" color="textSecondary">
                 Total Business Value
               </Typography>
@@ -219,7 +307,7 @@ export default function SuppliersPage() {
               <Avatar sx={{ bgcolor: 'warning.main', mx: 'auto', mb: 1 }}>
                 <Star />
               </Avatar>
-              <Typography variant="h4">{avgRating.toFixed(1)}</Typography>
+              <Typography variant="h4">{avgRating === null ? '—' : avgRating.toFixed(1)}</Typography>
               <Typography variant="body2" color="textSecondary">
                 Average Rating
               </Typography>
@@ -363,13 +451,12 @@ export default function SuppliersPage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <IconButton size="small" title="View">
-                        <Visibility />
-                      </IconButton>
-                      <IconButton size="small" title="Edit">
+                      {/* These buttons had no onClick at all. View had nothing to show beyond
+                          the row, so it is gone; Edit reuses the add dialog. */}
+                      <IconButton size="small" title="Edit" onClick={() => handleEditSupplier(supplier)}>
                         <Edit />
                       </IconButton>
-                      <IconButton size="small" title="Delete">
+                      <IconButton size="small" title="Delete" onClick={() => handleDelete(supplier.id)}>
                         <Delete />
                       </IconButton>
                     </TableCell>
@@ -386,6 +473,39 @@ export default function SuppliersPage() {
           )}
         </CardContent>
       </Card>
+      <Dialog open={createOpen} onClose={() => !saving && setCreateOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{editingId ? 'Edit supplier' : 'Add supplier'}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField label="Supplier name" required value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} fullWidth />
+            <TextField label="Contact person" value={draft.contact_person} onChange={(e) => setDraft({ ...draft, contact_person: e.target.value })} fullWidth />
+            <Stack direction="row" spacing={2}>
+              <TextField label="Phone" value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} fullWidth />
+              <TextField label="Email" type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} fullWidth />
+            </Stack>
+            <TextField
+              label="GSTIN"
+              value={draft.gst_number}
+              onChange={(e) => setDraft({ ...draft, gst_number: e.target.value })}
+              inputProps={{ maxLength: 15, style: { textTransform: 'uppercase' } }}
+              error={!!gstinError}
+              helperText={gstinError || 'Needed to claim input tax credit on purchases'}
+              fullWidth
+            />
+            <Stack direction="row" spacing={2}>
+              <TextField label="City" value={draft.city} onChange={(e) => setDraft({ ...draft, city: e.target.value })} fullWidth />
+              <TextField label="State" value={draft.state} onChange={(e) => setDraft({ ...draft, state: e.target.value })} fullWidth />
+            </Stack>
+            <TextField label="Payment terms" placeholder="e.g. Net 30" value={draft.payment_terms} onChange={(e) => setDraft({ ...draft, payment_terms: e.target.value })} fullWidth />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCreateOpen(false)} disabled={saving}>Cancel</Button>
+          <Button variant="contained" onClick={saveSupplier} disabled={saving || !draft.name.trim() || !!gstinError}>
+            {saving ? 'Saving…' : editingId ? 'Save changes' : 'Add supplier'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }

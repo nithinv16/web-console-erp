@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * CA Fee Management Service
  * 
@@ -9,6 +8,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { nextDocumentNumberForCurrentUser } from '@/lib/services/document-number';
 
 export interface FeeStructure {
   type: 'per_return' | 'monthly_retainer' | 'percentage_turnover' | 'custom';
@@ -478,28 +478,10 @@ export class CAFeeManagementService {
   }
 
   private async generateInvoiceNumber(caId: string): Promise<string> {
-    // Get CA's last invoice number
-    const { data: lastInvoice } = await this.supabase
-      .from('ca_fee_invoices')
-      .select('invoice_number')
-      .eq('ca_id', caId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
-
-    const year = new Date().getFullYear();
-    const month = String(new Date().getMonth() + 1).padStart(2, '0');
-
-    if (lastInvoice?.invoice_number) {
-      // Extract sequence number and increment
-      const parts = lastInvoice.invoice_number.split('-');
-      const lastSeq = parseInt(parts[parts.length - 1]) || 0;
-      const newSeq = String(lastSeq + 1).padStart(4, '0');
-      return `CA-${year}${month}-${newSeq}`;
-    }
-
-    // First invoice
-    return `CA-${year}${month}-0001`;
+    void caId;
+    // Atomic per-seller, per-financial-year sequence; the seller is the
+    // signed-in user (erp_next_document_number checks p_seller_id = auth.uid()).
+    return nextDocumentNumberForCurrentUser(this.supabase, 'ca_fee_invoice', 'CA');
   }
 }
 

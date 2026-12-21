@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -57,6 +56,14 @@ import { createClient } from '../../lib/supabase';
 import { Customer, Order } from '../../types';
 import { toast } from 'react-hot-toast';
 import { MainLayout } from '../../components/layout';
+import {
+  buyerAddress,
+  buyerDisplayName,
+  buyerIdOf,
+  buyerOwnerName,
+  fetchBuyerProfiles,
+} from '@/lib/repositories/order-buyers';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -107,25 +114,32 @@ export default function CustomersPage() {
     try {
       setLoading(true);
       
-      // Fetch orders with retailer information
+      if (!user?.id) return;
+      // Orders without an embed: there is no FK from orders.user_id / retailer_id to
+      // profiles, and the embedded columns did not exist, so the old query always failed.
+      // The buyer is COALESCE(user_id, retailer_id) - user_id on almost every row, so
+      // grouping on retailer_id alone dropped nearly every customer.
       const { data: ordersData, error: ordersError } = await supabase
         .from('orders')
-        .select(`
-          *,
-          retailer:retailer_id(id, business_name, owner_name, contact_phone, address, email)
-        `)
-        .eq('seller_id', user?.id);
-
+        .select('id, user_id, retailer_id, total_amount, status, created_at')
+        .eq('seller_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(5000);
       if (ordersError) throw ordersError;
-
-      // Group orders by retailer and calculate customer metrics
+      const buyers = await fetchBuyerProfiles(supabase, ordersData || []);
+      // Group orders by buyer and calculate customer metrics
       const customerMap = new Map<string, Customer>();
-      
       ordersData?.forEach((order) => {
-        const retailer = (order as any).retailer;
-        if (!retailer) return;
-
-        const customerId = retailer.id;
+        const customerId = buyerIdOf(order as any);
+        if (!customerId) return;
+        const buyer = buyers.get(customerId) ?? null;
+        const retailer = {
+          business_name: buyerDisplayName(buyer),
+          owner_name: buyerOwnerName(buyer),
+          email: (buyer?.business_details as any)?.email ?? '',
+          contact_phone: buyer?.phone_number ?? '',
+          address: buyerAddress(buyer) ?? '',
+        };
         const existingCustomer = customerMap.get(customerId);
 
         if (existingCustomer) {
@@ -164,12 +178,15 @@ export default function CustomersPage() {
   };
 
   const fetchCustomerOrders = async (customerId: string) => {
+    // Interpolated into a PostgREST filter, so only ever a uuid.
+    if (!/^[0-9a-f-]{36}$/i.test(customerId)) return;
     try {
       const { data, error } = await supabase
         .from('orders')
         .select('*')
         .eq('seller_id', user?.id)
-        .eq('retailer_id', customerId)
+        // The buyer may be recorded in either column.
+        .or(`user_id.eq.${escapeOrValue(customerId)},retailer_id.eq.${escapeOrValue(customerId)}`)
         .order('created_at', { ascending: false });
 
       if (error) throw error;

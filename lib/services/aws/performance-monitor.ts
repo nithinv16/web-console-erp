@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Performance Monitor for AWS AI Services
  * 

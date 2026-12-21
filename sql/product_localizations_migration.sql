@@ -21,11 +21,11 @@ CREATE POLICY product_localizations_select_policy ON product_localizations
 
 CREATE POLICY product_localizations_insert_policy ON product_localizations
   FOR INSERT
-  WITH CHECK (true);
+  TO authenticated WITH CHECK (EXISTS (SELECT 1 FROM products p WHERE p.id = product_id AND p.seller_id = auth.uid()));
 
 CREATE POLICY product_localizations_update_policy ON product_localizations
   FOR UPDATE
-  USING (true);
+  TO authenticated USING (EXISTS (SELECT 1 FROM products p WHERE p.id = product_id AND p.seller_id = auth.uid())) WITH CHECK (EXISTS (SELECT 1 FROM products p WHERE p.id = product_id AND p.seller_id = auth.uid()));
 
 COMMENT ON TABLE product_localizations IS 'Localized product names and descriptions for regional languages';
 COMMENT ON COLUMN product_localizations.localized_name IS 'JSON object with language codes as keys (en, hi, mr, gu, ta, te, bn)';

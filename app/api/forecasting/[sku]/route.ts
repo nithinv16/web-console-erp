@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * Get demand forecast for a specific product
@@ -8,7 +8,7 @@ import { createClient } from '@/lib/supabase/server';
  */
 export async function GET(
     request: NextRequest,
-    { params }: { params: { sku: string } }
+    { params }: { params: Promise<{ sku: string }> }
 ) {
     try {
         const supabase = await createClient();
@@ -39,7 +39,7 @@ export async function GET(
             .from('products')
             .select('id, name, sku')
             .eq('organization_id', orgUser.organization_id)
-            .eq('sku', params.sku)
+            .eq('sku', (await params).sku)
             .single();
 
         if (productError || !product) {
@@ -108,7 +108,7 @@ export async function GET(
     } catch (error: any) {
         console.error('Error fetching forecast:', error);
         return NextResponse.json(
-            { error: error.message || 'Failed to fetch forecast' },
+            { error: publicErrorMessage(error, 'Failed to fetch forecast') },
             { status: 500 }
         );
     }

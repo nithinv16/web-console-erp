@@ -1,22 +1,64 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
-import { SupabaseClient } from '@supabase/supabase-js'
+import { createClient as createSupabaseJsClient } from '@supabase/supabase-js'
 import { Database } from '../types/database'
+import { bindAuthToRequest, createRequestAwareFetch } from './supabase/request-session'
+
+/**
+ * The client type as the factory actually produces it.
+ *
+ * Deliberately NOT `SupabaseClient<Database>`. Supplying only the first type
+ * argument leaves supabase-js to fill in its `Schema` parameter from defaults, and
+ * because this project's hand-written `Database` tables have no `Relationships`
+ * key they do not satisfy postgrest-js's `GenericSchema`. The fallback collapses
+ * `Schema['Functions'][FnName]['Args']` to `never`, which makes every typed
+ * `.rpc(name, args)` call fail with "argument is not assignable to parameter of
+ * type 'never'". Deriving the type from the factory keeps the full inference.
+ */
+export type BrowserSupabaseClient = ReturnType<typeof createClientComponentClient<Database>>
 
 // Singleton instance to prevent multiple GoTrueClient instances
 // This is critical to avoid the "Multiple GoTrueClient instances detected" warning
-let supabaseInstance: SupabaseClient<Database> | null = null
+let supabaseInstance: BrowserSupabaseClient | null = null
 
-// Client-side Supabase client
-// Uses createClientComponentClient from auth-helpers-nextjs which is the recommended approach for Next.js
-// Wrapped in a singleton pattern to ensure only one instance is created
+/**
+ * Shared Supabase client.
+ *
+ * BROWSER: the auth-helpers cookie client, holding the signed-in session.
+ *
+ * SERVER: a session-less supabase-js client whose requests carry the CURRENT request's
+ * access token, resolved per query from Next's request-scoped cookies / Authorization
+ * header (lib/supabase/request-session.ts). Before this, the browser client was used on
+ * the server too, where it has no cookies, so every server query ran as the anonymous
+ * role. The instance holds no session (persistSession: false), so sharing it across
+ * concurrent requests is safe: identity travels only on each outgoing request.
+ *
+ * Outside a request (cron jobs without cookies, scripts) the server client is anonymous,
+ * as before. Prefer `requireUser()` / `createRouteClient()` in new route handlers.
+ */
+let serverInstance: BrowserSupabaseClient | null = null
+
+function createServerSessionClient(): BrowserSupabaseClient {
+  const client = createSupabaseJsClient<Database>(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'http://localhost:54321',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'missing-anon-key',
+    {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { fetch: createRequestAwareFetch() },
+    }
+  )
+  return bindAuthToRequest(client) as unknown as BrowserSupabaseClient
+}
+
 export const createClient = () => {
-  // Return existing instance if available
+  if (typeof window === 'undefined') {
+    if (!serverInstance) serverInstance = createServerSessionClient()
+    return serverInstance
+  }
+
   if (supabaseInstance) {
     return supabaseInstance
   }
 
-  // Use createClientComponentClient which handles Next.js cookies and session management
-  // This is the recommended approach for client components in Next.js
   supabaseInstance = createClientComponentClient<Database>()
   return supabaseInstance
 }

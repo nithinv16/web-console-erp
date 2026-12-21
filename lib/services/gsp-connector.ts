@@ -163,7 +163,19 @@ export class GSPConnectorService {
    * Authenticate with GSP API
    * Returns authentication token valid for 6 hours
    */
+  /** True when GSP credentials are present (env or constructor config). */
+  isConfigured(): boolean {
+    return Boolean(this.config.username && this.config.password && this.config.gstin);
+  }
+
   async authenticate(): Promise<GSPAuthResponse> {
+    // Do not send empty credentials to a third-party endpoint.
+    if (!this.isConfigured()) {
+      return {
+        status: 'error',
+        error: 'NOT_CONFIGURED: IRP/GSP integration not configured (set GSP_USERNAME, GSP_PASSWORD, GSP_GSTIN); generate the IRN on einvoice1.gst.gov.in',
+      };
+    }
     try {
       // Check if we have a valid token
       if (this.authToken && this.tokenExpiry && new Date() < this.tokenExpiry) {
@@ -224,6 +236,15 @@ export class GSPConnectorService {
    * Submits invoice data to GSP and receives IRN, QR code, and signed invoice
    */
   async generateEInvoice(request: EInvoiceRequest): Promise<EInvoiceResponse> {
+    if (!this.isConfigured()) {
+      return {
+        status: 'error',
+        error: {
+          code: 'NOT_CONFIGURED',
+          message: 'IRP integration not configured; generate the IRN on einvoice1.gst.gov.in',
+        },
+      };
+    }
     try {
       // Ensure we have a valid auth token
       const authResult = await this.authenticate();

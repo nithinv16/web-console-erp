@@ -10,11 +10,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ComprehendClientService } from '@/lib/services/aws/comprehend-client';
 import { DocumentAnalyzerService } from '@/lib/services/aws/document-analyzer';
 import { getAWSConfig } from '@/lib/config/aws-config';
+import { badRequest, batchError, guardAwsRequest, textError } from '../../_lib/request-limits';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const guard = await guardAwsRequest(request, 'aws-comprehend');
+    if (!guard.ok) return guard.response;
+    const body = guard.body;
     const { documents, languageCode } = body;
+    const batchErr = batchError<{ text?: unknown }>(documents, 'documents', doc => doc?.text);
+    if (batchErr) return badRequest(batchErr);
 
     if (!documents || !Array.isArray(documents) || documents.length === 0) {
       return NextResponse.json(
@@ -53,6 +58,9 @@ export async function POST(request: NextRequest) {
     // Separate successful and failed results
     const successful = results.filter((r) => !r.error);
     const failed = results.filter((r) => r.error);
+    if (failed.length > 0) {
+      console.error('[comprehend batch] item failures:', failed.map((r) => ({ id: r.id, error: r.error })));
+    }
 
     return NextResponse.json({
       success: true,
@@ -61,7 +69,8 @@ export async function POST(request: NextRequest) {
         successful: successful.length,
         failed: failed.length,
         results: successful,
-        errors: failed,
+        // Provider error text stays in the log; clients get the failed ids only.
+        errors: failed.map((r) => ({ id: r.id, error: 'Analysis failed' })),
       },
     });
   } catch (error) {
@@ -69,7 +78,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error: 'Failed to batch analyze documents',
-        details: error instanceof Error ? error.message : 'Unknown error',
+        details: undefined,
       },
       { status: 500 }
     );

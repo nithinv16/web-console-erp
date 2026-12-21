@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Employee Fraud Monitoring Service
  * 

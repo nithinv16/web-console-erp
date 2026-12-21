@@ -9,8 +9,9 @@ import {
   formatDate,
   formatDateTime,
   formatPercentage,
-  parseNumber,
+  formatIndianNumber,
   parseCurrency,
+  parseDate,
 } from '../formatting'
 
 describe('Formatting Utilities', () => {
@@ -22,8 +23,14 @@ describe('Formatting Utilities', () => {
     })
 
     it('should format currency with custom currency code', () => {
-      expect(formatCurrency(1234.56, 'USD')).toContain('1,234.56')
-      expect(formatCurrency(1234.56, 'EUR')).toContain('1,234.56')
+      expect(formatCurrency(1234.56, { currency: 'USD' })).toContain('1,234.56')
+      expect(formatCurrency(1234.56, { currency: 'USD' })).not.toContain('₹')
+      expect(formatCurrency(1234.56, { currency: 'EUR' })).toContain('1,234.56')
+    })
+    it('should omit the symbol and honour decimals when asked', () => {
+      expect(formatCurrency(1234.5, { showSymbol: false })).toBe('1,234.50')
+      expect(formatCurrency(1234.5, { decimals: 0 })).toBe('₹1,235')
+      expect(formatCurrency(NaN)).toBe('₹0.00')
     })
 
     it('should handle negative amounts', () => {
@@ -40,8 +47,10 @@ describe('Formatting Utilities', () => {
 
   describe('formatNumber', () => {
     it('should format numbers with default decimals', () => {
+      // No decimals argument: Intl default (up to 3 fraction digits, none forced)
       expect(formatNumber(1234.56)).toBe('1,234.56')
-      expect(formatNumber(1000000)).toBe('10,00,000.00')
+      expect(formatNumber(1000000)).toBe('10,00,000')
+      expect(formatNumber(NaN)).toBe('0')
     })
 
     it('should format numbers with custom decimals', () => {
@@ -88,42 +97,47 @@ describe('Formatting Utilities', () => {
     })
   })
 
+  // formatPercentage takes a value that is already a percentage (callers pass
+  // e.g. roi_percentage / profitMargin); it does not multiply by 100.
   describe('formatPercentage', () => {
     it('should format percentages correctly', () => {
-      expect(formatPercentage(0.5)).toBe('50.00%')
-      expect(formatPercentage(0.1234)).toBe('12.34%')
-      expect(formatPercentage(1)).toBe('100.00%')
+      expect(formatPercentage(50)).toBe('50.00%')
+      expect(formatPercentage(12.34)).toBe('12.34%')
+      expect(formatPercentage(100)).toBe('100.00%')
     })
 
     it('should handle custom decimal places', () => {
-      expect(formatPercentage(0.12345, 0)).toBe('12%')
-      expect(formatPercentage(0.12345, 3)).toBe('12.345%')
+      expect(formatPercentage(12.345, 0)).toBe('12%')
+      expect(formatPercentage(12.3456, 3)).toBe('12.346%')
     })
 
-    it('should handle zero and negative values', () => {
+    it('should handle zero, negative and invalid values', () => {
       expect(formatPercentage(0)).toBe('0.00%')
-      expect(formatPercentage(-0.5)).toBe('-50.00%')
+      expect(formatPercentage(-50)).toBe('-50.00%')
+      expect(formatPercentage(NaN)).toBe('0%')
+    })
+
+    it('should omit the % sign when showSign is false', () => {
+      expect(formatPercentage(12.5, 1, false)).toBe('12.5')
     })
   })
 
-  describe('parseNumber', () => {
-    it('should parse formatted numbers', () => {
-      expect(parseNumber('1,234.56')).toBe(1234.56)
-      expect(parseNumber('10,00,000')).toBe(1000000)
-      expect(parseNumber('1234')).toBe(1234)
-    })
-
-    it('should handle negative numbers', () => {
-      expect(parseNumber('-1,234.56')).toBe(-1234.56)
-    })
-
-    it('should return 0 for invalid input', () => {
-      expect(parseNumber('abc')).toBe(0)
-      expect(parseNumber('')).toBe(0)
-      expect(parseNumber(null)).toBe(0)
+  describe('formatIndianNumber', () => {
+    it('groups digits in lakhs and crores', () => {
+      expect(formatIndianNumber(1234)).toBe('1,234')
+      expect(formatIndianNumber(1000000)).toBe('10,00,000')
+      expect(formatIndianNumber(123456789.5)).toBe('12,34,56,789.5')
+      expect(formatIndianNumber(-123456)).toBe('-1,23,456')
+      expect(formatIndianNumber(NaN)).toBe('0')
     })
   })
-
+  describe('parseDate', () => {
+    it('parses valid dates and rejects invalid ones', () => {
+      expect(parseDate('2024-03-15')?.toISOString()).toBe('2024-03-15T00:00:00.000Z')
+      expect(parseDate('not a date')).toBeNull()
+      expect(parseDate('')).toBeNull()
+    })
+  })
   describe('parseCurrency', () => {
     it('should parse currency strings', () => {
       expect(parseCurrency('₹1,234.56')).toBe(1234.56)

@@ -8,6 +8,7 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime
 
 from app.core.model_manager import model_manager
+from app.core.security import validate_model_name, UnsafeNameError, UntrustedModelError
 
 router = APIRouter()
 
@@ -76,7 +77,7 @@ async def get_model_info(model_name: str):
 @router.post("/{model_name}/load")
 async def load_model(model_name: str, model_type: str):
     """Load a model into memory"""
-    
+    validate_model_name(model_name)
     try:
         await model_manager.load_model(model_name, model_type)
         return {
@@ -89,6 +90,8 @@ async def load_model(model_name: str, model_type: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(e)
         )
+    except (UnsafeNameError, UntrustedModelError):
+        raise  # mapped to 400 / 403 by the handlers in main.py
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

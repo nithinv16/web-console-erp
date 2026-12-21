@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -76,6 +75,8 @@ export default function AICostsDashboard() {
   const [cachingMetrics, setCachingMetrics] = useState<CachingMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Distinguishes "not signed in" and "not an administrator" from a genuine failure. */
+  const [accessState, setAccessState] = useState<'unauthenticated' | 'forbidden' | null>(null);
 
   useEffect(() => {
     loadDashboardData();
@@ -96,8 +97,35 @@ export default function AICostsDashboard() {
         fetch('/api/admin/ai-costs/caching'),
       ]);
 
-      if (!metricsRes.ok || !budgetRes.ok || !cachingRes.ok) {
-        throw new Error('Failed to load dashboard data');
+      const responses = [metricsRes, budgetRes, cachingRes];
+
+      // These endpoints are gated to administrators by middleware. Collapsing every
+      // non-OK response into "Failed to load dashboard data" showed a signed-in seller
+      // a red "Error" box that read like a system fault rather than a permission one.
+      // Separate the authorization cases so the page can say what actually happened.
+      if (responses.some((r) => r.status === 401)) {
+        setAccessState('unauthenticated');
+        setError(null);
+        return;
+      }
+      if (responses.some((r) => r.status === 403)) {
+        setAccessState('forbidden');
+        setError(null);
+        return;
+      }
+
+      const failed = responses.find((r) => !r.ok);
+      if (failed) {
+        let detail = '';
+        try {
+          const body = await failed.clone().json();
+          detail = body?.error || body?.message || '';
+        } catch {
+          // non-JSON body; fall back to the status text
+        }
+        throw new Error(
+          `Request to ${new URL(failed.url).pathname} failed (${failed.status})${detail ? `: ${detail}` : ''}`
+        );
       }
 
       const [metricsData, budgetData, cachingData] = await Promise.all([
@@ -109,6 +137,7 @@ export default function AICostsDashboard() {
       setMetrics(metricsData);
       setBudgetStatus(budgetData);
       setCachingMetrics(cachingData);
+      setAccessState(null);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load data');
@@ -148,12 +177,58 @@ export default function AICostsDashboard() {
     );
   }
 
+  if (accessState === 'unauthenticated') {
+    return (
+      <div className="container mx-auto p-6">
+        <div className="bg-blue-50 border border-blue-200 rounded-lg p-6 max-w-xl">
+          <h3 className="text-blue-900 font-semibold mb-2">Sign in required</h3>
+          <p className="text-blue-800 mb-4">
+            Your session has expired. Sign in again to view AI cost monitoring.
+          </p>
+          <a
+            href="/login"
+            className="inline-block px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+          >
+            Go to sign in
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  if (accessState === 'forbidden') {
+    return (
+      <div className="container mx-auto p-6">
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-6 max-w-xl">
+          <h3 className="text-amber-900 font-semibold mb-2">Administrator access required</h3>
+          <p className="text-amber-800 mb-4">
+            AI cost monitoring is limited to administrator accounts. Your account does not
+            have that role, so there is nothing to fix on your side — ask an administrator
+            if you need access.
+          </p>
+          <a
+            href="/dashboard"
+            className="inline-block px-4 py-2 bg-amber-600 text-white rounded hover:bg-amber-700"
+          >
+            Back to dashboard
+          </a>
+        </div>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="container mx-auto p-6">
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-          <h3 className="text-red-800 font-semibold mb-2">Error</h3>
-          <p className="text-red-700">{error}</p>
+        <div className="bg-red-50 border border-red-200 rounded-lg p-4 max-w-xl">
+          <h3 className="text-red-800 font-semibold mb-2">Could not load AI cost data</h3>
+          <p className="text-red-700 mb-4">{error}</p>
+          <button
+            onClick={loadDashboardData}
+            className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700"
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
@@ -213,7 +288,7 @@ export default function AICostsDashboard() {
                 {budgetStatus.daily.status}
               </span>
             </div>
-            <p className="text-sm text-gray-600 mb-4">Today's AI service spending</p>
+            <p className="text-sm text-gray-600 mb-4">Today&apos;s AI service spending</p>
 
             <div className="space-y-4">
               <div className="flex justify-between items-baseline">
@@ -253,7 +328,7 @@ export default function AICostsDashboard() {
                 {budgetStatus.monthly.status}
               </span>
             </div>
-            <p className="text-sm text-gray-600 mb-4">This month's AI service spending</p>
+            <p className="text-sm text-gray-600 mb-4">This month&apos;s AI service spending</p>
 
             <div className="space-y-4">
               <div className="flex justify-between items-baseline">
@@ -291,7 +366,7 @@ export default function AICostsDashboard() {
       {metrics && (
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
           <div className="bg-white border border-gray-200 rounded-lg p-4">
-            <p className="text-sm font-medium text-gray-600 mb-2">Today's Cost</p>
+            <p className="text-sm font-medium text-gray-600 mb-2">Today&apos;s Cost</p>
             <div className="text-2xl font-bold text-gray-900">
               ${metrics.current.today.toFixed(2)}
             </div>

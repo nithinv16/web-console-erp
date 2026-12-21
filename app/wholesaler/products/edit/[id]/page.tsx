@@ -1,6 +1,5 @@
-// @ts-nocheck
 'use client'
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Box,
   Card,
@@ -29,13 +28,15 @@ import {
   Save,
   PhotoCamera,
   Inventory,
-  AttachMoney,
+  CurrencyRupee,
   Category,
   Description
 } from '@mui/icons-material'
 import { useAuth } from '../../../../../contexts/AuthContext'
 import { createClient } from '../../../../../lib/supabase'
 import { useRouter, useParams } from 'next/navigation'
+import { setProductStock } from '@/lib/services/stock-ledger'
+import { useProductCategories } from '@/hooks/useProductCategories'
 
 interface ProductForm {
   name: string
@@ -45,7 +46,6 @@ interface ProductForm {
   unit: string
   stock_available: number | ''
   min_quantity: number | ''
-  max_quantity: number | ''
   image_url: string
   status: 'active' | 'inactive'
 }
@@ -58,27 +58,10 @@ interface ProductFormErrors {
   unit?: string
   stock_available?: string
   min_quantity?: string
-  max_quantity?: string
   image_url?: string
   status?: string
 }
 
-const categories = [
-  'Fruits & Vegetables',
-  'Grains & Cereals',
-  'Dairy Products',
-  'Meat & Poultry',
-  'Seafood',
-  'Spices & Condiments',
-  'Beverages',
-  'Snacks & Confectionery',
-  'Bakery Items',
-  'Frozen Foods',
-  'Canned & Packaged Foods',
-  'Personal Care',
-  'Household Items',
-  'Other'
-]
 
 const units = [
   'kg', 'g', 'lbs', 'oz',
@@ -89,6 +72,10 @@ const units = [
 ]
 
 export default function EditProduct() {
+  // Canonical marketplace categories; see hooks/useProductCategories.ts.
+  // Stock as loaded, to tell whether the form changed it.
+  const loadedStockRef = useRef<number>(0)
+  const { categories: categoryOptions } = useProductCategories()
   const { user } = useAuth()
   const router = useRouter()
   const params = useParams()
@@ -105,7 +92,6 @@ export default function EditProduct() {
     unit: 'kg',
     stock_available: '',
     min_quantity: '',
-    max_quantity: '',
     image_url: '',
     status: 'active'
   })
@@ -128,6 +114,7 @@ export default function EditProduct() {
 
       if (error) throw error
       if (data) {
+        loadedStockRef.current = Number(data.stock_available ?? 0)
         setFormData({
           name: data.name || '',
           description: data.description || '',
@@ -136,9 +123,16 @@ export default function EditProduct() {
           unit: data.unit || 'kg',
           stock_available: data.stock_available ?? '',
           min_quantity: data.min_quantity ?? '',
-          max_quantity: data.max_quantity ?? '',
           image_url: data.image_url || '',
-          status: data.status || 'active'
+          // Prefer `is_active`: it is what the list page shows and what its
+          // activate/deactivate action writes, so on existing rows it is the more
+          // trustworthy of the two. Fall back to `status` when it is not set.
+          status:
+            typeof data.is_active === 'boolean'
+              ? data.is_active
+                ? 'active'
+                : 'inactive'
+              : data.status || 'active'
         })
       }
     } catch (error: any) {
@@ -188,10 +182,6 @@ export default function EditProduct() {
 
     if (formData.min_quantity === '' || formData.min_quantity < 0) {
       newErrors.min_quantity = 'Valid minimum quantity is required'
-    }
-
-    if (formData.max_quantity !== '' && formData.max_quantity < (formData.min_quantity as number)) {
-      newErrors.max_quantity = 'Maximum quantity must be greater than minimum quantity'
     }
 
     setErrors(newErrors)
@@ -256,23 +246,54 @@ export default function EditProduct() {
         name: formData.name.trim(),
         description: formData.description.trim() || null,
         category: formData.category,
+        // Only set when the name is canonical, so editing an old product does not clear it.
+        ...(categoryOptions.some((c) => c.name === formData.category)
+          ? { category_id: categoryOptions.find((c) => c.name === formData.category)!.id }
+          : {}),
         price: Number(formData.price),
         unit: formData.unit,
-        stock_available: Number(formData.stock_available),
+        // stock_available is not written here: it is a rollup of the stock ledger and a
+        // direct write is undone by the next sale. A changed quantity is posted to the
+        // ledger below (lib/services/stock-ledger.ts).
         min_quantity: Number(formData.min_quantity),
         image_url: formData.image_url || null,
-        status: formData.status
+        // Keep both columns in step: the product list reads `is_active`, so updating only
+        // `status` left the change invisible there.
+        status: formData.status,
+        is_active: formData.status === 'active'
       }
 
       const { error } = await supabase
         .from('products')
         .update(productData)
         .eq('id', productId)
+        .eq('seller_id', user?.id)
 
       if (error) {
         console.error('Error updating product:', error)
         setSnackbar({ open: true, message: 'Error updating product', severity: 'error' })
         return
+      }
+
+      if (Number(formData.stock_available) !== loadedStockRef.current) {
+        try {
+          await setProductStock(
+            supabase as any,
+            user!.id,
+            productId,
+            Number(formData.stock_available),
+            `Stock set from ${loadedStockRef.current} to ${formData.stock_available} on the product form`
+          )
+          loadedStockRef.current = Number(formData.stock_available)
+        } catch (stockError: any) {
+          console.error('Error updating stock:', stockError)
+          setSnackbar({
+            open: true,
+            message: `Product saved, but stock was not changed: ${stockError?.message || 'unknown error'}`,
+            severity: 'error'
+          })
+          return
+        }
       }
 
       setSnackbar({ open: true, message: 'Product updated successfully', severity: 'success' })
@@ -426,9 +447,14 @@ export default function EditProduct() {
                           </InputAdornment>
                         }
                       >
-                        {categories.map((category) => (
-                          <MenuItem key={category} value={category}>
-                            {category}
+                        {/* A product saved under an old, non-canonical name keeps it as an
+                            option, so opening the form does not blank the field. */}
+                        {formData.category && !categoryOptions.some((c) => c.name === formData.category) && (
+                          <MenuItem value={formData.category}>{formData.category} (old category)</MenuItem>
+                        )}
+                        {categoryOptions.map((category) => (
+                          <MenuItem key={category.id} value={category.name}>
+                            {category.name}
                           </MenuItem>
                         ))}
                       </Select>
@@ -475,7 +501,7 @@ export default function EditProduct() {
                       InputProps={{
                         startAdornment: (
                           <InputAdornment position="start">
-                            <AttachMoney />
+                            <CurrencyRupee />
                           </InputAdornment>
                         ),
                       }}
@@ -505,18 +531,6 @@ export default function EditProduct() {
                       error={!!errors.min_quantity}
                       helperText={errors.min_quantity || 'Alert when stock falls below this level'}
                       required
-                    />
-                  </Grid>
-                  
-                  <Grid item xs={12} sm={6}>
-                    <TextField
-                      fullWidth
-                      label="Maximum Quantity (Optional)"
-                      type="number"
-                      value={formData.max_quantity}
-                      onChange={handleInputChange('max_quantity')}
-                      error={!!errors.max_quantity}
-                      helperText={errors.max_quantity || 'Maximum quantity per order'}
                     />
                   </Grid>
                   

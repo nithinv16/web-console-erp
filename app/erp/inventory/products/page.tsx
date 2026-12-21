@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -46,14 +45,13 @@ import {
   FilterList,
   Edit,
   Delete,
-  Visibility,
   MoreVert,
   Inventory,
   Warning,
   CheckCircle,
   Category,
   QrCode,
-  AttachMoney,
+  CurrencyRupee,
   TrendingUp,
   TrendingDown,
   Download,
@@ -63,10 +61,13 @@ import {
 } from '@mui/icons-material'
 import BarcodeScanner from '@/components/barcode/BarcodeScanner'
 import { searchProductByBarcode } from '@/services/barcodeService'
-import { validateBarcode, detectBarcodeFormat } from '@/utils/barcode'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
 import { Database, ERPProduct, ERPProductCategory } from '@/types/database'
 import { useRouter } from 'next/navigation'
+import toast from 'react-hot-toast'
+import { buildCsv } from '@/lib/utils/csv'
+import { productHasHistory } from '@/lib/services/product-history'
 
 interface ProductWithCategory extends ERPProduct {
   category?: ERPProductCategory
@@ -101,6 +102,8 @@ export default function ProductsPage() {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
   const [scannerOpen, setScannerOpen] = useState(false)
   const [scanResult, setScanResult] = useState<string | null>(null)
+  // Set when a scan finds nothing, so we can offer to add a product with that barcode.
+  const [notFoundBarcode, setNotFoundBarcode] = useState<string | null>(null)
   
   const supabase = createClientComponentClient<Database>()
   const router = useRouter()
@@ -113,17 +116,28 @@ export default function ProductsPage() {
   const fetchProducts = async () => {
     try {
       setLoading(true)
-      
+
+      // The tenant is the seller (seller_id = auth.uid()). Without this filter the
+      // page read every row of the shared `products` table — all 790 across all
+      // sellers — instead of only the ones this seller uploaded or updated.
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) {
+        setError('You must be signed in to view products.')
+        return
+      }
+
       let query = supabase
         .from('products')
         .select(`
           *,
           category:categories(*)
         `)
+        .eq('seller_id', user.id)
       
       // Apply filters
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,sku.ilike.%${filters.search}%`)
+        const safeSearch = sanitizePostgRestFilterValue(filters.search)
+        query = query.or(`name.ilike.%${safeSearch}%,barcode.ilike.%${safeSearch}%,brand.ilike.%${safeSearch}%`)
       }
       
       if (filters.category) {
@@ -138,9 +152,11 @@ export default function ProductsPage() {
       let countQuery = supabase
         .from('products')
         .select('*', { count: 'exact', head: true })
+        .eq('seller_id', user.id)
       
       if (filters.search) {
-        countQuery = countQuery.or(`name.ilike.%${filters.search}%,sku.ilike.%${filters.search}%`)
+        const safeSearch = sanitizePostgRestFilterValue(filters.search)
+        countQuery = countQuery.or(`name.ilike.%${safeSearch}%,barcode.ilike.%${safeSearch}%,brand.ilike.%${safeSearch}%`)
       }
       if (filters.category) {
         countQuery = countQuery.eq('category_id', filters.category)
@@ -149,13 +165,15 @@ export default function ProductsPage() {
         countQuery = countQuery.eq('status', filters.status)
       }
       
-      const { count } = await countQuery
+      // Stock status is derived (stock vs low-stock level), so it cannot be filtered in
+      // the query: with that filter on, load all matches and page them here.
+      const byStock = !!filters.stockStatus
+      const { count } = byStock ? { count: 0 } : await countQuery
       setTotalCount(count || 0)
-      
-      // Get paginated results
-      const { data, error } = await query
-        .range(page * rowsPerPage, (page + 1) * rowsPerPage - 1)
-        .order('created_at', { ascending: false })
+      const ordered = query.order('created_at', { ascending: false })
+      const { data, error } = byStock
+        ? await ordered.limit(5000)
+        : await ordered.range(page * rowsPerPage, (page + 1) * rowsPerPage - 1)
       
       if (error) throw error
       
@@ -180,7 +198,13 @@ export default function ProductsPage() {
         }
       })
       
-      setProducts(enhancedProducts)
+      if (byStock) {
+        const matching = enhancedProducts.filter((p) => p.stock_status === filters.stockStatus)
+        setTotalCount(matching.length)
+        setProducts(matching.slice(page * rowsPerPage, (page + 1) * rowsPerPage))
+      } else {
+        setProducts(enhancedProducts)
+      }
       
     } catch (err) {
       console.error('Error fetching products:', err)
@@ -210,23 +234,55 @@ export default function ProductsPage() {
     if (!selectedProduct) return
     
     try {
-      const { error } = await supabase
-        .from('erp_products')
-        .delete()
-        .eq('id', selectedProduct.id)
-      
-      if (error) throw error
-      
+      // erp_products does not exist, so this never deleted anything. Delete from products,
+      // or deactivate when the product has history (delete would cascade through the
+      // stock ledger and retailers' purchase history).
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error('Not signed in')
+      if (await productHasHistory(supabase as any, user.id, selectedProduct.id)) {
+        const { error } = await supabase.from('products').update({ is_active: false, status: 'inactive' } as any)
+          .eq('id', selectedProduct.id).eq('seller_id', user.id)
+        if (error) throw error
+        toast.success('Product has stock or sales history, so it was marked inactive instead of deleted')
+      } else {
+        const { error } = await supabase.from('products').delete().eq('id', selectedProduct.id).eq('seller_id', user.id)
+        if (error) throw error
+        toast.success('Product deleted')
+      }
       setDeleteDialogOpen(false)
       setSelectedProduct(null)
       fetchProducts()
       
     } catch (err) {
       console.error('Error deleting product:', err)
-      setError('Failed to delete product')
+      setError(`Failed to delete product: ${(err as any)?.message || 'unknown error'}`)
     }
   }
   
+  // Exports every product matching the current filters (not just this page).
+  const handleExport = async () => {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return
+    let q = supabase.from('products').select('name, brand, barcode, category, unit, price, mrp, tax_rate, hsn_code, stock_available, min_quantity, status').eq('seller_id', user.id).order('name')
+    if (filters.search) {
+      const safe = sanitizePostgRestFilterValue(filters.search)
+      q = q.or(`name.ilike.%${safe}%,barcode.ilike.%${safe}%,brand.ilike.%${safe}%`)
+    }
+    if (filters.category) q = q.eq('category_id', filters.category)
+    if (filters.status) q = q.eq('status', filters.status)
+    const { data, error } = await q
+    if (error) return toast.error(error.message)
+    if (!data?.length) return toast.error('Nothing to export')
+    const header = ['Product', 'Brand', 'Barcode', 'Category', 'Unit', 'Price', 'MRP', 'GST %', 'HSN', 'Stock', 'Low-stock level', 'Status']
+    const rows = (data as any[]).map((p) => [p.name, p.brand, p.barcode, p.category, p.unit, p.price, p.mrp, p.tax_rate, p.hsn_code, p.stock_available, p.min_quantity, p.status])
+    const blob = new Blob([buildCsv([header, ...rows], { bom: true })], { type: 'text/csv;charset=utf-8' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `products_${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
+
   const getStockStatusColor = (status: string) => {
     switch (status) {
       case 'in_stock': return 'success'
@@ -268,61 +324,53 @@ export default function ProductsPage() {
   }
 
   const handleBarcodeScanned = async (barcode: string) => {
-    setScanResult(barcode)
+    const code = barcode.trim()
+    setScanResult(code)
     setScannerOpen(false)
-    
-    // Validate barcode format
-    const isValid = validateBarcode(barcode)
-    const format = detectBarcodeFormat(barcode)
-    
-    if (!isValid) {
-      setError('Invalid barcode format detected')
+    setNotFoundBarcode(null)
+
+    if (!code) {
       setScanResult(null)
       return
     }
-    
+
     try {
-      // Get company ID
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) {
-        setError('No company found')
+      // The tenant is the seller (seller_id = auth.uid()), not a company. The previous
+      // version looked up an unowned `companies` row and passed its id; the search then
+      // ran against a non-existent erp_products table. Resolve the real seller instead.
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) {
+        setError('You must be signed in to scan products.')
         return
       }
-      
-      // Search for products using barcode service
-      const { products, error: searchError } = await searchProductByBarcode(
+
+      const { products: found, error: searchError } = await searchProductByBarcode(
         supabase,
-        barcode,
-        companies.id
+        code,
+        user.id
       )
-      
+
       if (searchError) {
-        setError('Error searching for product: ' + (searchError as any)?.message || 'Unknown error')
+        setError('Error searching for product: ' + ((searchError as any)?.message || 'Unknown error'))
         return
       }
-      
-      if (products.length === 0) {
-        setError(`No products found with barcode: ${barcode}`)
-        // Still update search term to show the barcode
-        setFilters(prev => ({ ...prev, search: barcode }))
+
+      if (found.length === 0) {
+        // Not in the catalogue. Offer to add it rather than dead-ending — the scanned
+        // code is carried into the new-product form via the query string.
+        setNotFoundBarcode(code)
+        setFilters(prev => ({ ...prev, search: code }))
       } else {
-        // Update search filter with scanned barcode
-        setFilters(prev => ({ ...prev, search: barcode }))
+        setFilters(prev => ({ ...prev, search: code }))
         setError(null)
       }
     } catch (err) {
       console.error('Error in barcode search:', err)
       setError('Failed to search for product')
     }
-    
+
     setPage(0)
-    
-    // Show scan result temporarily
+
     setTimeout(() => {
       setScanResult(null)
     }, 5000)
@@ -361,7 +409,7 @@ export default function ProductsPage() {
           <Button
             variant="outlined"
             startIcon={<Download />}
-            onClick={() => {/* TODO: Implement export */}}
+            onClick={handleExport}
           >
             Export
           </Button>
@@ -381,9 +429,32 @@ export default function ProductsPage() {
         </Alert>
       )}
 
-      {scanResult && (
+      {scanResult && !notFoundBarcode && (
         <Alert severity="success" sx={{ mb: 3 }}>
           Barcode scanned: {scanResult} - Searching products...
+        </Alert>
+      )}
+
+      {notFoundBarcode && (
+        <Alert
+          severity="info"
+          sx={{ mb: 3 }}
+          onClose={() => setNotFoundBarcode(null)}
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() =>
+                router.push(
+                  `/erp/inventory/products/new?barcode=${encodeURIComponent(notFoundBarcode)}`
+                )
+              }
+            >
+              Add Product
+            </Button>
+          }
+        >
+          No product found with barcode {notFoundBarcode}. Add it to your catalogue?
         </Alert>
       )}
 
@@ -474,7 +545,7 @@ export default function ProductsPage() {
             <TableHead>
               <TableRow>
                 <TableCell>Product</TableCell>
-                <TableCell>SKU</TableCell>
+                <TableCell>Barcode</TableCell>
                 <TableCell>Category</TableCell>
                 <TableCell>Price</TableCell>
                 <TableCell>Stock</TableCell>
@@ -507,7 +578,7 @@ export default function ProductsPage() {
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
                       <QrCode sx={{ mr: 1, fontSize: 16, color: 'text.secondary' }} />
                       <Typography variant="body2">
-                        {product.sku}
+                        {(product as any).barcode || '—'}
                       </Typography>
                     </Box>
                   </TableCell>
@@ -530,11 +601,6 @@ export default function ProductsPage() {
                       <Typography variant="subtitle2">
                         {formatCurrency(product.selling_price || 0)}
                       </Typography>
-                      {product.cost_price && (
-                        <Typography variant="body2" color="text.secondary">
-                          Cost: {formatCurrency(product.cost_price)}
-                        </Typography>
-                      )}
                     </Box>
                   </TableCell>
                   <TableCell>
@@ -600,16 +666,8 @@ export default function ProductsPage() {
       >
         <MenuItem
           onClick={() => {
-            router.push(`/erp/inventory/products/${selectedProductId}`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Visibility /></ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            router.push(`/erp/inventory/products/${selectedProductId}/edit`)
+            // /erp/inventory/products/[id] and /[id]/edit never existed (404).
+            router.push(`/erp/inventory/products/new?id=${selectedProductId}`)
             setActionMenuAnchor(null)
           }}
         >
@@ -634,7 +692,7 @@ export default function ProductsPage() {
         <DialogTitle>Delete Product</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete "{selectedProduct?.name}"? This action cannot be undone.
+            Delete &quot;{selectedProduct?.name}&quot;? A product with stock or sales history is marked inactive instead, so its history is kept.
           </Typography>
         </DialogContent>
         <DialogActions>

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React from 'react';
@@ -7,14 +6,18 @@ import { ArrowBack as BackIcon } from '@mui/icons-material';
 import { useRouter, useParams } from 'next/navigation';
 import SupplierPerformance from '@/components/suppliers/SupplierPerformance';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 
 export default function SupplierPerformanceDetailPage() {
   const router = useRouter();
   const params = useParams();
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const supplierId = params.id as string;
 
-  if (!user?.company_id) {
+  if (!sellerId) {
     return null;
   }
 
@@ -31,7 +34,7 @@ export default function SupplierPerformanceDetailPage() {
 
       <SupplierPerformance
         supplierId={supplierId}
-        companyId={user.company_id}
+        companyId={sellerId}
       />
     </Container>
   );

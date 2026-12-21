@@ -181,19 +181,23 @@ export class DailySummaryService {
     try {
       const { data, error } = await this.supabase
         .from('products')
-        .select('id, name, sku, stock_quantity, reorder_level')
+        // Deployed columns only. `sku` and `reorder_level` do not exist on `products`,
+        // so this select failed with 42703 and the low-stock summary never sent.
+        // `stock_quantity` exists but is NULL in every row; `stock_available` is the
+        // trigger-maintained rollup. `min_quantity` is the reorder threshold.
+        .select('id, name, stock_available, min_quantity')
         .eq('company_id', companyId)
-        .not('reorder_level', 'is', null);
+        .not('min_quantity', 'is', null);
 
       if (error) throw error;
 
       return (data || [])
-        .filter(p => (p.stock_quantity || 0) <= (p.reorder_level || 0))
+        .filter(p => (p.stock_available || 0) <= (p.min_quantity || 0))
         .map(p => ({
           name: p.name,
           sku: p.sku,
-          currentStock: p.stock_quantity || 0,
-          reorderLevel: p.reorder_level || 0,
+          currentStock: p.stock_available || 0,
+          reorderLevel: p.min_quantity || 0,
         }));
     } catch (error) {
       console.error('Error getting low stock items:', error);

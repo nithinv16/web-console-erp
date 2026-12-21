@@ -16,7 +16,9 @@ import {
   Box,
   Paper,
   Grid,
-  CircularProgress
+  CircularProgress,
+  // Aliased: `Tooltip` is already imported from recharts in this file for the charts.
+  Tooltip as MuiTooltip
 } from '@mui/material';
 import {
   BarChart,
@@ -200,9 +202,14 @@ export function ERPDashboard({ className }: ERPDashboardProps) {
           </Typography>
         </Box>
         <Box sx={{ display: 'flex', gap: 1 }}>
-          <Button variant="outlined" startIcon={<Download />}>
-            Export
-          </Button>
+          {/* Not implemented — disabled rather than silently inert. */}
+          <MuiTooltip title="Dashboard export isn't available yet">
+            <span>
+              <Button variant="outlined" startIcon={<Download />} disabled>
+                Export
+              </Button>
+            </span>
+          </MuiTooltip>
           <Button 
             variant="outlined" 
             startIcon={<RefreshCw />}
@@ -243,12 +250,15 @@ export function ERPDashboard({ className }: ERPDashboardProps) {
                 <Typography variant="body2" color="text.secondary">Response Time</Typography>
               </Box>
             </Grid>
-            <Grid item xs={12} sm={3}>
-              <Box sx={{ textAlign: 'center' }}>
-                <Typography variant="h4">{systemHealth.system_load.toFixed(1)}%</Typography>
-                <Typography variant="body2" color="text.secondary">System Load</Typography>
-              </Box>
-            </Grid>
+            {/* Hidden when the API reports it is not measured (no host metrics source). */}
+            {systemHealth.system_load_available !== false && (
+              <Grid item xs={12} sm={3}>
+                <Box sx={{ textAlign: 'center' }}>
+                  <Typography variant="h4">{systemHealth.system_load.toFixed(1)}%</Typography>
+                  <Typography variant="body2" color="text.secondary">System Load</Typography>
+                </Box>
+              </Grid>
+            )}
             <Grid item xs={12} sm={3}>
               <Box sx={{ textAlign: 'center' }}>
                 <Typography variant="h4">

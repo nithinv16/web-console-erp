@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Sales Register Service
  * 
@@ -8,14 +7,12 @@
  * Requirements: 2.10
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { buildCsv } from '@/lib/utils/csv';
 import type { Database } from '@/types/database';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // =====================================================
 // TYPE DEFINITIONS
@@ -500,25 +497,12 @@ export class SalesRegisterService {
         return 'No data available for export';
       }
 
-      // Generate CSV headers
-      const headers = Object.keys(entries[0]).join(',');
+      // Generate CSV. Customer names and notes are attacker-influenced free text,
+      // so each cell is neutralized against spreadsheet formula injection.
+      const columns = Object.keys(entries[0]);
+      const rows = entries.map(entry => columns.map(column => (entry as any)[column]));
 
-      // Generate CSV rows
-      const rows = entries.map(entry => {
-        return Object.values(entry)
-          .map(value => {
-            // Handle null/undefined values
-            if (value === null || value === undefined) return '';
-            // Escape commas and quotes in string values
-            if (typeof value === 'string') {
-              return `"${value.replace(/"/g, '""')}"`;
-            }
-            return value;
-          })
-          .join(',');
-      });
-
-      return [headers, ...rows].join('\n');
+      return buildCsv([columns, ...rows]);
     } catch (error) {
       console.error('Error exporting sales register to CSV:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to export sales register', { error });

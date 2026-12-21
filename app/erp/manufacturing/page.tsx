@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -458,6 +457,7 @@ export default function ManufacturingPage() {
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
+                      secondaryTypographyProps={{ component: 'div' }}
                       primary={center.name}
                       secondary={
                         <Box>

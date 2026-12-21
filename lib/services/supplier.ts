@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Supplier Service
  * 
@@ -13,6 +14,7 @@ import { BaseService } from './base';
 import { Supplier, SupplierMetrics } from '@/types/erp';
 import { CreateSupplierRequest, UpdateSupplierRequest } from '@/types/api';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
 export interface SupplierContact {
   id: string;
@@ -88,7 +90,7 @@ export class SupplierService extends BaseService {
       }
 
       if (filters?.search) {
-        query = query.or(`name.ilike.%${filters.search}%,supplier_code.ilike.%${filters.search}%,email.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,supplier_code.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,email.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
 
       const { data, error } = await query;
@@ -645,20 +647,9 @@ export class SupplierService extends BaseService {
    * Generate unique supplier code
    */
   private async generateSupplierCode(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from(this.tableName)
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId);
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      return `SUP${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating supplier code:', error);
-      return `SUP${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'supplier_code', 'SUP');
   }
 
   /**

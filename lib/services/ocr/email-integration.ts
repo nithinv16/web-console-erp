@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Email Integration for Invoice OCR
  * 

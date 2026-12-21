@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Analyze Invoice with AWS Comprehend
  * 
@@ -10,11 +9,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ComprehendClientService } from '@/lib/services/aws/comprehend-client';
 import { DocumentAnalyzerService } from '@/lib/services/aws/document-analyzer';
 import { getAWSConfig } from '@/lib/config/aws-config';
+import { badRequest, batchError, guardAwsRequest, textError } from '../../_lib/request-limits';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const guard = await guardAwsRequest(request, 'aws-comprehend');
+    if (!guard.ok) return guard.response;
+    const body = guard.body;
     const { text } = body;
+    const textErr = textError(text, 'Invoice text');
+    if (textErr) return badRequest(textErr);
 
     if (!text) {
       return NextResponse.json(
@@ -46,7 +50,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error: 'Failed to analyze invoice',
-        details: error instanceof Error ? error.message : 'Unknown error',
+        details: undefined,
       },
       { status: 500 }
     );

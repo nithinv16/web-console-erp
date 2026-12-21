@@ -25,6 +25,7 @@ import {
 import { DatePicker } from '@mui/x-date-pickers/DatePicker'
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider'
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs'
+import dayjs from 'dayjs'
 import { ReportFilterOptions } from '@/lib/services/reports/report-filters'
 
 interface ReportFiltersProps {
@@ -131,10 +132,12 @@ export default function ReportFilters({
           <Grid container spacing={2}>
             {/* Date Range Filter */}
             <Grid item xs={12} sm={6} md={3}>
+              {/* AdapterDayjs values must be Dayjs instances; the filter model
+                  stores Date, so convert in both directions. */}
               <DatePicker
                 label="Start Date"
-                value={filters.dateRange?.startDate || null}
-                onChange={(value) => handleDateRangeChange('startDate', value)}
+                value={filters.dateRange?.startDate ? dayjs(filters.dateRange.startDate) : null}
+                onChange={(value) => handleDateRangeChange('startDate', value ? value.toDate() : null)}
                 slotProps={{
                   textField: {
                     fullWidth: true,
@@ -150,8 +153,8 @@ export default function ReportFilters({
             <Grid item xs={12} sm={6} md={3}>
               <DatePicker
                 label="End Date"
-                value={filters.dateRange?.endDate || null}
-                onChange={(value) => handleDateRangeChange('endDate', value)}
+                value={filters.dateRange?.endDate ? dayjs(filters.dateRange.endDate) : null}
+                onChange={(value) => handleDateRangeChange('endDate', value ? value.toDate() : null)}
                 slotProps={{
                   textField: {
                     fullWidth: true,

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -50,7 +49,6 @@ import {
   ShoppingCart,
   Business,
   CalendarToday,
-  AttachMoney,
   LocalShipping,
   CheckCircle,
   Cancel,
@@ -61,6 +59,7 @@ import {
   Receipt
 } from '@mui/icons-material'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
 import { Database, ERPPurchaseOrder, ERPSupplier } from '@/types/database'
 import { useRouter } from 'next/navigation'
 
@@ -109,16 +108,13 @@ export default function PurchaseOrdersPage() {
   const fetchOrders = async () => {
     try {
       setLoading(true)
-      
-      // Get company ID
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) {
-        setError('No company found. Please setup your company first.')
+      // Seller-scoped (seller_id = auth.uid()). This used to take the first row of the
+      // shared companies table, i.e. some other seller's company, and filter on a
+      // company_id column purchase_orders does not have.
+      const { data: authData } = await supabase.auth.getUser()
+      const sellerId = authData.user?.id
+      if (!sellerId) {
+        setError('Not signed in')
         return
       }
       
@@ -128,11 +124,12 @@ export default function PurchaseOrdersPage() {
           *,
           supplier:suppliers(*)
         `)
-        .eq('company_id', companies.id)
+        .eq('seller_id', sellerId)
       
       // Apply filters
       if (filters.search) {
-        query = query.or(`order_number.ilike.%${filters.search}%,reference_number.ilike.%${filters.search}%`)
+        const safeSearch = sanitizePostgRestFilterValue(filters.search)
+        query = query.or(`po_number.ilike.%${safeSearch}%,notes.ilike.%${safeSearch}%`)
       }
       
       if (filters.status) {
@@ -155,10 +152,10 @@ export default function PurchaseOrdersPage() {
       const countQuery = supabase
         .from('purchase_orders')
         .select('*', { count: 'exact', head: true })
-        .eq('company_id', companies.id)
+        .eq('seller_id', sellerId)
       
       if (filters.search) {
-        countQuery.or(`po_number.ilike.%${filters.search}%`)
+        countQuery.or(`po_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
       }
       if (filters.status) {
         countQuery.eq('status', filters.status)
@@ -195,18 +192,14 @@ export default function PurchaseOrdersPage() {
   
   const fetchSuppliers = async () => {
     try {
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) return
+      const { data: authData } = await supabase.auth.getUser()
+      const sellerId = authData.user?.id
+      if (!sellerId) return
       
       const { data, error } = await supabase
         .from('suppliers')
         .select('*')
-        .eq('company_id', companies.id)
+        .eq('seller_id', sellerId)
         .eq('status', 'active')
         .order('name')
       
@@ -243,9 +236,8 @@ export default function PurchaseOrdersPage() {
     switch (status) {
       case 'draft': return 'default'
       case 'sent': return 'info'
-      case 'confirmed': return 'warning'
-      case 'received': return 'primary'
-      case 'completed': return 'success'
+      case 'partially_received': return 'warning'
+      case 'received': return 'success'
       case 'cancelled': return 'error'
       default: return 'default'
     }
@@ -445,7 +437,7 @@ export default function PurchaseOrdersPage() {
             </TableHead>
             <TableBody>
               {orders.map((order) => (
-                <TableRow key={order.id} hover>
+                <TableRow key={order.id} hover sx={{ cursor: 'pointer' }} onClick={() => router.push(`/erp/purchase/orders/${order.id}`)}>
                   <TableCell>
                     <Box>
                       <Typography variant="subtitle2">
@@ -479,7 +471,7 @@ export default function PurchaseOrdersPage() {
                   </TableCell>
                   <TableCell>
                     <Chip
-                      label={order.status}
+                      label={String(order.status).replace('_', ' ')}
                       size="small"
                       color={getStatusColor(order.status) as any}
                       icon={getStatusIcon(order.status)}
@@ -488,7 +480,6 @@ export default function PurchaseOrdersPage() {
                   </TableCell>
                   <TableCell>
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                      <AttachMoney sx={{ mr: 1, fontSize: 16, color: 'text.secondary' }} />
                       <Typography variant="subtitle2">
                         {formatCurrency(order.total_amount || 0)}
                       </Typography>
@@ -508,6 +499,7 @@ export default function PurchaseOrdersPage() {
                   <TableCell align="right">
                     <IconButton
                       onClick={(e) => {
+                        e.stopPropagation()
                         setActionMenuAnchor(e.currentTarget)
                         setSelectedOrderId(order.id)
                         setSelectedOrder(order)
@@ -542,6 +534,7 @@ export default function PurchaseOrdersPage() {
         open={Boolean(actionMenuAnchor)}
         onClose={() => setActionMenuAnchor(null)}
       >
+        {/* Open, edit (drafts), send, receive goods and print all live on the order page. */}
         <MenuItem
           onClick={() => {
             router.push(`/erp/purchase/orders/${selectedOrderId}`)
@@ -549,37 +542,11 @@ export default function PurchaseOrdersPage() {
           }}
         >
           <ListItemIcon><Visibility /></ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            router.push(`/erp/purchase/orders/${selectedOrderId}/edit`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Edit /></ListItemIcon>
-          <ListItemText>Edit Order</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            // TODO: Implement print functionality
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Print /></ListItemIcon>
-          <ListItemText>Print Order</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            // TODO: Implement email functionality
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Email /></ListItemIcon>
-          <ListItemText>Email Supplier</ListItemText>
+          <ListItemText>Open</ListItemText>
         </MenuItem>
         <Divider />
         <MenuItem
+          disabled={selectedOrder?.status !== 'draft'}
           onClick={() => {
             setDeleteDialogOpen(true)
             setActionMenuAnchor(null)
@@ -596,7 +563,7 @@ export default function PurchaseOrdersPage() {
         <DialogTitle>Delete Purchase Order</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete order "{selectedOrder?.po_number}"? This action cannot be undone.
+            Are you sure you want to delete order &quot;{selectedOrder?.po_number}&quot;? This action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

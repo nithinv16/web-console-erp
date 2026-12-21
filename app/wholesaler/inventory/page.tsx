@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 import React, { useState, useEffect } from 'react'
 import {
@@ -53,9 +52,10 @@ import {
   Inventory2,
   TrendingUp,
   TrendingDown,
-  AttachMoney
+  CurrencyRupee
 } from '@mui/icons-material'
 import { useAuth } from '../../../contexts/AuthContext'
+import { setProductStock } from '@/lib/services/stock-ledger'
 import { createClient } from '../../../lib/supabase'
 import { useRouter } from 'next/navigation'
 
@@ -68,7 +68,6 @@ interface Product {
   unit: string
   stock_available: number
   min_quantity: number
-  max_quantity: number | null
   image_url: string | null
   is_active: boolean
   created_at: string
@@ -243,7 +242,8 @@ export default function Inventory() {
       })
       setStockUpdateOpen(true)
     }
-    handleMenuClose()
+    // Keep selectedProduct: the dialog title reads it.
+    setMenuAnchor(null)
   }
 
   const handleToggleStatus = async () => {
@@ -254,6 +254,10 @@ export default function Inventory() {
         .from('products')
         .update({ 
           is_active: !selectedProduct.is_active,
+          // Mirror the change into `status` as well. The products table carries both, and
+          // the product add/edit forms read and write the text column, so updating only
+          // the boolean let the two drift apart.
+          status: !selectedProduct.is_active ? 'active' : 'inactive',
           updated_at: new Date().toISOString()
         })
         .eq('id', selectedProduct.id)
@@ -288,7 +292,8 @@ export default function Inventory() {
 
   const handleDeleteProduct = () => {
     setDeleteConfirmOpen(true)
-    handleMenuClose()
+    // Close the menu but keep the selection the dialog works on.
+    setMenuAnchor(null)
   }
 
   const confirmDeleteProduct = async () => {
@@ -339,38 +344,26 @@ export default function Inventory() {
     }
 
     try {
-      const { error } = await supabase
-        .from('products')
-        .update({ 
-          stock_available: stockUpdateData.new_stock,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', stockUpdateData.product_id)
-
-      if (error) {
-        console.error('Error updating stock:', error)
+      // Through the stock ledger, not products.stock_available directly: that column is
+      // recomputed from inventory_stock on every sale, so a direct write was undone by
+      // the next POS bill or invoice (see lib/services/stock-ledger.ts). The ledger row
+      // in inventory_transactions is the stock history (stock_history does not exist).
+      try {
+        await setProductStock(
+          supabase as any,
+          user!.id,
+          stockUpdateData.product_id,
+          Number(stockUpdateData.new_stock),
+          `Stock set from ${stockUpdateData.old_stock} to ${stockUpdateData.new_stock}: ${stockUpdateData.reason.trim()}`
+        )
+      } catch (stockError: any) {
+        console.error('Error updating stock:', stockError)
         setSnackbar({
           open: true,
-          message: 'Error updating stock',
+          message: stockError?.message ? `Could not update stock: ${stockError.message}` : 'Error updating stock',
           severity: 'error'
         })
         return
-      }
-
-      // Log stock update history (you can create a separate table for this)
-      const { error: historyError } = await supabase
-        .from('stock_history')
-        .insert({
-          product_id: stockUpdateData.product_id,
-          old_stock: stockUpdateData.old_stock,
-          new_stock: stockUpdateData.new_stock,
-          reason: stockUpdateData.reason,
-          updated_by: user?.id,
-          created_at: new Date().toISOString()
-        })
-
-      if (historyError) {
-        console.warn('Error logging stock history:', historyError)
       }
 
       setSnackbar({
@@ -555,7 +548,7 @@ export default function Inventory() {
                     {formatCurrency(stats.totalValue)}
                   </Typography>
                 </Box>
-                <AttachMoney sx={{ fontSize: 40, color: 'info.main' }} />
+                <CurrencyRupee sx={{ fontSize: 40, color: 'info.main' }} />
               </Box>
             </CardContent>
           </Card>
@@ -821,7 +814,7 @@ export default function Inventory() {
         </DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete "{selectedProduct?.name}"? This action cannot be undone.
+            Are you sure you want to delete &quot;{selectedProduct?.name}&quot;? This action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

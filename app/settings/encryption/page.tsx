@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -45,7 +44,8 @@ import {
   Visibility as VisibilityIcon,
   VisibilityOff as VisibilityOffIcon
 } from '@mui/icons-material';
-import { keyManagementService, validateEncryptionEnvironment, generateSetupInstructions } from '@/lib/utils/key-management';
+// lib/utils/key-management is server-only; everything it provides comes from
+// /api/admin/encryption/status (administrators only).
 import { EncryptionService } from '@/lib/services/encryption';
 
 interface KeyStats {
@@ -66,6 +66,9 @@ export default function EncryptionSettingsPage() {
   const [encryptedData, setEncryptedData] = useState('');
   const [decryptedData, setDecryptedData] = useState('');
   const [showEncrypted, setShowEncrypted] = useState(false);
+  const [setupInstructions, setSetupInstructions] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [actionMessage, setActionMessage] = useState<{ severity: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   useEffect(() => {
     loadData();
@@ -73,16 +76,26 @@ export default function EncryptionSettingsPage() {
 
   const loadData = async () => {
     setLoading(true);
+    setLoadError('');
     try {
-      // Load key statistics
-      const stats = await keyManagementService.getRotationStatus();
-      setKeyStats(stats);
-
-      // Validate environment
-      const validation = validateEncryptionEnvironment();
-      setEnvValidation(validation);
+      const res = await fetch('/api/admin/encryption/status', { cache: 'no-store' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoadError(
+          res.status === 403
+            ? 'Administrator privileges are required to view encryption settings.'
+            : body?.error || 'Failed to load encryption status.'
+        );
+        setKeyStats(null);
+        setEnvValidation(null);
+        return;
+      }
+      setKeyStats(body.rotation ?? null);
+      setEnvValidation(body.environment ?? null);
+      setSetupInstructions(typeof body.setupInstructions === 'string' ? body.setupInstructions : '');
     } catch (error) {
       console.error('Failed to load encryption data:', error);
+      setLoadError('Failed to load encryption status.');
     } finally {
       setLoading(false);
     }
@@ -105,27 +118,48 @@ export default function EncryptionSettingsPage() {
   };
 
   const handleCopySetupInstructions = () => {
-    const instructions = generateSetupInstructions();
-    navigator.clipboard.writeText(instructions);
+    if (setupInstructions) navigator.clipboard.writeText(setupInstructions);
+  };
+
+  const postAction = async (action: 'rotate' | 'cleanup') => {
+    const res = await fetch('/api/admin/encryption/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    const body = await res.json().catch(() => ({}));
+    return { ok: res.ok, body };
   };
 
   const handleRotateKeys = async () => {
+    setActionMessage(null);
     try {
-      // This would trigger key rotation
-      alert('Key rotation initiated. This process may take a few minutes.');
+      const { ok, body } = await postAction('rotate');
+      if (!ok) {
+        setActionMessage({ severity: 'info', text: body?.error || 'Key rotation failed.' });
+        return;
+      }
+      setActionMessage({ severity: 'success', text: 'Key rotation completed.' });
       await loadData();
     } catch (error) {
       console.error('Key rotation failed:', error);
+      setActionMessage({ severity: 'error', text: 'Key rotation failed.' });
     }
   };
 
   const handleCleanupExpiredKeys = async () => {
+    setActionMessage(null);
     try {
-      const count = await keyManagementService.cleanupExpiredKeys();
-      alert(`Cleaned up ${count} expired keys`);
+      const { ok, body } = await postAction('cleanup');
+      if (!ok) {
+        setActionMessage({ severity: 'error', text: body?.error || 'Cleanup failed.' });
+        return;
+      }
+      setActionMessage({ severity: 'success', text: `Cleaned up ${Number(body?.cleaned) || 0} expired keys.` });
       await loadData();
     } catch (error) {
       console.error('Cleanup failed:', error);
+      setActionMessage({ severity: 'error', text: 'Cleanup failed.' });
     }
   };
 
@@ -162,6 +196,18 @@ export default function EncryptionSettingsPage() {
           </Button>
         </Box>
       </Box>
+
+      {loadError && (
+        <Alert severity="error" sx={{ mb: 3 }}>
+          {loadError}
+        </Alert>
+      )}
+
+      {actionMessage && (
+        <Alert severity={actionMessage.severity} sx={{ mb: 3 }} onClose={() => setActionMessage(null)}>
+          {actionMessage.text}
+        </Alert>
+      )}
 
       {/* Environment Validation */}
       {envValidation && (
@@ -390,7 +436,7 @@ export default function EncryptionSettingsPage() {
             multiline
             rows={15}
             fullWidth
-            value={generateSetupInstructions()}
+            value={setupInstructions || 'Setup instructions are unavailable (administrator access required).'}
             InputProps={{
               readOnly: true,
               sx: { fontFamily: 'monospace', fontSize: '0.875rem' }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Unit tests for Pricing Service
  * Tests pricing calculation logic with various discount rules
@@ -6,19 +5,24 @@
  */
 
 import { PricingService } from '../pricing'
-import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { ApiError } from '@/lib/utils/errors'
+import { createSupabaseMock, filterValue, type SupabaseMock } from '@/lib/__tests__/helpers/supabase-mock'
 
-// Mock Supabase client
-const mockSupabase = {
-  from: jest.fn(),
-} as any
 
 describe('PricingService', () => {
   let pricingService: PricingService
+  let db: SupabaseMock
+
+  /** Product category lookup, applicable rules and (optionally) volume tiers. */
+  const givenRules = (rules: any[], tiers: any[] = []) => {
+    db.setTable('erp_products', { data: { category_id: 'cat-1' } })
+    db.setTable('pricing_rules', { data: rules })
+    db.setTable('volume_discount_tiers', { data: tiers })
+  }
 
   beforeEach(() => {
-    jest.clearAllMocks()
-    pricingService = new PricingService(mockSupabase)
+    db = createSupabaseMock()
+    pricingService = new PricingService(db as any)
   })
 
   describe('validatePricingRule', () => {
@@ -138,32 +142,7 @@ describe('PricingService', () => {
 
   describe('calculatePrice', () => {
     it('should calculate price with no applicable rules', async () => {
-      // Mock no applicable rules
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: { category_id: 'cat-1' },
-          error: null,
-        }),
-      })
-
-      mockSupabase.from.mockReturnValueOnce({
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: { category_id: 'cat-1' },
-          error: null,
-        }),
-      }).mockReturnValueOnce({
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        lte: jest.fn().mockReturnThis(),
-        or: jest.fn().mockResolvedValue({
-          data: [],
-          error: null,
-        }),
-      })
+      givenRules([])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -188,24 +167,7 @@ describe('PricingService', () => {
         requires_approval: false,
       }
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
+      givenRules([mockRule])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -234,24 +196,7 @@ describe('PricingService', () => {
         requires_approval: false,
       }
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
+      givenRules([mockRule])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -275,24 +220,7 @@ describe('PricingService', () => {
         requires_approval: false,
       }
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
+      givenRules([mockRule])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -331,24 +259,7 @@ describe('PricingService', () => {
         },
       ]
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: mockRules,
-            error: null,
-          }),
-        })
+      givenRules(mockRules)
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -378,24 +289,7 @@ describe('PricingService', () => {
         approval_threshold: 20,
       }
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
+      givenRules([mockRule])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -420,24 +314,7 @@ describe('PricingService', () => {
         approval_threshold: 20,
       }
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
+      givenRules([mockRule])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -447,6 +324,38 @@ describe('PricingService', () => {
       })
 
       expect(result.requires_approval).toBe(false)
+    })
+
+    it('should query active rules for the company applicable to product, category and customer', async () => {
+      givenRules([{ id: 'r', rule_type: 'base', priority: 1, discount_type: 'percentage', discount_value: 1, min_quantity: 50 }])
+
+      const result = await pricingService.calculatePrice('company-1', {
+        product_id: 'product-1',
+        customer_id: 'customer-1',
+        quantity: 1,
+        base_price: 100,
+        order_date: '2026-05-01',
+      })
+
+      // the only rule needs min_quantity 50, so nothing applies at quantity 1
+      expect(result.applied_rules).toHaveLength(0)
+      const q = db.queriesFor('pricing_rules')[0]
+      expect(filterValue(q, 'eq', 'company_id')).toBe('company-1')
+      expect(filterValue(q, 'eq', 'status')).toBe('active')
+      expect(filterValue(q, 'lte', 'valid_from')).toBe('2026-05-01')
+      const [applicability, validity] = q.filters.filter(f => f.method === 'or').map(f => f.args[0])
+      expect(applicability.split(',')).toEqual(
+        expect.arrayContaining(['customer_id.eq.customer-1', 'product_id.eq.product-1', 'product_category_id.eq.cat-1'])
+      )
+      expect(validity).toBe('valid_until.is.null,valid_until.gte.2026-05-01')
+    })
+
+    it('should fail when the rules cannot be loaded', async () => {
+      db.setTable('pricing_rules', { error: { message: 'denied' } })
+
+      await expect(
+        pricingService.calculatePrice('company-1', { product_id: 'p', quantity: 1, base_price: 1 })
+      ).rejects.toBeInstanceOf(ApiError)
     })
 
     it('should ensure final price never goes negative', async () => {
@@ -460,24 +369,7 @@ describe('PricingService', () => {
         requires_approval: false,
       }
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
+      givenRules([mockRule])
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',
@@ -493,17 +385,13 @@ describe('PricingService', () => {
 
   describe('checkDiscountApprovalRequired', () => {
     it('should return true when discount exceeds threshold', async () => {
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: {
-            settings: {
-              discount_approval_threshold: 10,
-            },
+      db.setTable('erp_system_settings', {
+        data: {
+          settings: {
+            discount_approval_threshold: 10,
           },
-          error: null,
-        }),
+        },
+        error: null,
       })
 
       const result = await pricingService.checkDiscountApprovalRequired('company-1', 15)
@@ -512,17 +400,13 @@ describe('PricingService', () => {
     })
 
     it('should return false when discount is below threshold', async () => {
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: {
-            settings: {
-              discount_approval_threshold: 20,
-            },
+      db.setTable('erp_system_settings', {
+        data: {
+          settings: {
+            discount_approval_threshold: 20,
           },
-          error: null,
-        }),
+        },
+        error: null,
       })
 
       const result = await pricingService.checkDiscountApprovalRequired('company-1', 15)
@@ -531,13 +415,9 @@ describe('PricingService', () => {
     })
 
     it('should use default threshold of 10% when settings not found', async () => {
-      mockSupabase.from.mockReturnValue({
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({
-          data: null,
-          error: { message: 'Not found' },
-        }),
+      db.setTable('erp_system_settings', {
+        data: null,
+        error: { message: 'Not found' },
       })
 
       const result = await pricingService.checkDiscountApprovalRequired('company-1', 15)
@@ -576,32 +456,7 @@ describe('PricingService', () => {
         },
       ]
 
-      mockSupabase.from
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          single: jest.fn().mockResolvedValue({
-            data: { category_id: 'cat-1' },
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          lte: jest.fn().mockReturnThis(),
-          or: jest.fn().mockResolvedValue({
-            data: [mockRule],
-            error: null,
-          }),
-        })
-        .mockReturnValueOnce({
-          select: jest.fn().mockReturnThis(),
-          eq: jest.fn().mockReturnThis(),
-          order: jest.fn().mockResolvedValue({
-            data: mockTiers,
-            error: null,
-          }),
-        })
+      givenRules([mockRule], mockTiers)
 
       const result = await pricingService.calculatePrice('company-1', {
         product_id: 'product-1',

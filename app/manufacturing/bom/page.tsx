@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -226,7 +225,8 @@ export default function BOMPage() {
   const handleDeleteClick = (item: BOMItem) => {
     setItemToDelete(item)
     setDeleteDialogOpen(true)
-    handleMenuClose()
+    // Close the menu but keep the selection the dialog works on.
+    setAnchorEl(null)
   }
 
   const handleDeleteConfirm = async () => {

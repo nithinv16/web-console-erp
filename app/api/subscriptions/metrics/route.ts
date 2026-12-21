@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Subscription Metrics API
  * GET /api/subscriptions/metrics - Get subscription metrics
@@ -9,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { subscriptionMetricsService } from '@/lib/services/subscription-metrics';
 import { createClient } from '@/lib/supabase';
 import { subMonths, startOfMonth, endOfMonth } from 'date-fns';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -129,7 +129,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('Error fetching subscription metrics:', error);
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to fetch metrics' },
+      { error: publicErrorMessage(error, 'Failed to fetch metrics') },
       { status: 500 }
     );
   }

@@ -176,6 +176,9 @@ export default function BarcodePrinter({
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
 
+    // Safe to document.write: printRef holds markup React already rendered, so product
+    // names and other dynamic text were escaped by React. Do not interpolate raw values
+    // into this template directly; render them through the React tree instead.
     const labels = Array(quantity).fill(null).map((_, index) => 
       printRef.current?.innerHTML
     ).join('<div style="page-break-after: always;"></div>');
@@ -296,9 +299,9 @@ export default function BarcodePrinter({
                   label="Label Size"
                   onChange={(e) => setLabelSize(e.target.value as any)}
                 >
-                  <MenuItem value="small">Small (2" x 1")</MenuItem>
-                  <MenuItem value="medium">Medium (3" x 2")</MenuItem>
-                  <MenuItem value="large">Large (4" x 3")</MenuItem>
+                  <MenuItem value="small">Small (2&quot; x 1&quot;)</MenuItem>
+                  <MenuItem value="medium">Medium (3&quot; x 2&quot;)</MenuItem>
+                  <MenuItem value="large">Large (4&quot; x 3&quot;)</MenuItem>
                 </Select>
               </FormControl>
 

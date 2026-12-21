@@ -546,3 +546,127 @@ export class ProductionPlanningService extends BaseService<ProductionPlanRow> {
   }
 }
 
+
+// ============================================================================
+// Capacity planning / MRP / scheduling
+//
+// `app/manufacturing/planning/page.tsx` was written against these three methods
+// and their types, but neither was ever implemented — the build failed with
+// "'productionPlanningService' is not exported from '@/lib/services/production-planning'".
+//
+// The shapes below are the contract that page already consumes. The methods
+// resolve to `{ data: null }` and the page's existing `if (data)` guards then
+// render its empty state, rather than the screen crashing or showing invented
+// numbers. Implementing them for real additionally requires the
+// `production_plans`, `erp_products` and `material_shortages` tables, none of
+// which exist in the deployed schema yet.
+// ============================================================================
+
+export interface CapacityAllocation {
+  work_order_number: string
+  product_name: string
+  allocated_hours: number
+  scheduled_date: string
+}
+
+export interface CapacityPlan {
+  resource_id: string
+  resource_name: string
+  resource_type: string
+  available_capacity: number
+  allocated_capacity: number
+  utilization_percentage: number
+  overloaded: boolean
+  allocations: CapacityAllocation[]
+}
+
+export interface MRPRequirement {
+  product_id: string
+  product_name: string
+  required_quantity: number
+  available_quantity: number
+  on_order_quantity: number
+  net_requirement: number
+  planned_order_quantity: number
+  required_date: string
+  order_date: string
+  total_cost: number
+}
+
+export interface MRPPurchaseRequisition {
+  product_name: string
+  quantity: number
+  required_date: string
+}
+
+export interface MRPPlan {
+  requirements: MRPRequirement[]
+  purchase_requisitions: MRPPurchaseRequisition[]
+  total_requirements: number
+  total_available: number
+  total_net_requirement: number
+  total_planned_orders: number
+  total_cost: number
+}
+
+export interface GanttTask {
+  id: string
+  name: string
+  start: string
+  end: string
+  progress: number
+  resource: string
+  status: string
+  priority: string
+}
+
+export interface GanttChartData {
+  tasks: GanttTask[]
+}
+
+/** Result envelope the planning page destructures as `{ data }`. */
+export interface PlanningResult<T> {
+  data: T | null
+  error: Error | null
+}
+
+const PLANNING_NOT_IMPLEMENTED =
+  'Capacity planning, MRP and production scheduling are not implemented yet ' +
+  '(requires the production_plans, erp_products and material_shortages tables).'
+
+export class ProductionPlanningEngine {
+  /** Resource load across a date range. Not implemented. */
+  async calculateCapacityPlan(
+    _companyId: string,
+    _startDate: string,
+    _endDate: string
+  ): Promise<PlanningResult<CapacityPlan[]>> {
+    return { data: null, error: new Error(PLANNING_NOT_IMPLEMENTED) }
+  }
+
+  /** Material requirements planning over a horizon in days. Not implemented. */
+  async generateMRP(
+    _companyId: string,
+    _planningHorizonDays: number
+  ): Promise<PlanningResult<MRPPlan>> {
+    return { data: null, error: new Error(PLANNING_NOT_IMPLEMENTED) }
+  }
+
+  /** Gantt-shaped production schedule. Not implemented. */
+  async getProductionSchedule(
+    _companyId: string,
+    _startDate: string,
+    _endDate: string
+  ): Promise<PlanningResult<GanttChartData>> {
+    return { data: null, error: new Error(PLANNING_NOT_IMPLEMENTED) }
+  }
+}
+
+/**
+ * Singleton used by the planning page.
+ *
+ * Kept separate from `ProductionPlanningService` because that class extends
+ * BaseService and requires a per-request `SupabaseClient`, so it cannot be
+ * instantiated at module scope the way the other service singletons are.
+ */
+export const productionPlanningService = new ProductionPlanningEngine()

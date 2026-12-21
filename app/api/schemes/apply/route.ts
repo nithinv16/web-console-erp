@@ -1,6 +1,6 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
 import { SchemeEngine, SchemeApplicationContext } from '@/lib/services/scheme-engine';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/schemes/apply
@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error('Error applying schemes:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to apply schemes' },
+      { error: publicErrorMessage(error, 'Failed to apply schemes') },
       { status: 500 }
     );
   }

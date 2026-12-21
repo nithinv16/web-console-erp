@@ -1,9 +1,9 @@
-// @ts-nocheck
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { InventoryTransaction, CurrentInventory, TransactionType } from '@/types/erp'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
 import { Database } from '@/types/database'
+import { callErpCommand } from './erp-rpc'
 
 type InventoryTransactionRow = Database['public']['Tables']['inventory_transactions']['Row']
 type InventoryTransactionInsert = Database['public']['Tables']['inventory_transactions']['Insert']
@@ -69,6 +69,41 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
         )
       }
 
+      // Preferred path: the ledger row and the balance update commit together.
+      // Previously the transaction was inserted first and the balance updated by a
+      // second request, so a failure left a ledger entry with no balance change.
+      const rpc = await callErpCommand<any>(this.supabase, 'erp_apply_stock_movement', {
+        p_seller_id: companyId,
+        p_product_id: transactionData.product_id,
+        p_warehouse_id: transactionData.warehouse_id,
+        p_transaction_type: transactionData.transaction_type,
+        p_quantity: transactionData.quantity,
+        p_unit_cost: transactionData.unit_cost ?? null,
+        p_reference_type: transactionData.reference_type ?? null,
+        p_reference_id: transactionData.reference_id ?? null,
+        p_batch_number: transactionData.batch_number ?? null,
+        p_expiry_date: transactionData.expiry_date ?? null,
+        p_notes: transactionData.notes ?? null,
+        p_created_by: userId,
+        p_consume_reservation: (transactionData as any).consume_reservation ?? 0,
+      })
+
+      if (rpc.available) {
+        const { data: created } = await this.supabase
+          .from('inventory_transactions')
+          .select('*')
+          .eq('id', rpc.data?.transaction_id)
+          .single()
+
+        return (created || {
+          id: rpc.data?.transaction_id,
+          ...transactionData,
+          company_id: companyId,
+          created_by: userId,
+        }) as InventoryTransaction
+      }
+
+      // Fallback when the transactional migration is not applied.
       // For 'out' transactions, check if sufficient inventory exists
       if (transactionData.transaction_type === 'out' || transactionData.transaction_type === 'transfer') {
         const available = await this.getAvailableQuantity(
@@ -196,6 +231,39 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
         )
       }
 
+      // Preferred path: both legs of the transfer commit together. Previously the
+      // outbound and inbound movements were separate calls, so a failure could
+      // remove stock from the source without ever adding it to the destination.
+      const rpc = await callErpCommand<any>(this.supabase, 'erp_transfer_stock', {
+        p_seller_id: companyId,
+        p_product_id: transferData.product_id,
+        p_from_warehouse_id: transferData.from_warehouse_id,
+        p_to_warehouse_id: transferData.to_warehouse_id,
+        p_quantity: transferData.quantity,
+        p_created_by: userId,
+        p_batch_number: transferData.batch_number ?? null,
+        p_expiry_date: transferData.expiry_date ?? null,
+        p_notes: transferData.notes ?? null,
+      })
+
+      if (rpc.available) {
+        const { data: rows } = await this.supabase
+          .from('inventory_transactions')
+          .select('*')
+          .eq('company_id', companyId)
+          .eq('reference_id', rpc.data?.reference_id)
+          .order('created_at', { ascending: true })
+
+        const outTx = (rows || []).find((r: any) => r.transaction_type === 'out')
+        const inTx = (rows || []).find((r: any) => r.transaction_type === 'in')
+
+        return {
+          outTransaction: outTx as InventoryTransaction,
+          inTransaction: inTx as InventoryTransaction,
+        }
+      }
+
+      // Fallback when the transactional migration is not applied.
       // Generate transfer reference ID
       const transferId = `TRF-${Date.now()}`
 
@@ -333,10 +401,26 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
           newAverageCost = currentInventory.average_cost // Cost doesn't change on outbound
         }
 
+        // Defensive backstop: never allow an outbound movement to drive stock
+        // negative. recordTransaction() checks availability up front, but only
+        // for 'out'/'transfer' — an 'adjustment' reaches this branch without
+        // that check, and even 'out'/'transfer' can race between the check and
+        // this write. Rejecting here keeps the balance non-negative regardless
+        // of caller path.
+        if (newQuantity < 0) {
+          throw new ApiError(
+            ErrorCode.VALIDATION_ERROR,
+            'Transaction would drive inventory below zero',
+            { current: currentInventory.quantity, requested: quantity }
+          )
+        }
+
         // Calculate available quantity
         const availableQuantity = newQuantity - currentInventory.reserved_quantity
 
-        const { error: updateError } = await this.supabase
+        // Conditional on the quantity we read, so two concurrent movements cannot
+        // both compute from the same starting balance and lose one of the updates.
+        const { data: updated, error: updateError } = await this.supabase
           .from('current_inventory')
           .update({
             quantity: newQuantity,
@@ -345,12 +429,22 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
             last_updated: new Date().toISOString(),
           })
           .eq('id', currentInventory.id)
+          .eq('quantity', currentInventory.quantity)
+          .select('id')
 
         if (updateError) {
           throw new ApiError(
             ErrorCode.DATABASE_ERROR,
             'Failed to update inventory balance',
             { originalError: updateError }
+          )
+        }
+
+        if (!updated || updated.length === 0) {
+          throw new ApiError(
+            ErrorCode.CONFLICT,
+            'Inventory balance changed concurrently; please retry',
+            { product_id: productId, warehouse_id: warehouseId }
           )
         }
       } else {
@@ -431,6 +525,9 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
         )
       }
 
+      // Carry reorder_point through the projection so the low-stock filter does not
+      // have to search the source array again. The previous implementation ran an
+      // Array.find() per balance, making this step O(n^2) on large catalogues.
       let balances = (data || []).map((item: any) => ({
         product_id: item.product_id,
         product_name: item.product?.name || 'Unknown',
@@ -441,15 +538,12 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
         reserved_quantity: item.reserved_quantity,
         available_quantity: item.available_quantity,
         average_cost: item.average_cost || 0,
+        reorder_point: item.product?.reorder_point || 0,
       }))
 
       // Filter for low stock if requested
       if (filters?.low_stock) {
-        balances = balances.filter((balance: any) => {
-          const product = (data || []).find((item: any) => item.product_id === balance.product_id)
-          const reorderPoint = product?.product?.reorder_point || 0
-          return balance.quantity <= reorderPoint
-        })
+        balances = balances.filter((balance: any) => balance.quantity <= balance.reorder_point)
       }
 
       return balances
@@ -548,18 +642,27 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
     quantity: number
   ): Promise<void> {
     try {
-      // Check if sufficient inventory is available
-      const available = await this.getAvailableQuantity(companyId, productId, warehouseId)
-
-      if (available < quantity) {
+      if (!Number.isFinite(quantity) || quantity <= 0) {
         throw new ApiError(
           ErrorCode.VALIDATION_ERROR,
-          'Insufficient inventory available for reservation',
-          { available, requested: quantity }
+          'Reservation quantity must be greater than 0'
         )
       }
 
-      // Get current inventory
+      // Preferred path: a single transaction that locks the inventory row, so the
+      // availability check and the write cannot interleave with another caller.
+      const rpc = await callErpCommand(this.supabase, 'erp_reserve_inventory', {
+        p_seller_id: companyId,
+        p_product_id: productId,
+        p_warehouse_id: warehouseId,
+        p_quantity: quantity,
+      })
+      if (rpc.available) return
+
+      // Fallback for databases where the transactional migration is not applied.
+      // Optimistic compare-and-set: still safe against lost updates, but the
+      // check and write are two statements.
+      // Read the current row so we can perform a compare-and-set update.
       const { data: currentInventory, error: fetchError } = await this.supabase
         .from('current_inventory')
         .select('*')
@@ -576,11 +679,28 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
         )
       }
 
-      // Update reserved quantity
-      const newReservedQuantity = currentInventory.reserved_quantity + quantity
+      const currentReserved = currentInventory.reserved_quantity || 0
+      const available = currentInventory.quantity - currentReserved
+
+      if (available < quantity) {
+        throw new ApiError(
+          ErrorCode.VALIDATION_ERROR,
+          'Insufficient inventory available for reservation',
+          { available, requested: quantity }
+        )
+      }
+
+      const newReservedQuantity = currentReserved + quantity
       const newAvailableQuantity = currentInventory.quantity - newReservedQuantity
 
-      const { error: updateError } = await this.supabase
+      // CONCURRENCY: this was a plain read-modify-write keyed only by id, so two
+      // concurrent reservations could both pass the availability check and the
+      // second write would clobber the first, overselling stock.
+      //
+      // The update is now conditional on reserved_quantity still holding the value
+      // we read (an optimistic compare-and-set). If another transaction changed it
+      // in between, zero rows match and we retry with fresh data.
+      const { data: updated, error: updateError } = await this.supabase
         .from('current_inventory')
         .update({
           reserved_quantity: newReservedQuantity,
@@ -588,12 +708,25 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
           last_updated: new Date().toISOString(),
         })
         .eq('id', currentInventory.id)
+        .eq('reserved_quantity', currentReserved)
+        .eq('quantity', currentInventory.quantity)
+        .select('id')
 
       if (updateError) {
         throw new ApiError(
           ErrorCode.DATABASE_ERROR,
           'Failed to reserve inventory',
           { originalError: updateError }
+        )
+      }
+
+      if (!updated || updated.length === 0) {
+        // Lost the race. Signal a retryable conflict rather than silently
+        // reporting a reservation that did not happen.
+        throw new ApiError(
+          ErrorCode.CONFLICT,
+          'Inventory changed while reserving; please retry',
+          { product_id: productId, warehouse_id: warehouseId }
         )
       }
     } catch (error) {
@@ -616,6 +749,16 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
     quantity: number
   ): Promise<void> {
     try {
+      // Preferred path: atomic release inside one locked transaction.
+      const rpc = await callErpCommand(this.supabase, 'erp_release_inventory', {
+        p_seller_id: companyId,
+        p_product_id: productId,
+        p_warehouse_id: warehouseId,
+        p_quantity: quantity,
+      })
+      if (rpc.available) return
+
+      // Fallback when the transactional migration is not applied.
       // Get current inventory
       const { data: currentInventory, error: fetchError } = await this.supabase
         .from('current_inventory')
@@ -634,10 +777,13 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
       }
 
       // Update reserved quantity
-      const newReservedQuantity = Math.max(0, currentInventory.reserved_quantity - quantity)
+      const currentReserved = currentInventory.reserved_quantity || 0
+      const newReservedQuantity = Math.max(0, currentReserved - quantity)
       const newAvailableQuantity = currentInventory.quantity - newReservedQuantity
 
-      const { error: updateError } = await this.supabase
+      // Conditional update for the same reason as reserveInventory: a concurrent
+      // reservation or release must not be silently overwritten.
+      const { data: updated, error: updateError } = await this.supabase
         .from('current_inventory')
         .update({
           reserved_quantity: newReservedQuantity,
@@ -645,12 +791,23 @@ export class InventoryService extends BaseService<InventoryTransactionRow> {
           last_updated: new Date().toISOString(),
         })
         .eq('id', currentInventory.id)
+        .eq('reserved_quantity', currentReserved)
+        .eq('quantity', currentInventory.quantity)
+        .select('id')
 
       if (updateError) {
         throw new ApiError(
           ErrorCode.DATABASE_ERROR,
           'Failed to release reserved inventory',
           { originalError: updateError }
+        )
+      }
+
+      if (!updated || updated.length === 0) {
+        throw new ApiError(
+          ErrorCode.CONFLICT,
+          'Inventory changed while releasing reservation; please retry',
+          { product_id: productId, warehouse_id: warehouseId }
         )
       }
     } catch (error) {

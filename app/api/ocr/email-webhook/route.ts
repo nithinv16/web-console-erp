@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Email Webhook Handler for Invoice OCR
  * 
@@ -12,9 +11,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { emailIntegrationService, handleIncomingEmailWebhook } from '@/lib/services/ocr/email-integration';
 import { createClient } from '@/lib/supabase';
+import { verifyHmacSignature } from '@/lib/api/route-guard';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300; // 5 minutes for processing
+
+/** Reject oversized payloads before parsing or decoding attachments. */
+const MAX_WEBHOOK_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENTS = 20;
 
 /**
  * POST /api/ocr/email-webhook
@@ -23,23 +27,52 @@ export const maxDuration = 300; // 5 minutes for processing
  */
 export async function POST(request: NextRequest) {
   try {
-    // Verify webhook signature (if configured)
+    // SECURITY / CORRECTNESS: previously verification only ran when a signature
+    // header was *present*, so omitting the header bypassed a configured secret.
+    // The old helper also called request.text() after request.json() had already
+    // consumed the stream, so verification could never work. The body is now read
+    // once as raw text, size-capped, verified, and only then parsed.
+    const secret = process.env.OCR_WEBHOOK_SECRET;
+
+    if (!secret) {
+      console.error('[OCR webhook] OCR_WEBHOOK_SECRET is not configured; refusing request');
+      return NextResponse.json(
+        { error: 'Webhook is not configured' },
+        { status: 503 }
+      );
+    }
+
+    const rawBody = await request.text();
+
+    if (rawBody.length > MAX_WEBHOOK_BYTES) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+
     const signature = request.headers.get('x-webhook-signature');
-    if (process.env.OCR_WEBHOOK_SECRET && signature) {
-      const isValid = await verifyWebhookSignature(request, signature);
-      if (!isValid) {
-        return NextResponse.json(
-          { error: 'Invalid webhook signature' },
-          { status: 401 }
-        );
-      }
+    const isValid = await verifyHmacSignature(rawBody, signature, secret, 'sha256');
+
+    if (!isValid) {
+      return NextResponse.json(
+        { error: 'Invalid webhook signature' },
+        { status: 401 }
+      );
     }
 
     // Parse webhook payload
-    const payload = await request.json();
+    let payload: any;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
 
-    // Get email provider from header or config
-    const provider = request.headers.get('x-email-provider') || process.env.EMAIL_PROVIDER || 'sendgrid';
+    const attachmentCount = Array.isArray(payload?.attachments) ? payload.attachments.length : 0;
+    if (attachmentCount > MAX_ATTACHMENTS) {
+      return NextResponse.json(
+        { error: `A maximum of ${MAX_ATTACHMENTS} attachments is allowed` },
+        { status: 413 }
+      );
+    }
 
     // Process email
     const result = await handleIncomingEmailWebhook(payload, emailIntegrationService.getConfig());
@@ -116,10 +149,7 @@ export async function POST(request: NextRequest) {
     console.error('Email webhook error:', error);
     
     return NextResponse.json(
-      {
-        error: 'Failed to process email',
-        message: error.message,
-      },
+      { error: 'Failed to process email' },
       { status: 500 }
     );
   }
@@ -131,34 +161,10 @@ export async function POST(request: NextRequest) {
  * Health check endpoint
  */
 export async function GET() {
+  // Does not disclose the designated inbox address to unauthenticated callers.
   return NextResponse.json({
     status: 'ok',
     service: 'OCR Email Integration',
-    designatedEmail: emailIntegrationService.getConfig().designatedEmail,
+    configured: Boolean(process.env.OCR_WEBHOOK_SECRET),
   });
-}
-
-/**
- * Verify webhook signature
- */
-async function verifyWebhookSignature(request: NextRequest, signature: string): Promise<boolean> {
-  try {
-    const secret = process.env.OCR_WEBHOOK_SECRET;
-    if (!secret) return true; // No secret configured, skip verification
-
-    // Get raw body
-    const body = await request.text();
-
-    // Compute HMAC
-    const crypto = require('crypto');
-    const hmac = crypto.createHmac('sha256', secret);
-    hmac.update(body);
-    const expectedSignature = hmac.digest('hex');
-
-    // Compare signatures
-    return signature === expectedSignature;
-  } catch (error) {
-    console.error('Signature verification error:', error);
-    return false;
-  }
 }

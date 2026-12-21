@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * System Settings Service
  * 

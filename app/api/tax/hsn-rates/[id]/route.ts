@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * HSN Tax Rate Detail API
  * 
@@ -10,22 +9,19 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { data, error } = await supabase
       .from('hsn_tax_rates')
       .select('*')
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .single();
 
     if (error || !data) {
@@ -50,7 +46,7 @@ export async function GET(
 
 export async function PUT(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const body = await request.json();
@@ -68,13 +64,13 @@ export async function PUT(
         is_active: body.is_active,
         updated_at: new Date().toISOString()
       })
-      .eq('id', params.id)
+      .eq('id', (await params).id)
       .select()
       .single();
 
     if (error) {
       return NextResponse.json(
-        { error: 'Failed to update HSN tax rate', details: error.message },
+        { error: 'Failed to update HSN tax rate', details: undefined },
         { status: 500 }
       );
     }
@@ -94,18 +90,18 @@ export async function PUT(
 
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     // Soft delete by setting is_active to false
     const { error } = await supabase
       .from('hsn_tax_rates')
       .update({ is_active: false, updated_at: new Date().toISOString() })
-      .eq('id', params.id);
+      .eq('id', (await params).id);
 
     if (error) {
       return NextResponse.json(
-        { error: 'Failed to delete HSN tax rate', details: error.message },
+        { error: 'Failed to delete HSN tax rate', details: undefined },
         { status: 500 }
       );
     }

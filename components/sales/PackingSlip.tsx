@@ -26,6 +26,7 @@ import {
 import { SalesOrder, Product, Customer, Company } from '@/types/erp'
 import { formatDate, formatCurrency } from '@/lib/utils/formatting'
 import { PickedItem } from './PickingList'
+import { useDocumentNumber, documentNumberErrorMessage } from '@/hooks/useDocumentNumber'
 
 interface PackingSlipProps {
   salesOrder: SalesOrder
@@ -57,8 +58,13 @@ export default function PackingSlip({
   onComplete,
   onCancel,
 }: PackingSlipProps) {
-  const [packingData, setPackingData] = useState<PackingData>({
-    packing_slip_number: generatePackingSlipNumber(),
+  // Allocated from erp_next_document_number on first print/save; never random.
+  const {
+    documentNumber: packingSlipNumber,
+    allocating: allocatingNumber,
+    ensureDocumentNumber,
+  } = useDocumentNumber('packing_slip', 'PS')
+  const [packingData, setPackingData] = useState<Omit<PackingData, 'packing_slip_number'>>({
     packed_by: '',
     packing_date: new Date().toISOString().split('T')[0],
     number_of_boxes: 1,
@@ -70,14 +76,6 @@ export default function PackingSlip({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
-  function generatePackingSlipNumber(): string {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-    const random = Math.floor(Math.random() * 10000)
-      .toString()
-      .padStart(4, '0')
-    return `PS-${today}-${random}`
-  }
-
   const getProduct = (productId: string) => {
     return products.find((p) => p.id === productId)
   }
@@ -86,7 +84,14 @@ export default function PackingSlip({
     return pickedItems.find((p) => p.sales_order_item_id === itemId)
   }
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    try {
+      setError(null)
+      await ensureDocumentNumber()
+    } catch (err) {
+      setError(documentNumberErrorMessage('packing slip', err))
+      return
+    }
     window.print()
   }
 
@@ -106,7 +111,15 @@ export default function PackingSlip({
         return
       }
 
-      await onComplete(packingData)
+      let packing_slip_number: string
+      try {
+        packing_slip_number = await ensureDocumentNumber()
+      } catch (err) {
+        setError(documentNumberErrorMessage('packing slip', err))
+        return
+      }
+
+      await onComplete({ ...packingData, packing_slip_number })
     } catch (err: any) {
       setError(err.message || 'Failed to complete packing')
     } finally {
@@ -198,7 +211,7 @@ export default function PackingSlip({
           <Grid item xs={12} md={6}>
             <Box>
               <Typography variant="body2">
-                <strong>Packing Slip #:</strong> {packingData.packing_slip_number}
+                <strong>Packing Slip #:</strong> {packingSlipNumber || 'Assigned when printed or saved'}
               </Typography>
               <Typography variant="body2">
                 <strong>Sales Order #:</strong> {salesOrder.so_number}
@@ -470,6 +483,7 @@ export default function PackingSlip({
         <Button
           variant="outlined"
           onClick={handlePrint}
+          disabled={allocatingNumber}
           startIcon={<PrintIcon />}
         >
           Print Packing Slip
@@ -477,7 +491,7 @@ export default function PackingSlip({
         <Button
           variant="contained"
           onClick={handleSubmit}
-          disabled={submitting}
+          disabled={submitting || allocatingNumber}
           startIcon={
             submitting ? <CircularProgress size={20} /> : <CheckIcon />
           }

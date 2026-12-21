@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * TDS (Tax Deducted at Source) Engine
  * 
@@ -15,6 +14,10 @@
  * 
  * Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6
  */
+import { NotConfiguredError } from '@/lib/utils/errors';
+import { buildCsv } from '@/lib/utils/csv';
+import { toISTDateString } from '@/lib/utils/date-ist';
+import { maskPAN } from '@/lib/utils/pii';
 
 // ============================================================================
 // Types and Interfaces
@@ -740,7 +743,7 @@ export class TDSEngine {
     pan: string,
     financialYear: string
   ): Promise<TDSTransaction[]> {
-    console.log('Fetching TDS transactions for deductee', { pan, financialYear });
+    console.log('Fetching TDS transactions for deductee', { pan: maskPAN(pan), financialYear });
     return [];
   }
 
@@ -753,17 +756,13 @@ export class TDSEngine {
   }
 
   private async fetchForm26AS(pan: string, financialYear: string): Promise<Form26ASData> {
-    console.log('Fetching Form 26AS data', { pan, financialYear });
-    const [startYear] = financialYear.split('-');
-    return {
-      pan,
-      financialYear,
-      assessmentYear: `${parseInt(startYear) + 1}-${parseInt(startYear) + 2}`,
-      tdsEntries: [],
-      totalTDSCredited: 0,
-    };
+    // No TRACES integration: an empty 26AS would flag every deduction as
+    // "missing in 26AS", so refuse instead.
+    throw new NotConfiguredError(
+      'Form 26AS is not available: TRACES integration is not configured. Download Form 26AS from TRACES to reconcile.',
+      { integration: 'traces', pan: maskPAN(pan), financialYear }
+    );
   }
-
   // ============================================================================
   // Public Utility Methods
   // ============================================================================
@@ -876,13 +875,13 @@ export class TDSEngine {
       t.deducteePAN,
       t.deducteeName,
       t.sectionCode,
-      t.paymentDate.toISOString().split('T')[0],
+      toISTDateString(t.paymentDate),
       t.amount.toString(),
       (t.tdsRate * 100).toFixed(2) + '%',
       t.tdsAmount.toString(),
     ]);
 
-    return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    return buildCsv([headers, ...rows]);
   }
 
   private convertToXML(data: Form26QData): string {

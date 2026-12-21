@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Inventory Shrinkage Detection Service
  * 

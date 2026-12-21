@@ -87,9 +87,10 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const handleSignOut = async () => {
     try {
-      await signOut();
-      toast.success('Signed out successfully');
-      router.push('/login');
+      const signedOut = await signOut();
+      // false = the user cancelled (unsynced bills) or sign-out failed: stay put.
+      // AuthContext already shows the success toast.
+      if (signedOut !== false) router.push('/login');
     } catch (error) {
       toast.error('Failed to sign out');
     }

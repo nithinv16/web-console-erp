@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React from 'react'
@@ -16,7 +15,7 @@ export default function TermsOfServicePage() {
           1. Acceptance of Terms
         </Typography>
         <Typography variant="body2" color="text.secondary" paragraph>
-          By accessing or using the DukaaOn ERP web console ("Service"), you agree to be bound by these
+          By accessing or using the DukaaOn ERP web console (&quot;Service&quot;), you agree to be bound by these
           Terms of Service. If you do not agree, you must not use the Service.
         </Typography>
 
@@ -69,7 +68,7 @@ export default function TermsOfServicePage() {
           6. Disclaimers & Limitation of Liability
         </Typography>
         <Typography variant="body2" color="text.secondary" paragraph>
-          The Service is provided on an "as is" basis without warranties of any kind. To the maximum extent
+          The Service is provided on an &quot;as is&quot; basis without warranties of any kind. To the maximum extent
           permitted by law, DukaaOn is not liable for indirect or consequential damages arising from use of
           the Service.
         </Typography>

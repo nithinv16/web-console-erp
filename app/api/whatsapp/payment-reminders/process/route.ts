@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Process Payment Reminders
  * 
@@ -9,21 +8,14 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { requireCronSecret } from '@/lib/api/route-guard';
 import { paymentRemindersService } from '@/lib/services/whatsapp/payment-reminders';
 
 export async function POST(request: NextRequest) {
   try {
-    // Verify cron secret to prevent unauthorized access
-    const authHeader = request.headers.get('authorization');
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
+    // Fails closed: 503 when CRON_SECRET is unset, 401 on a missing/wrong secret.
+    const cronAuthError = requireCronSecret(request);
+    if (cronAuthError) return cronAuthError;
     // Process reminders
     const result = await paymentRemindersService.processReminders();
 
@@ -33,7 +25,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: 'Failed to process reminders',
       },
       { status: 500 }
     );

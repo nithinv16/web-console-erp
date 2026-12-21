@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -173,8 +172,9 @@ Payment: Cash`,
         {/* Input Section */}
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium mb-2">Document Type</label>
+            <label htmlFor="document-type" className="block text-sm font-medium mb-2">Document Type</label>
             <select
+              id="document-type"
               value={documentType}
               onChange={(e) => setDocumentType(e.target.value as any)}
               className="w-full p-2 border rounded-lg"
@@ -187,8 +187,11 @@ Payment: Cash`,
           </div>
 
           <div>
-            <label className="block text-sm font-medium mb-2">Sample Documents</label>
-            <div className="flex flex-wrap gap-2">
+            {/* Not a form control, so this is a group caption rather than a <label>. */}
+            <span id="sample-documents-label" className="block text-sm font-medium mb-2">
+              Sample Documents
+            </span>
+            <div className="flex flex-wrap gap-2" role="group" aria-labelledby="sample-documents-label">
               <button
                 onClick={() => loadSample('invoice')}
                 className="px-3 py-1 bg-gray-200 hover:bg-gray-300 rounded text-sm"
@@ -217,8 +220,9 @@ Payment: Cash`,
           </div>
 
           <div>
-            <label className="block text-sm font-medium mb-2">Document Text</label>
+            <label htmlFor="document-text" className="block text-sm font-medium mb-2">Document Text</label>
             <textarea
+              id="document-text"
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="Enter document text to analyze..."
@@ -400,7 +404,7 @@ Payment: Cash`,
 
           {!result && !loading && (
             <div className="bg-gray-50 border border-gray-200 rounded-lg p-8 text-center text-gray-500">
-              Enter text and click "Analyze Document" to see results
+              Enter text and click &quot;Analyze Document&quot; to see results
             </div>
           )}
         </div>

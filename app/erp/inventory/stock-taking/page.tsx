@@ -1,615 +1,324 @@
-// @ts-nocheck
 'use client'
-
-import React, { useState, useEffect } from 'react'
+/**
+ * Stock taking (physical count).
+ *
+ * Start a count, enter or scan what is on the shelf, then post. Posting writes one stock
+ * adjustment per product whose count differs from the system stock, through the same
+ * ledger as /erp/inventory/adjustments (setProductStock -> erp_apply_stock_movement), so
+ * stock, the movements list and the adjustments list all agree.
+ *
+ * The count in progress is kept in this browser (localStorage, per seller) so a reload
+ * or a lost connection does not lose it. Nothing touches stock until "Post".
+ *
+ * The previous page read `companies` / `erp_products` / `current_inventory` (a
+ * company-based schema that is not used), found no products, and its "Complete" button
+ * only cleared localStorage.
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import {
-  Box,
-  Card,
-  CardContent,
-  Typography,
-  Button,
-  TextField,
-  Grid,
-  Alert,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Paper,
-  Chip,
-  IconButton,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  List,
-  ListItem,
-  ListItemText,
-  ListItemSecondaryAction,
-  Divider,
-  LinearProgress,
-  Fab,
-  Tooltip
+  Alert, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Grid,
+  InputAdornment, LinearProgress, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
+  TextField, Typography, FormControlLabel, Switch,
 } from '@mui/material'
-import {
-  QrCodeScanner,
-  Add,
-  Delete,
-  Save,
-  Inventory,
-  CheckCircle,
-  Warning,
-  Clear,
-  Download,
-  Upload
-} from '@mui/icons-material'
+import { Add, QrCodeScanner, Search } from '@mui/icons-material'
+import toast from 'react-hot-toast'
+import PageShell from '@/components/erp/PageShell'
 import BarcodeScanner from '@/components/barcode/BarcodeScanner'
-import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
-import { Database, ERPProduct } from '@/types/database'
+import { useAuth } from '@/contexts/AuthContext'
+import { createClient } from '@/lib/supabase'
+import { setProductStock } from '@/lib/services/stock-ledger'
 
-interface StockItem {
-  id: string
-  product: ERPProduct
-  scannedQuantity: number
-  systemQuantity: number
-  difference: number
-  barcode?: string
-}
-
-interface StockTakingSession {
+interface CountProduct {
   id: string
   name: string
-  status: 'active' | 'completed' | 'cancelled'
-  items: StockItem[]
-  createdAt: Date
+  unit: string | null
+  barcode: string | null
+  system: number
 }
 
+interface CountSession {
+  name: string
+  startedAt: string
+  /** product id -> counted quantity (as typed). Missing = not counted yet. */
+  counts: Record<string, string>
+}
+
+const storageKey = (sellerId: string) => `dukaaon:stock_take:${sellerId}`
+const round3 = (n: number) => Math.round(n * 1000) / 1000
+
 export default function StockTakingPage() {
-  const [session, setSession] = useState<StockTakingSession | null>(null)
-  const [scannerOpen, setScannerOpen] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const router = useRouter()
+  const { user } = useAuth()
+  const sellerId = user?.id
+  const [products, setProducts] = useState<CountProduct[]>([])
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
-  const [newSessionDialog, setNewSessionDialog] = useState(false)
-  const [sessionName, setSessionName] = useState('')
-  const [manualProductDialog, setManualProductDialog] = useState(false)
-  const [manualSku, setManualSku] = useState('')
-  const [manualQuantity, setManualQuantity] = useState('')
-  
-  const supabase = createClientComponentClient<Database>()
+  const [session, setSession] = useState<CountSession | null>(null)
+  const [newOpen, setNewOpen] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [search, setSearch] = useState('')
+  const [onlyDiff, setOnlyDiff] = useState(false)
+  const [scannerOpen, setScannerOpen] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [posting, setPosting] = useState(false)
+
+  const loadProducts = useCallback(async () => {
+    if (!sellerId) return
+    setLoading(true)
+    setError(null)
+    try {
+      const supabase = createClient()
+      const [{ data: prods, error: pErr }, { data: stock, error: sErr }] = await Promise.all([
+        supabase.from('products').select('id, name, unit, barcode').eq('seller_id', sellerId).order('name').limit(2000),
+        supabase.from('inventory_stock').select('product_id, available_quantity').eq('seller_id', sellerId),
+      ])
+      if (pErr) throw pErr
+      if (sErr) throw sErr
+      const onHand = new Map<string, number>()
+      ;(stock || []).forEach((r: any) => onHand.set(r.product_id, (onHand.get(r.product_id) || 0) + (Number(r.available_quantity) || 0)))
+      setProducts((prods || []).map((p: any) => ({
+        id: p.id, name: p.name, unit: p.unit, barcode: p.barcode, system: round3(onHand.get(p.id) || 0),
+      })))
+    } catch (e: any) {
+      setError(e?.message || 'Could not load products')
+    } finally {
+      setLoading(false)
+    }
+  }, [sellerId])
 
   useEffect(() => {
-    // Load active session if exists
-    loadActiveSession()
-  }, [])
-
-  const loadActiveSession = async () => {
-    // In a real app, this would load from database
-    const savedSession = localStorage.getItem('stockTakingSession')
-    if (savedSession) {
-      setSession(JSON.parse(savedSession))
+    if (!sellerId) return
+    loadProducts()
+    try {
+      const saved = localStorage.getItem(storageKey(sellerId))
+      if (saved) setSession(JSON.parse(saved))
+    } catch {
+      // A corrupt saved count is simply dropped.
     }
+  }, [sellerId, loadProducts])
+
+  const save = (next: CountSession | null) => {
+    setSession(next)
+    if (!sellerId) return
+    if (next) localStorage.setItem(storageKey(sellerId), JSON.stringify(next))
+    else localStorage.removeItem(storageKey(sellerId))
   }
 
-  const createNewSession = () => {
-    if (!sessionName.trim()) {
-      setError('Please enter a session name')
-      return
-    }
-
-    const newSession: StockTakingSession = {
-      id: Date.now().toString(),
-      name: sessionName,
-      status: 'active',
-      items: [],
-      createdAt: new Date()
-    }
-
-    setSession(newSession)
-    localStorage.setItem('stockTakingSession', JSON.stringify(newSession))
-    setNewSessionDialog(false)
-    setSessionName('')
-    setSuccess('New stock taking session created')
+  const setCount = (productId: string, value: string) => {
+    if (!session) return
+    const counts = { ...session.counts }
+    if (value === '') delete counts[productId]
+    else counts[productId] = value
+    save({ ...session, counts })
   }
 
-  const handleBarcodeScanned = async (barcode: string) => {
-    if (!session) {
-      setError('Please start a stock taking session first')
-      return
-    }
+  const rows = useMemo(() => products.map((p) => {
+    const raw = session?.counts[p.id]
+    const counted = raw === undefined || raw.trim() === '' ? null : Number(raw)
+    const valid = counted === null || (Number.isFinite(counted) && counted >= 0)
+    const diff = counted !== null && valid ? round3(counted - p.system) : null
+    return { ...p, raw: raw ?? '', counted, valid, diff }
+  }), [products, session])
 
-    setLoading(true)
+  const shown = rows.filter((r) => {
+    const t = search.trim().toLowerCase()
+    if (t && !r.name.toLowerCase().includes(t) && !(r.barcode || '').toLowerCase().includes(t)) return false
+    return !onlyDiff || (r.diff !== null && r.diff !== 0)
+  })
+  const counted = rows.filter((r) => r.counted !== null)
+  const invalid = rows.filter((r) => !r.valid)
+  const changes = rows.filter((r) => r.diff !== null && r.diff !== 0)
+
+  const handleScan = (code: string) => {
     setScannerOpen(false)
-
-    try {
-      // Get company ID
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-
-      if (!companies) {
-        setError('No company found')
-        return
-      }
-
-      // Search for product by barcode or SKU
-      const { data: products, error: productError } = await supabase
-        .from('erp_products')
-        .select('*')
-        .eq('company_id', companies.id)
-        .or(`barcode.eq.${barcode},sku.eq.${barcode}`)
-        .limit(1)
-
-      if (productError) throw productError
-
-      if (!products || products.length === 0) {
-        setError(`No product found with barcode/SKU: ${barcode}`)
-        return
-      }
-
-      const product = products[0]
-
-      // Get current system stock
-      const { data: inventory } = await supabase
-        .from('current_inventory')
-        .select('quantity, available_quantity')
-        .eq('product_id', product.id)
-        .eq('company_id', companies.id)
-
-      const systemQuantity = inventory?.reduce((sum, inv) => sum + inv.available_quantity, 0) || 0
-
-      // Check if item already exists in session
-      const existingItemIndex = session.items.findIndex(item => item.product.id === product.id)
-
-      if (existingItemIndex >= 0) {
-        // Increment scanned quantity
-        const updatedSession = {
-          ...session,
-          items: session.items.map((item, index) => 
-            index === existingItemIndex
-              ? {
-                  ...item,
-                  scannedQuantity: item.scannedQuantity + 1,
-                  difference: (item.scannedQuantity + 1) - item.systemQuantity
-                }
-              : item
-          )
-        }
-        setSession(updatedSession)
-        localStorage.setItem('stockTakingSession', JSON.stringify(updatedSession))
-      } else {
-        // Add new item
-        const newItem: StockItem = {
-          id: Date.now().toString(),
-          product,
-          scannedQuantity: 1,
-          systemQuantity,
-          difference: 1 - systemQuantity,
-          barcode
-        }
-
-        const updatedSession = {
-          ...session,
-          items: [...session.items, newItem]
-        }
-        setSession(updatedSession)
-        localStorage.setItem('stockTakingSession', JSON.stringify(updatedSession))
-      }
-
-      setSuccess(`Scanned: ${product.name}`)
-      setTimeout(() => setSuccess(null), 2000)
-
-    } catch (err) {
-      console.error('Error processing barcode:', err)
-      setError('Failed to process barcode scan')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const addManualProduct = async () => {
-    if (!session || !manualSku.trim() || !manualQuantity.trim()) {
-      setError('Please fill all fields')
+    const value = code.trim()
+    const match = products.find((p) => p.barcode && p.barcode === value)
+    if (!match) {
+      toast.error(`No product with barcode ${value}`)
       return
     }
+    const current = Number(session?.counts[match.id] || 0) || 0
+    setCount(match.id, String(current + 1))
+    toast.success(`${match.name}: ${current + 1}`)
+  }
 
-    setLoading(true)
-
-    try {
-      // Get company ID
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-
-      if (!companies) {
-        setError('No company found')
-        return
+  const post = async () => {
+    if (!session || !sellerId) return
+    setPosting(true)
+    const failed: string[] = []
+    let posted = 0
+    for (const r of changes) {
+      try {
+        await setProductStock(createClient() as any, sellerId, r.id, r.counted as number, `Stock take: ${session.name}`)
+        posted++
+      } catch (e: any) {
+        failed.push(`${r.name}: ${e?.message || 'failed'}`)
       }
-
-      // Search for product by SKU
-      const { data: products, error: productError } = await supabase
-        .from('erp_products')
-        .select('*')
-        .eq('company_id', companies.id)
-        .eq('sku', manualSku)
-        .limit(1)
-
-      if (productError) throw productError
-
-      if (!products || products.length === 0) {
-        setError(`No product found with SKU: ${manualSku}`)
-        return
-      }
-
-      const product = products[0]
-      const quantity = parseInt(manualQuantity)
-
-      // Get current system stock
-      const { data: inventory } = await supabase
-        .from('current_inventory')
-        .select('quantity, available_quantity')
-        .eq('product_id', product.id)
-        .eq('company_id', companies.id)
-
-      const systemQuantity = inventory?.reduce((sum, inv) => sum + inv.available_quantity, 0) || 0
-
-      // Check if item already exists
-      const existingItemIndex = session.items.findIndex(item => item.product.id === product.id)
-
-      if (existingItemIndex >= 0) {
-        // Update existing item
-        const updatedSession = {
-          ...session,
-          items: session.items.map((item, index) => 
-            index === existingItemIndex
-              ? {
-                  ...item,
-                  scannedQuantity: quantity,
-                  difference: quantity - item.systemQuantity
-                }
-              : item
-          )
-        }
-        setSession(updatedSession)
-        localStorage.setItem('stockTakingSession', JSON.stringify(updatedSession))
-      } else {
-        // Add new item
-        const newItem: StockItem = {
-          id: Date.now().toString(),
-          product,
-          scannedQuantity: quantity,
-          systemQuantity,
-          difference: quantity - systemQuantity
-        }
-
-        const updatedSession = {
-          ...session,
-          items: [...session.items, newItem]
-        }
-        setSession(updatedSession)
-        localStorage.setItem('stockTakingSession', JSON.stringify(updatedSession))
-      }
-
-      setManualProductDialog(false)
-      setManualSku('')
-      setManualQuantity('')
-      setSuccess(`Added: ${product.name}`)
-      setTimeout(() => setSuccess(null), 2000)
-
-    } catch (err) {
-      console.error('Error adding manual product:', err)
-      setError('Failed to add product')
-    } finally {
-      setLoading(false)
     }
-  }
-
-  const removeItem = (itemId: string) => {
-    if (!session) return
-
-    const updatedSession = {
-      ...session,
-      items: session.items.filter(item => item.id !== itemId)
+    setPosting(false)
+    setConfirmOpen(false)
+    if (failed.length) {
+      // Keep the count so the failed lines can be posted again; drop the ones that went through.
+      const counts = { ...session.counts }
+      changes.forEach((r) => { if (!failed.some((f) => f.startsWith(`${r.name}:`))) delete counts[r.id] })
+      save({ ...session, counts })
+      setError(`Posted ${posted} adjustment(s). Failed: ${failed.join('; ')}`)
+      loadProducts()
+      return
     }
-    setSession(updatedSession)
-    localStorage.setItem('stockTakingSession', JSON.stringify(updatedSession))
+    save(null)
+    toast.success(posted ? `Stock take posted: ${posted} adjustment(s)` : 'Stock take closed: no differences')
+    loadProducts()
+    if (posted) router.push('/erp/inventory/adjustments')
   }
 
-  const completeSession = () => {
-    if (!session) return
-
-    const completedSession = {
-      ...session,
-      status: 'completed' as const
-    }
-    
-    // In a real app, this would save to database
-    localStorage.removeItem('stockTakingSession')
-    setSession(null)
-    setSuccess('Stock taking session completed successfully')
-  }
-
-  const cancelSession = () => {
-    localStorage.removeItem('stockTakingSession')
-    setSession(null)
-    setSuccess('Stock taking session cancelled')
-  }
-
-  const getTotalItems = () => session?.items.length || 0
-  const getTotalDiscrepancies = () => session?.items.filter(item => item.difference !== 0).length || 0
+  const actions = session ? (
+    <>
+      <Button variant="outlined" startIcon={<QrCodeScanner />} onClick={() => setScannerOpen(true)}>Scan barcode</Button>
+      <Button variant="outlined" color="inherit" onClick={() => { if (window.confirm('Discard this count? Stock is not changed.')) save(null) }}>Discard</Button>
+      <Button variant="contained" disabled={!counted.length || invalid.length > 0} onClick={() => setConfirmOpen(true)}>
+        Review & post
+      </Button>
+    </>
+  ) : (
+    <Button variant="contained" startIcon={<Add />} disabled={loading || !products.length} onClick={() => { setNewName(`Count ${new Date().toLocaleDateString('en-IN')}`); setNewOpen(true) }}>
+      Start stock take
+    </Button>
+  )
 
   return (
-    <Box>
-      {/* Header */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Box>
-          <Typography variant="h4" gutterBottom>
-            Stock Taking
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Scan products to verify inventory levels
-          </Typography>
-        </Box>
-        {!session && (
-          <Button
-            variant="contained"
-            startIcon={<Add />}
-            onClick={() => setNewSessionDialog(true)}
-          >
-            Start New Session
-          </Button>
-        )}
-      </Box>
+    <PageShell
+      title="Stock Taking"
+      subtitle="Count what is on the shelf. Differences are posted as stock adjustments."
+      actions={actions}
+    >
+      {loading && <LinearProgress sx={{ mb: 2 }} />}
+      {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError(null)}>{error}</Alert>}
 
-      {error && (
-        <Alert severity="error" sx={{ mb: 3 }} onClose={() => setError(null)}>
-          {error}
-        </Alert>
-      )}
-
-      {success && (
-        <Alert severity="success" sx={{ mb: 3 }} onClose={() => setSuccess(null)}>
-          {success}
-        </Alert>
-      )}
-
-      {loading && <LinearProgress sx={{ mb: 3 }} />}
-
-      {session ? (
-        <>
-          {/* Session Info */}
-          <Card sx={{ mb: 3 }}>
-            <CardContent>
-              <Grid container spacing={2} alignItems="center">
-                <Grid item xs={12} md={3}>
-                  <Typography variant="h6">{session.name}</Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    Started: {session.createdAt.toLocaleString()}
-                  </Typography>
-                </Grid>
-                <Grid item xs={12} md={2}>
-                  <Typography variant="h4" color="primary">
-                    {getTotalItems()}
-                  </Typography>
-                  <Typography variant="body2">Items Scanned</Typography>
-                </Grid>
-                <Grid item xs={12} md={2}>
-                  <Typography variant="h4" color={getTotalDiscrepancies() > 0 ? 'error' : 'success'}>
-                    {getTotalDiscrepancies()}
-                  </Typography>
-                  <Typography variant="body2">Discrepancies</Typography>
-                </Grid>
-                <Grid item xs={12} md={5}>
-                  <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
-                    <Button
-                      variant="outlined"
-                      startIcon={<QrCodeScanner />}
-                      onClick={() => setScannerOpen(true)}
-                    >
-                      Scan Barcode
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      startIcon={<Add />}
-                      onClick={() => setManualProductDialog(true)}
-                    >
-                      Add Manual
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      color="error"
-                      onClick={cancelSession}
-                    >
-                      Cancel
-                    </Button>
-                    <Button
-                      variant="contained"
-                      startIcon={<Save />}
-                      onClick={completeSession}
-                      disabled={session.items.length === 0}
-                    >
-                      Complete
-                    </Button>
-                  </Box>
-                </Grid>
-              </Grid>
-            </CardContent>
-          </Card>
-
-          {/* Scanned Items */}
-          <Card>
-            <CardContent>
-              <Typography variant="h6" gutterBottom>
-                Scanned Items ({session.items.length})
-              </Typography>
-              {session.items.length === 0 ? (
-                <Box sx={{ textAlign: 'center', py: 4 }}>
-                  <Inventory sx={{ fontSize: 64, color: 'text.secondary', mb: 2 }} />
-                  <Typography variant="h6" color="text.secondary">
-                    No items scanned yet
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary">
-                    Start scanning barcodes or add items manually
-                  </Typography>
-                </Box>
-              ) : (
-                <TableContainer>
-                  <Table>
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Product</TableCell>
-                        <TableCell>SKU</TableCell>
-                        <TableCell align="right">System Qty</TableCell>
-                        <TableCell align="right">Scanned Qty</TableCell>
-                        <TableCell align="right">Difference</TableCell>
-                        <TableCell align="right">Actions</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {session.items.map((item) => (
-                        <TableRow key={item.id}>
-                          <TableCell>
-                            <Typography variant="subtitle2">
-                              {item.product.name}
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                              {item.product.brand}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>{item.product.sku}</TableCell>
-                          <TableCell align="right">{item.systemQuantity}</TableCell>
-                          <TableCell align="right">{item.scannedQuantity}</TableCell>
-                          <TableCell align="right">
-                            <Chip
-                              label={item.difference > 0 ? `+${item.difference}` : item.difference}
-                              size="small"
-                              color={item.difference === 0 ? 'success' : 'error'}
-                              icon={item.difference === 0 ? <CheckCircle /> : <Warning />}
-                            />
-                          </TableCell>
-                          <TableCell align="right">
-                            <IconButton
-                              size="small"
-                              color="error"
-                              onClick={() => removeItem(item.id)}
-                            >
-                              <Delete />
-                            </IconButton>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
-            </CardContent>
-          </Card>
-        </>
-      ) : (
-        <Card>
-          <CardContent sx={{ textAlign: 'center', py: 8 }}>
-            <Inventory sx={{ fontSize: 80, color: 'text.secondary', mb: 3 }} />
-            <Typography variant="h5" gutterBottom>
-              No Active Stock Taking Session
+      {!session ? (
+        <Card className="erp-panel">
+          <CardContent>
+            <Typography variant="h6" sx={{ mb: 1 }}>No count in progress</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {products.length
+                ? `Start a stock take to count your ${products.length} product(s). The count is saved in this browser until you post or discard it.`
+                : loading ? 'Loading products…' : 'Add products first; there is nothing to count yet.'}
             </Typography>
-            <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
-              Start a new stock taking session to begin scanning and verifying inventory levels.
-            </Typography>
-            <Button
-              variant="contained"
-              size="large"
-              startIcon={<Add />}
-              onClick={() => setNewSessionDialog(true)}
-            >
-              Start New Session
-            </Button>
           </CardContent>
         </Card>
-      )}
-
-      {/* Floating Scan Button */}
-      {session && (
-        <Fab
-          color="primary"
-          sx={{ position: 'fixed', bottom: 16, right: 16 }}
-          onClick={() => setScannerOpen(true)}
-        >
-          <QrCodeScanner />
-        </Fab>
-      )}
-
-      {/* New Session Dialog */}
-      <Dialog open={newSessionDialog} onClose={() => setNewSessionDialog(false)}>
-        <DialogTitle>Start New Stock Taking Session</DialogTitle>
-        <DialogContent>
-          <TextField
-            autoFocus
-            margin="dense"
-            label="Session Name"
-            fullWidth
-            variant="outlined"
-            value={sessionName}
-            onChange={(e) => setSessionName(e.target.value)}
-            placeholder="e.g., Monthly Stock Count - January 2024"
-          />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setNewSessionDialog(false)}>Cancel</Button>
-          <Button onClick={createNewSession} variant="contained">
-            Start Session
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Manual Product Dialog */}
-      <Dialog open={manualProductDialog} onClose={() => setManualProductDialog(false)}>
-        <DialogTitle>Add Product Manually</DialogTitle>
-        <DialogContent>
-          <Grid container spacing={2} sx={{ mt: 1 }}>
-            <Grid item xs={12}>
-              <TextField
-                label="Product SKU"
-                fullWidth
-                variant="outlined"
-                value={manualSku}
-                onChange={(e) => setManualSku(e.target.value)}
-                placeholder="Enter product SKU"
-              />
-            </Grid>
-            <Grid item xs={12}>
-              <TextField
-                label="Quantity"
-                fullWidth
-                variant="outlined"
-                type="number"
-                value={manualQuantity}
-                onChange={(e) => setManualQuantity(e.target.value)}
-                placeholder="Enter counted quantity"
-              />
-            </Grid>
+      ) : (
+        <>
+          <Grid container spacing={2} sx={{ mb: 2 }}>
+            {[
+              ['Count', session.name],
+              ['Counted', `${counted.length} of ${rows.length}`],
+              ['Differences', String(changes.length)],
+              ['Started', new Date(session.startedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })],
+            ].map(([label, value]) => (
+              <Grid item xs={6} md={3} key={label}>
+                <Card className="erp-panel"><CardContent>
+                  <Typography variant="body2" color="text.secondary">{label}</Typography>
+                  <Typography variant="h6">{value}</Typography>
+                </CardContent></Card>
+              </Grid>
+            ))}
           </Grid>
+
+          <Card className="erp-panel" sx={{ mb: 2 }}>
+            <CardContent sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
+              <TextField
+                size="small" placeholder="Search product or barcode" value={search}
+                onChange={(e) => setSearch(e.target.value)} sx={{ minWidth: 280 }}
+                InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+              />
+              <FormControlLabel control={<Switch checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} />} label="Only differences" />
+            </CardContent>
+          </Card>
+
+          <TableContainer component={Card} className="erp-panel">
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Product</TableCell>
+                  <TableCell>Barcode</TableCell>
+                  <TableCell align="right">System stock</TableCell>
+                  <TableCell align="right" sx={{ width: 160 }}>Counted</TableCell>
+                  <TableCell align="right">Difference</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {shown.map((r) => (
+                  <TableRow key={r.id} hover>
+                    <TableCell>{r.name}</TableCell>
+                    <TableCell>{r.barcode || '—'}</TableCell>
+                    <TableCell align="right">{r.system} {r.unit || ''}</TableCell>
+                    <TableCell align="right">
+                      <TextField
+                        size="small" type="number" value={r.raw} placeholder="—"
+                        inputProps={{ min: 0, step: 'any', 'aria-label': `Counted ${r.name}`, style: { textAlign: 'right' } }}
+                        error={!r.valid} helperText={!r.valid ? '0 or more' : undefined}
+                        onChange={(e) => setCount(r.id, e.target.value)}
+                      />
+                    </TableCell>
+                    <TableCell align="right">
+                      {r.diff === null ? '—' : r.diff === 0
+                        ? <Chip size="small" label="Matches" />
+                        : <Chip size="small" color={r.diff > 0 ? 'success' : 'error'} label={`${r.diff > 0 ? '+' : ''}${r.diff} ${r.unit || ''}`} />}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {!shown.length && (
+                  <TableRow><TableCell colSpan={5}><Typography variant="body2" color="text.secondary">No products match.</Typography></TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </>
+      )}
+
+      <Dialog open={newOpen} onClose={() => setNewOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Start stock take</DialogTitle>
+        <DialogContent>
+          <TextField autoFocus fullWidth label="Name" value={newName} onChange={(e) => setNewName(e.target.value)} sx={{ mt: 1 }} />
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setManualProductDialog(false)}>Cancel</Button>
-          <Button onClick={addManualProduct} variant="contained">
-            Add Product
-          </Button>
+          <Button onClick={() => setNewOpen(false)}>Cancel</Button>
+          <Button variant="contained" disabled={!newName.trim()} onClick={() => {
+            save({ name: newName.trim(), startedAt: new Date().toISOString(), counts: {} })
+            setNewOpen(false)
+          }}>Start</Button>
         </DialogActions>
       </Dialog>
 
-      {/* Barcode Scanner */}
-      <BarcodeScanner
-        open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onScan={handleBarcodeScanned}
-        title="Scan Product for Stock Taking"
-      />
-    </Box>
+      <Dialog open={confirmOpen} onClose={() => !posting && setConfirmOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Post stock take</DialogTitle>
+        <DialogContent>
+          {changes.length ? (
+            <>
+              <Typography variant="body2" sx={{ mb: 1 }}>
+                Stock will be set to the counted quantity for {changes.length} product(s):
+              </Typography>
+              {changes.map((r) => (
+                <Typography key={r.id} variant="body2">
+                  {r.name}: {r.system} → {r.counted} ({(r.diff as number) > 0 ? '+' : ''}{r.diff} {r.unit || ''})
+                </Typography>
+              ))}
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+                Products you did not count are left as they are.
+              </Typography>
+            </>
+          ) : (
+            <Typography variant="body2">Every counted product matches the system. Nothing will change.</Typography>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={posting} onClick={() => setConfirmOpen(false)}>Back</Button>
+          <Button variant="contained" disabled={posting} onClick={post}>{posting ? 'Posting…' : changes.length ? 'Post adjustments' : 'Close count'}</Button>
+        </DialogActions>
+      </Dialog>
+
+      <BarcodeScanner open={scannerOpen} onClose={() => setScannerOpen(false)} onScan={handleScan} title="Scan product" />
+    </PageShell>
   )
 }

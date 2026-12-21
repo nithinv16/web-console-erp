@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Tax Rate History API
  * 
@@ -10,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { taxRateManager } from '@/lib/services/tax-rate-manager';
 import { ApiError } from '@/lib/utils/errors';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * GET /api/tax/rates/[hsnCode]/history
@@ -17,10 +17,10 @@ import { ApiError } from '@/lib/utils/errors';
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { hsnCode: string } }
+  { params }: { params: Promise<{ hsnCode: string }> }
 ) {
   try {
-    const hsnCode = params.hsnCode;
+    const hsnCode = (await params).hsnCode;
 
     const history = await taxRateManager.getRateHistory(hsnCode);
 
@@ -33,7 +33,7 @@ export async function GET(
     
     if (error instanceof ApiError) {
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: publicErrorMessage(error, 'Request failed') },
         { status: error.statusCode }
       );
     }

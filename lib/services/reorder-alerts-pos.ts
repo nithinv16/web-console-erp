@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Reorder Alerts Service for POS
  * Generate shopping list when stock reaches reorder level
@@ -35,36 +34,66 @@ export class ReorderAlertsPOSService {
    */
   async getReorderAlerts(): Promise<ReorderAlert[]> {
     try {
+      // NOTE: PostgREST compares a column against a *literal* value, so the
+      // previous `.lte('quantity_on_hand', 'reorder_level')` compared stock
+      // against the string "reorder_level" instead of the column — the filter
+      // never matched correctly. Column-to-column comparison has to happen
+      // after the fetch (or in a DB view/RPC), so narrow to rows that actually
+      // define a reorder level and do the comparison here.
+      // Deployed columns only. This select previously asked for quantity_on_hand,
+      // reorder_level, reorder_quantity, supplier_id, last_purchase_price and a
+      // suppliers join — NONE of which exist on `products`. It failed with 42703 on every
+      // call, so reorder alerts never fired at all.
+      //
+      // Mapped to what is actually there: stock_available (the rollup the inventory
+      // trigger maintains) and min_quantity (the reorder threshold). There is no
+      // per-product supplier link or last purchase price on this table; average cost lives
+      // on inventory_stock and would need a separate query.
       const { data: products, error } = await this.supabase
         .from('products')
-        .select(`
-          id,
-          name,
-          quantity_on_hand,
-          reorder_level,
-          reorder_quantity,
-          supplier_id,
-          suppliers (name),
-          last_purchase_price
-        `)
-        .lte('quantity_on_hand', 'reorder_level');
+        .select('id, name, stock_available, min_quantity')
+        .not('min_quantity', 'is', null)
+        .gt('min_quantity', 0);
 
-      if (error || !products) {
+      if (error) {
+        console.error('Error fetching products for reorder alerts:', error);
         return [];
       }
 
-      const alerts: ReorderAlert[] = products.map(product => ({
-        productId: product.id,
-        productName: product.name,
-        currentStock: product.quantity_on_hand || 0,
-        reorderLevel: product.reorder_level || 0,
-        reorderQuantity: product.reorder_quantity || 10,
-        supplierName: product.suppliers?.name,
-        lastPurchasePrice: product.last_purchase_price,
-        daysUntilStockout: this.calculateDaysUntilStockout(product.quantity_on_hand, product.id)
-      }));
+      if (!products) {
+        return [];
+      }
 
-      return alerts.sort((a, b) => (a.daysUntilStockout || 999) - (b.daysUntilStockout || 999));
+      const needsReorder = products.filter(
+        product => (product.stock_available ?? 0) <= (product.min_quantity ?? 0)
+      );
+
+      // calculateDaysUntilStockout is async: without awaiting it the field held
+      // a Promise, which made the comparator below evaluate to NaN and left the
+      // list effectively unsorted.
+      const alerts: ReorderAlert[] = await Promise.all(
+        needsReorder.map(async product => ({
+          productId: product.id,
+          productName: product.name,
+          currentStock: product.stock_available || 0,
+          reorderLevel: product.min_quantity || 0,
+          // No reorder_quantity column exists; default to twice the threshold so the
+          // suggestion clears the reorder point rather than landing exactly on it.
+          reorderQuantity: (product.min_quantity || 5) * 2,
+          supplierName: undefined,
+          lastPurchasePrice: undefined,
+          daysUntilStockout: await this.calculateDaysUntilStockout(
+            product.stock_available,
+            product.id
+          ),
+        }))
+      );
+
+      // Use ?? so a genuine 0 days-until-stockout sorts first instead of being
+      // coerced to the 999 fallback.
+      return alerts.sort(
+        (a, b) => (a.daysUntilStockout ?? 999) - (b.daysUntilStockout ?? 999)
+      );
     } catch (error) {
       console.error('Error getting reorder alerts:', error);
       return [];

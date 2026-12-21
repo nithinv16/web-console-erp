@@ -1,4 +1,4 @@
-// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Customer Service
  * 
@@ -8,13 +8,11 @@
  * Requirements: 7.1, 7.2, 7.5, 7.6, 7.7
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface Customer {
   id: string;
@@ -112,7 +110,7 @@ export class CustomerService {
       }
 
       if (filters?.search) {
-        query = query.or(`name.ilike.%${filters.search}%,customer_code.ilike.%${filters.search}%,email.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,customer_code.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,email.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
 
       if (filters?.territory) {
@@ -613,20 +611,9 @@ export class CustomerService {
    * Generate unique customer code
    */
   private async generateCustomerCode(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from(this.tableName)
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId);
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      return `CUST${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating customer code:', error);
-      return `CUST${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'customer_code', 'CUST');
   }
 }
 

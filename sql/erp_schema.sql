@@ -367,7 +367,7 @@ ALTER TABLE payments ENABLE ROW LEVEL SECURITY;
 -- Basic RLS policies (to be customized based on authentication setup)
 -- These policies ensure users can only access data from their company
 CREATE POLICY "Users can view their company data" ON companies FOR SELECT USING (auth.uid() IN (SELECT id FROM profiles WHERE business_details->>'company_id' = companies.id::text));
-CREATE POLICY "Users can create companies" ON companies FOR INSERT WITH CHECK (true);
+CREATE POLICY "Users can create companies" ON companies FOR INSERT TO authenticated WITH CHECK (owner_id = auth.uid());
 CREATE POLICY "Users can view their company departments" ON departments FOR SELECT USING (company_id IN (SELECT id FROM companies WHERE auth.uid() IN (SELECT id FROM profiles WHERE business_details->>'company_id' = companies.id::text)));
 CREATE POLICY "Users can view their company employees" ON employees FOR SELECT USING (company_id IN (SELECT id FROM companies WHERE auth.uid() IN (SELECT id FROM profiles WHERE business_details->>'company_id' = companies.id::text)));
 CREATE POLICY "Users can view their company suppliers" ON suppliers FOR SELECT USING (company_id IN (SELECT id FROM companies WHERE auth.uid() IN (SELECT id FROM profiles WHERE business_details->>'company_id' = companies.id::text)));

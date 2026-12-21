@@ -18,6 +18,8 @@ import {
 } from '@mui/material';
 import {
   Dashboard,
+  PointOfSale,
+  Business,
   ShoppingCart,
   Inventory,
   People,
@@ -66,6 +68,13 @@ export default function Sidebar({ open, onClose, variant = 'permanent' }: Sideba
       icon: <Dashboard />
     },
     {
+      // The full ERP (sales orders, invoices, purchases, stock, accounts) on the same
+      // data as these pages.
+      title: 'ERP',
+      path: '/erp',
+      icon: <Business />
+    },
+    {
       title: 'Wholesaler Hub',
       path: '/wholesaler',
       icon: <Store />
@@ -75,6 +84,12 @@ export default function Sidebar({ open, onClose, variant = 'permanent' }: Sideba
       path: '/wholesaler/orders',
       icon: <ShoppingCart />,
       badge: newOrdersCount > 0 ? newOrdersCount : undefined
+    },
+    {
+      // POS billing existed at /pos but nothing in the console linked to it.
+      title: 'Quick Billing',
+      path: '/pos',
+      icon: <PointOfSale />
     },
     {
       title: 'Products',
@@ -154,12 +169,18 @@ export default function Sidebar({ open, onClose, variant = 'permanent' }: Sideba
     }
   };
 
-  const isActive = (path: string) => {
-    if (path === '/dashboard') {
-      return pathname === '/dashboard';
-    }
-    return pathname.startsWith(path);
+  // Highlight one item: the longest path that matches the current route on a segment
+  // boundary. A plain startsWith lit up "Wholesaler Hub" (/wholesaler) together with
+  // every /wholesaler/* item.
+  const matches = (path: string) => {
+    const base = path.split('?')[0];
+    return pathname === base || pathname.startsWith(base + '/');
   };
+  const activePath = navigationItems
+    .map((item) => item.path)
+    .filter((path) => !path.includes('?') && matches(path))
+    .sort((a, b) => b.length - a.length)[0];
+  const isActive = (path: string) => path === activePath;
 
   const drawerContent = (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>

@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -37,6 +36,7 @@ import {
 } from '@mui/icons-material';
 import { qualityService, QualityCheck } from '@/lib/services/quality';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import QualityCheckForm from '@/components/manufacturing/QualityCheckForm';
 
 interface TabPanelProps {
@@ -63,6 +63,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function QualityChecksPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const [tabValue, setTabValue] = useState(0);
   const [qualityChecks, setQualityChecks] = useState<QualityCheck[]>([]);
   const [loading, setLoading] = useState(true);
@@ -74,13 +77,13 @@ export default function QualityChecksPage() {
   const [filterResult, setFilterResult] = useState<string>('all');
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadQualityChecks();
     }
   }, [user, filterStatus, filterResult]);
 
   const loadQualityChecks = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
 
     setLoading(true);
     try {
@@ -95,7 +98,7 @@ export default function QualityChecksPage() {
       }
 
       const { data, error } = await qualityService.getQualityChecks(
-        user.company_id,
+        sellerId,
         filters
       );
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * WhatsApp Business API Integration Service
  * 

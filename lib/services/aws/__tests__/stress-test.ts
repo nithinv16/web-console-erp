@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Stress Testing Script for AWS AI Services
  * 

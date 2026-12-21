@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Real NLP Engine using AWS Bedrock
  * 

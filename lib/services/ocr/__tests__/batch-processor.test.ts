@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Batch Processor Tests
  * 
@@ -146,13 +145,49 @@ describe('BatchProcessor', () => {
 
   describe('Provider Configuration', () => {
     it('should allow setting OCR provider', () => {
-      processor.setOCRProvider('google');
-      processor.setOCRProvider('azure');
-      processor.setOCRProvider('aws');
-      processor.setOCRProvider('tesseract');
-      processor.setOCRProvider('auto');
-      // No errors should be thrown
-      expect(true).toBe(true);
+      expect(() => {
+        processor.setOCRProvider('google');
+        processor.setOCRProvider('azure');
+        processor.setOCRProvider('aws');
+        processor.setOCRProvider('tesseract');
+        processor.setOCRProvider('auto');
+      }).not.toThrow();
+      expect((processor as any).ocrService.getOCRProvider()).toBe('auto');
+    });
+    it('should reject an unknown OCR provider', () => {
+      expect(() => processor.setOCRProvider('bogus' as any)).toThrow('Unknown OCR provider');
+    });
+  });
+
+  describe('Item processing', () => {
+    const item = { id: 'a', file: Buffer.from('img'), filename: 'a.jpg', source: 'web' as const };
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('reports a failed item (not a fake success) when OCR throws', async () => {
+      const ocr = (processor as any).ocrService;
+      ocr.extractFromFile = jest.fn().mockRejectedValue(new Error('provider down'));
+
+      const result = await processor.processBatch([item]);
+
+      expect(result).toMatchObject({ totalItems: 1, successCount: 0, failureCount: 1 });
+      expect(result.results[0]).toMatchObject({ id: 'a', success: false, error: 'provider down' });
+    });
+
+    it('extracts each item through the real InvoiceOCRService API', async () => {
+      const { InvoiceOCRService } = jest.requireActual('../invoice-ocr-service');
+      jest.spyOn(InvoiceOCRService.prototype, 'extractFromFile').mockResolvedValue({ invoiceNumber: 'X' } as any);
+      const fresh = new BatchProcessor({ maxConcurrency: 1, retryFailures: false, maxRetries: 0 });
+
+      const result = await fresh.processBatch([item]);
+      expect(result.successCount).toBe(1);
+      expect(result.results[0].data).toEqual({ invoiceNumber: 'X' });
+    });
+    it('fails the item with a clear error when no OCR provider is configured', async () => {
+      const fresh = new BatchProcessor({ maxConcurrency: 1, retryFailures: false, maxRetries: 0 });
+      const result = await fresh.processBatch([item]);
+      expect(result.failureCount).toBe(1);
+      expect(result.results[0].error).toMatch(/No OCR provider is configured/);
     });
   });
 });

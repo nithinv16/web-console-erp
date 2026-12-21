@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { SupabaseClient } from '@supabase/supabase-js'
 import { BaseService } from './base'
 import { Product, TrackingMethod } from '@/types/erp'
@@ -69,7 +70,7 @@ export class ProductService extends BaseService<ProductRow> {
       }
 
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,sku.ilike.%${filters.search}%,barcode.ilike.%${filters.search}%`)
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,sku.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,barcode.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
       }
 
       if (filters.min_price !== undefined) {
@@ -129,7 +130,7 @@ export class ProductService extends BaseService<ProductRow> {
           }
 
           if (filters.search) {
-            fallbackQuery = fallbackQuery.or(`name.ilike.%${filters.search}%,sku.ilike.%${filters.search}%`)
+            fallbackQuery = fallbackQuery.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,sku.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
           }
 
           if (filters.min_price !== undefined) {

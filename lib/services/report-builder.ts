@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Builder Service
  * 
@@ -12,13 +11,11 @@
  * Requirements: 11.6
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { escapeOrValue } from '@/lib/utils/postgrest';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 // ============================================================================
 // Types and Interfaces
@@ -514,7 +511,7 @@ export class ReportBuilderService {
         .eq('company_id', companyId);
 
       if (includePublic) {
-        query = query.or(`company_id.eq.${companyId},is_public.eq.true`);
+        query = query.or(`company_id.eq.${escapeOrValue(companyId)},is_public.eq.true`);
       }
 
       const { data, error } = await query.order('created_at', { ascending: false });

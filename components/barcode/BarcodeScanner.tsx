@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Box,
   Button,
@@ -10,7 +10,6 @@ import {
   DialogActions,
   Typography,
   Alert,
-  CircularProgress,
   IconButton,
   TextField,
   Stack
@@ -22,8 +21,7 @@ import {
   FlashlightOn,
   FlashlightOff
 } from '@mui/icons-material';
-import Webcam from 'react-webcam';
-import { BrowserMultiFormatReader, NotFoundException } from '@zxing/library';
+import { BrowserMultiFormatReader, NotFoundException, Result, Exception } from '@zxing/library';
 
 interface BarcodeScannerProps {
   open: boolean;
@@ -33,6 +31,22 @@ interface BarcodeScannerProps {
   allowManualEntry?: boolean;
 }
 
+/**
+ * Live barcode scanner.
+ *
+ * WHY THIS WAS REWRITTEN
+ *
+ * The previous version screenshotted the webcam every 500ms and ran
+ * `decodeFromImageElement` on each still. That decodes far worse than ZXing's native
+ * video decoder — a still frame is often motion-blurred or mid-focus — and the
+ * setInterval could stack calls when a decode ran longer than its period, so in
+ * practice it almost never auto-detected a barcode.
+ *
+ * This uses `decodeFromConstraints`, ZXing's continuous decoder that reads directly
+ * from a live <video> element and fires a callback the instant it recognises a code.
+ * That is the path the library is built around. react-webcam is dropped; we own the
+ * <video> element so torch and camera-flip can act on its MediaStream directly.
+ */
 export default function BarcodeScanner({
   open,
   onClose,
@@ -40,159 +54,148 @@ export default function BarcodeScanner({
   title = 'Scan Barcode',
   allowManualEntry = true
 }: BarcodeScannerProps) {
-  const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [scannedCode, setScannedCode] = useState<string>('');
+  const [ready, setReady] = useState(false);
   const [manualEntry, setManualEntry] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
   const [torchEnabled, setTorchEnabled] = useState(false);
-  
-  const webcamRef = useRef<Webcam>(null);
-  const codeReaderRef = useRef<BrowserMultiFormatReader | null>(null);
-  const scanIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const readerRef = useRef<BrowserMultiFormatReader | null>(null);
+  // Guards against a decode callback firing twice for the same session (the continuous
+  // decoder can emit rapid repeats) and against acting after the dialog has closed.
+  const handledRef = useRef(false);
+
+  const stopScanning = useCallback(() => {
+    if (readerRef.current) {
+      readerRef.current.reset(); // stops the decode loop and releases the camera stream
+      readerRef.current = null;
+    }
+  }, []);
+
+  const startScanning = useCallback(async () => {
+    if (manualEntry) return;
+    setError(null);
+    setReady(false);
+    handledRef.current = false;
+
+    const video = videoRef.current;
+    if (!video) return;
+
+    const reader = new BrowserMultiFormatReader();
+    readerRef.current = reader;
+
+    try {
+      await reader.decodeFromConstraints(
+        { audio: false, video: { facingMode } },
+        video,
+        // The callback runs once per frame. `result` is only defined on a successful
+        // read; the declared type says Result but at runtime it is undefined otherwise.
+        (result: Result | undefined, err?: Exception) => {
+          // A stream is attached by now, so the frame is live.
+          setReady(true);
+
+          if (result && !handledRef.current) {
+            handledRef.current = true;
+            const code = result.getText();
+
+            if (navigator.vibrate) navigator.vibrate(200);
+
+            // Stop the camera before bubbling up so the stream is released even if the
+            // parent unmounts this dialog synchronously.
+            stopScanning();
+            onScan(code);
+            handleCloseInternal();
+            return;
+          }
+
+          // NotFoundException fires on every frame without a barcode — normal, ignore.
+          if (err && !(err instanceof NotFoundException)) {
+            // Real decode errors (checksum/format) are also per-frame noise here;
+            // only log unexpected ones.
+            // eslint-disable-next-line no-console
+            console.debug('Barcode decode frame error:', err);
+          }
+        }
+      );
+    } catch (err: any) {
+      console.error('Camera error:', err);
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setError('Camera permission was denied. Allow camera access and try again.');
+      } else if (err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError') {
+        setError('No suitable camera was found on this device.');
+      } else {
+        setError('Failed to start the camera. Check that no other app is using it.');
+      }
+    }
+  }, [facingMode, manualEntry, onScan, stopScanning]);
+
+  // Restart the decoder whenever the dialog opens or the camera is flipped.
   useEffect(() => {
-    if (open) {
-      codeReaderRef.current = new BrowserMultiFormatReader();
+    if (open && !manualEntry) {
       startScanning();
     } else {
       stopScanning();
     }
-
     return () => {
       stopScanning();
     };
-  }, [open, facingMode]);
+  }, [open, facingMode, manualEntry, startScanning, stopScanning]);
 
-  const startScanning = () => {
-    setScanning(true);
-    setError(null);
-    setScannedCode('');
-
-    // Start continuous scanning
-    scanIntervalRef.current = setInterval(() => {
-      captureAndDecode();
-    }, 500); // Scan every 500ms
-  };
-
-  const stopScanning = () => {
-    setScanning(false);
-    
-    if (scanIntervalRef.current) {
-      clearInterval(scanIntervalRef.current);
-      scanIntervalRef.current = null;
-    }
-
-    if (codeReaderRef.current) {
-      codeReaderRef.current.reset();
-    }
-  };
-
-  const captureAndDecode = async () => {
-    if (!webcamRef.current || !codeReaderRef.current) return;
-
-    try {
-      const imageSrc = webcamRef.current.getScreenshot();
-      if (!imageSrc) return;
-
-      // Convert base64 to image element
-      const img = new Image();
-      img.src = imageSrc;
-
-      await new Promise((resolve) => {
-        img.onload = resolve;
-      });
-
-      // Decode barcode from image
-      const result = await codeReaderRef.current.decodeFromImageElement(img);
-      
-      if (result) {
-        const code = result.getText();
-        setScannedCode(code);
-        stopScanning();
-        
-        // Vibrate if supported
-        if (navigator.vibrate) {
-          navigator.vibrate(200);
-        }
-        
-        // Call onScan callback
-        onScan(code);
-        handleClose();
-      }
-    } catch (err) {
-      // Ignore NotFoundException - it just means no barcode was found in this frame
-      if (!(err instanceof NotFoundException)) {
-        console.error('Error decoding barcode:', err);
-      }
-    }
-  };
-
-  const handleClose = () => {
+  const handleCloseInternal = () => {
     stopScanning();
     setManualEntry(false);
     setManualCode('');
+    setTorchEnabled(false);
     setError(null);
     onClose();
   };
 
   const handleManualSubmit = () => {
     if (manualCode.trim()) {
+      stopScanning();
       onScan(manualCode.trim());
-      handleClose();
+      handleCloseInternal();
     }
   };
 
   const toggleCamera = () => {
-    setFacingMode(prev => prev === 'user' ? 'environment' : 'user');
+    setFacingMode(prev => (prev === 'user' ? 'environment' : 'user'));
   };
 
   const toggleTorch = async () => {
     try {
-      const stream = webcamRef.current?.stream;
-      if (stream) {
-        const track = stream.getVideoTracks()[0];
-        const capabilities = track.getCapabilities() as any;
-        
-        if (capabilities.torch) {
-          await track.applyConstraints({
-            advanced: [{ torch: !torchEnabled } as any]
-          });
-          setTorchEnabled(!torchEnabled);
-        } else {
-          setError('Flashlight not supported on this device');
-        }
+      const stream = videoRef.current?.srcObject as MediaStream | null;
+      const track = stream?.getVideoTracks()[0];
+      if (!track) return;
+
+      const capabilities = track.getCapabilities() as any;
+      if (!capabilities?.torch) {
+        setError('Flashlight is not supported on this camera.');
+        return;
       }
+
+      await track.applyConstraints({ advanced: [{ torch: !torchEnabled } as any] });
+      setTorchEnabled(!torchEnabled);
     } catch (err) {
       console.error('Error toggling torch:', err);
-      setError('Failed to toggle flashlight');
+      setError('Failed to toggle the flashlight.');
     }
-  };
-
-  const videoConstraints = {
-    facingMode,
-    width: { ideal: 1280 },
-    height: { ideal: 720 }
   };
 
   return (
     <Dialog
       open={open}
-      onClose={handleClose}
+      onClose={handleCloseInternal}
       maxWidth="sm"
       fullWidth
-      PaperProps={{
-        sx: {
-          bgcolor: 'background.paper',
-          backgroundImage: 'none'
-        }
-      }}
+      PaperProps={{ sx: { bgcolor: 'background.paper', backgroundImage: 'none' } }}
     >
       <DialogTitle>
         <Box display="flex" alignItems="center" justifyContent="space-between">
           <Typography variant="h6">{title}</Typography>
-          <IconButton onClick={handleClose} size="small">
+          <IconButton onClick={handleCloseInternal} size="small" aria-label="Close scanner">
             <Close />
           </IconButton>
         </Box>
@@ -218,25 +221,16 @@ export default function BarcodeScanner({
                 mb: 2
               }}
             >
-              <Webcam
-                ref={webcamRef}
-                audio={false}
-                screenshotFormat="image/jpeg"
-                videoConstraints={videoConstraints}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  objectFit: 'cover'
-                }}
-                onUserMediaError={(err) => {
-                  console.error('Camera error:', err);
-                  setError('Failed to access camera. Please check permissions.');
-                  setScanning(false);
-                }}
+              {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+              <video
+                ref={videoRef}
+                muted
+                playsInline
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
 
               {/* Scanning overlay */}
-              {scanning && (
+              {ready && !error && (
                 <Box
                   sx={{
                     position: 'absolute',
@@ -248,6 +242,7 @@ export default function BarcodeScanner({
                     border: '2px solid',
                     borderColor: 'primary.main',
                     borderRadius: 1,
+                    pointerEvents: 'none',
                     '&::before': {
                       content: '""',
                       position: 'absolute',
@@ -279,6 +274,7 @@ export default function BarcodeScanner({
               >
                 <IconButton
                   onClick={toggleCamera}
+                  aria-label="Switch camera"
                   sx={{
                     bgcolor: 'rgba(0, 0, 0, 0.5)',
                     color: 'white',
@@ -289,6 +285,7 @@ export default function BarcodeScanner({
                 </IconButton>
                 <IconButton
                   onClick={toggleTorch}
+                  aria-label="Toggle flashlight"
                   sx={{
                     bgcolor: 'rgba(0, 0, 0, 0.5)',
                     color: torchEnabled ? 'primary.main' : 'white',
@@ -301,15 +298,15 @@ export default function BarcodeScanner({
             </Box>
 
             <Typography variant="body2" color="text.secondary" align="center" sx={{ mb: 2 }}>
-              {scanning ? 'Position barcode within the frame' : 'Camera ready'}
+              {error
+                ? 'Camera unavailable'
+                : ready
+                  ? 'Position the barcode within the frame'
+                  : 'Starting camera…'}
             </Typography>
 
             {allowManualEntry && (
-              <Button
-                fullWidth
-                variant="outlined"
-                onClick={() => setManualEntry(true)}
-              >
+              <Button fullWidth variant="outlined" onClick={() => setManualEntry(true)}>
                 Enter Barcode Manually
               </Button>
             )}
@@ -321,10 +318,8 @@ export default function BarcodeScanner({
               label="Barcode"
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
-              onKeyPress={(e) => {
-                if (e.key === 'Enter') {
-                  handleManualSubmit();
-                }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleManualSubmit();
               }}
               autoFocus
               placeholder="Enter barcode number"
@@ -335,7 +330,6 @@ export default function BarcodeScanner({
               onClick={() => {
                 setManualEntry(false);
                 setManualCode('');
-                startScanning();
               }}
               startIcon={<CameraAlt />}
             >
@@ -346,13 +340,9 @@ export default function BarcodeScanner({
       </DialogContent>
 
       <DialogActions>
-        <Button onClick={handleClose}>Cancel</Button>
+        <Button onClick={handleCloseInternal}>Cancel</Button>
         {manualEntry && (
-          <Button
-            onClick={handleManualSubmit}
-            variant="contained"
-            disabled={!manualCode.trim()}
-          >
+          <Button onClick={handleManualSubmit} variant="contained" disabled={!manualCode.trim()}>
             Submit
           </Button>
         )}

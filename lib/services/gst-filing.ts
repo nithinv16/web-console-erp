@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * GST Filing Service
  * 
@@ -8,21 +7,29 @@
  * Requirements: 5.1-5.10
  */
 
-import { createClient } from '@supabase/supabase-js';
-import { ApiError, ErrorCode } from '@/lib/utils/errors';
-import { salesRegisterService } from './sales-register';
+import { createClient as createSessionClient } from '@/lib/supabase';
+import { ApiError, ErrorCode, NotConfiguredError } from '@/lib/utils/errors';
+import { todayIST, istDateParts, formatYMD, daysBetweenYMD } from '@/lib/utils/date-ist';
 import type { Database } from '@/types/database';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
+
+/** B2C inter-state invoices above this go to GSTR-1 B2CL (₹1 lakh from 1 Aug 2024). */
+const B2CL_INVOICE_LIMIT = 100000;
 
 // =====================================================
 // TYPE DEFINITIONS
 // =====================================================
 
-export type FilingStatus = 'draft' | 'under_review' | 'filed' | 'rejected';
+/**
+ * 'filed' (set by approveReturn) means CA-APPROVED, ready to file; the return is actually
+ * filed on the portal once acknowledgement_number (ARN) is recorded. 'approved' is accepted
+ * as the same state (gst_returns CHECK allows both).
+ */
+export type FilingStatus = 'draft' | 'under_review' | 'approved' | 'filed' | 'rejected';
+
+/** Statuses meaning "approved by the CA" (see FilingStatus). */
+const APPROVED_STATUSES: readonly FilingStatus[] = ['filed', 'approved'];
 export type ReturnType = 'GSTR1' | 'GSTR2A' | 'GSTR2B' | 'GSTR3B' | 'GSTR9' | 'GSTR9C';
 
 export interface GSTReturn {
@@ -355,6 +362,58 @@ export interface ITCMismatchAlert {
 
 export class GSTFilingService {
   /**
+   * The seller's GST identity (seller_details). The deployed schema has no `companies`
+   * table: the tenant is the seller, and `companyId` throughout this service is the
+   * seller's auth user id.
+   */
+  private async getSellerProfile(sellerId: string): Promise<{
+    gstin: string;
+    legal_name: string;
+    trade_name: string;
+    state_code: string | null;
+  }> {
+    const { data, error } = await supabase
+      .from('seller_details')
+      .select('business_name, owner_name, gst_number')
+      .eq('user_id', sellerId)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    const gstin = String(data?.gst_number || '').trim().toUpperCase();
+    return {
+      gstin,
+      legal_name: data?.business_name || data?.owner_name || '',
+      trade_name: data?.business_name || '',
+      state_code: /^[0-9]{2}/.test(gstin) ? gstin.slice(0, 2) : null,
+    };
+  }
+
+  /**
+   * Every issued (non-draft) sales document of the seller dated within the tax period,
+   * with its lines and customer. One read feeds every GSTR-1 table.
+   */
+  private async loadOutwardDocuments(sellerId: string, taxPeriod: string): Promise<any[]> {
+    const { data, error } = await supabase
+      .from('invoices')
+      .select(`
+        *,
+        customers:customer_id(business_name, gst_number, state_code),
+        invoice_items(*)
+      `)
+      .eq('seller_id', sellerId)
+      .eq('invoice_type', 'sales')
+      .neq('status', 'draft')
+      .gte('invoice_date', taxPeriod)
+      .lt('invoice_date', this.getNextMonth(taxPeriod))
+      .order('invoice_date')
+      .order('invoice_number');
+
+    if (error) throw error;
+    return data || [];
+  }
+
+  /**
    * Prepare GSTR-1 return
    * Requirement 5.1: Auto-prepare GSTR-1 by 10th of every month
    */
@@ -372,59 +431,32 @@ export class GSTFilingService {
         );
       }
 
-      // Get company details
-      const { data: company, error: companyError } = await supabase
-        .from('companies')
-        .select('*')
-        .eq('id', companyId)
-        .single();
+      const seller = await this.getSellerProfile(companyId);
+      const documents = await this.loadOutwardDocuments(companyId, taxPeriod);
+      // Cancelled invoices are reported only in the document summary; credit notes go to
+      // CDNR/CDNUR, which this preparer does not build yet (see amendments).
+      const issued = documents.filter(d => d.status !== 'cancelled' && !d.reverses_invoice_id);
 
-      if (companyError) throw companyError;
-
-      // Get B2B invoices
-      const b2bEntries = await this.prepareGSTR1B2BEntries(companyId, taxPeriod);
-
-      // Get B2C Large invoices (>2.5 lakh)
-      const b2clEntries = await this.prepareGSTR1B2CLEntries(companyId, taxPeriod);
-
-      // Get B2C Small invoices
-      const b2csEntries = await this.prepareGSTR1B2CSEntries(companyId, taxPeriod);
-
-      // Get export invoices
+      const b2bEntries = this.prepareGSTR1B2BEntries(issued);
+      const b2clEntries = this.prepareGSTR1B2CLEntries(issued, seller.state_code);
+      const b2csEntries = this.prepareGSTR1B2CSEntries(issued, seller.state_code);
       const exportEntries = await this.prepareGSTR1ExportEntries(companyId, taxPeriod);
-
-      // Get amendments (credit notes, debit notes)
       const amendments = await this.prepareGSTR1Amendments(companyId, taxPeriod);
-
-      // Get HSN summary
-      const hsnSummary = await salesRegisterService.getGSTR1HSNSummary(companyId, taxPeriod);
-
-      // Get document summary
-      const documentSummary = await this.prepareGSTR1DocumentSummary(companyId, taxPeriod);
+      const hsnSummary = this.prepareGSTR1HSNSummary(issued);
+      const documentSummary = this.prepareGSTR1DocumentSummary(documents);
 
       // Prepare GSTR-1 data
       const gstr1Data: GSTR1Data = {
-        gstin: company.gstin,
+        gstin: seller.gstin,
         tax_period: taxPeriod,
-        legal_name: company.legal_name,
-        trade_name: company.trade_name,
+        legal_name: seller.legal_name,
+        trade_name: seller.trade_name,
         b2b: b2bEntries,
         b2cl: b2clEntries,
         b2cs: b2csEntries,
         exports: exportEntries,
         amendments: amendments,
-        hsn_summary: hsnSummary.map(h => ({
-          hsn_code: h.hsn_code,
-          description: h.hsn_description,
-          uqc: h.uqc,
-          total_quantity: h.total_quantity,
-          total_value: h.taxable_value + h.total_tax,
-          taxable_value: h.taxable_value,
-          integrated_tax: 0, // Will be calculated based on supply type
-          central_tax: 0,
-          state_tax: 0,
-          cess_amount: 0,
-        })),
+        hsn_summary: hsnSummary,
         document_summary: documentSummary,
       };
 
@@ -443,18 +475,18 @@ export class GSTFilingService {
       };
 
       if (existing) {
-        // Update existing return
         const { data, error } = await supabase
           .from('gst_returns')
           .update(returnData)
           .eq('id', existing.id)
+          .eq('company_id', companyId)
+          .eq('status', 'draft')
           .select()
           .single();
 
         if (error) throw error;
         return data as GSTReturn;
       } else {
-        // Create new return
         const { data, error } = await supabase
           .from('gst_returns')
           .insert(returnData)
@@ -465,170 +497,111 @@ export class GSTFilingService {
         return data as GSTReturn;
       }
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error preparing GSTR-1:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to prepare GSTR-1', { error });
     }
   }
 
-  /**
-   * Prepare B2B entries for GSTR-1
-   */
-  private async prepareGSTR1B2BEntries(
-    companyId: string,
-    taxPeriod: string
-  ): Promise<GSTR1B2BEntry[]> {
-    // Get B2B invoices from sales register
-    const { data: invoices, error } = await supabase
-      .from('invoices')
-      .select(`
-        *,
-        customers!inner(gstin, name, state_code),
-        invoice_items(
-          *,
-          products(hsn_code, description, uqc)
-        )
-      `)
-      .eq('company_id', companyId)
-      .eq('customer_type', 'B2B')
-      .gte('invoice_date', taxPeriod)
-      .lt('invoice_date', this.getNextMonth(taxPeriod))
-      .eq('status', 'posted')
-      .order('invoice_date');
+  private customerGstin(invoice: any): string {
+    return String(invoice.buyer_gstin || invoice.customers?.gst_number || '').trim().toUpperCase();
+  }
 
-    if (error) throw error;
+  private placeOfSupply(invoice: any): string {
+    return String(
+      invoice.place_of_supply || invoice.customers?.state_code || this.customerGstin(invoice).slice(0, 2) || ''
+    );
+  }
 
-    // Group by customer GSTIN
-    const groupedByCustomer = new Map<string, any[]>();
-    invoices.forEach(invoice => {
-      const gstin = invoice.customers.gstin;
-      if (!groupedByCustomer.has(gstin)) {
-        groupedByCustomer.set(gstin, []);
-      }
-      groupedByCustomer.get(gstin)!.push(invoice);
-    });
+  private isB2B(invoice: any): boolean {
+    return invoice.supply_segment === 'b2b' || (!invoice.supply_segment && !!this.customerGstin(invoice));
+  }
 
-    // Convert to GSTR-1 B2B format
-    const b2bEntries: GSTR1B2BEntry[] = [];
-    groupedByCustomer.forEach((invoices, gstin) => {
-      invoices.forEach(invoice => {
-        b2bEntries.push({
-          customer_gstin: gstin,
-          customer_name: invoice.customers.name,
-          invoice_number: invoice.invoice_number,
-          invoice_date: invoice.invoice_date,
-          invoice_value: invoice.total_amount,
-          place_of_supply: invoice.customers.state_code,
-          reverse_charge: invoice.reverse_charge || false,
-          invoice_type: 'R', // Regular
-          items: invoice.invoice_items.map((item: any) => ({
-            hsn_code: item.products.hsn_code,
-            description: item.products.description,
-            quantity: item.quantity,
-            uqc: item.products.uqc,
-            taxable_value: item.taxable_amount,
-            tax_rate: item.tax_rate,
-            cgst_amount: item.cgst_amount,
-            sgst_amount: item.sgst_amount,
-            igst_amount: item.igst_amount,
-            cess_amount: item.cess_amount || 0,
-          })),
-        });
-      });
-    });
-
-    return b2bEntries;
+  /** B2C invoice reported invoice-wise in B2CL: inter-state and above ₹1 lakh. */
+  private isB2CL(invoice: any, sellerState: string | null): boolean {
+    if (this.isB2B(invoice) || invoice.supply_segment === 'export' || invoice.supply_segment === 'sez') {
+      return false;
+    }
+    const pos = this.placeOfSupply(invoice);
+    const interstate = Number(invoice.igst_amount || 0) > 0 || (!!sellerState && !!pos && pos !== sellerState);
+    return interstate && Number(invoice.total_amount || 0) > B2CL_INVOICE_LIMIT;
   }
 
   /**
-   * Prepare B2C Large entries for GSTR-1 (invoices > 2.5 lakh)
+   * B2B entries for GSTR-1 (registered recipients, invoice-wise)
    */
-  private async prepareGSTR1B2CLEntries(
-    companyId: string,
-    taxPeriod: string
-  ): Promise<GSTR1B2CLEntry[]> {
-    const { data: invoices, error } = await supabase
-      .from('invoices')
-      .select(`
-        *,
-        customers!inner(state_code)
-      `)
-      .eq('company_id', companyId)
-      .eq('customer_type', 'B2C')
-      .gte('invoice_date', taxPeriod)
-      .lt('invoice_date', this.getNextMonth(taxPeriod))
-      .gt('total_amount', 250000) // > 2.5 lakh
-      .eq('status', 'posted');
-
-    if (error) throw error;
-
-    // Group by place of supply
-    const groupedByState = new Map<string, any[]>();
-    invoices.forEach(invoice => {
-      const state = invoice.customers.state_code;
-      if (!groupedByState.has(state)) {
-        groupedByState.set(state, []);
-      }
-      groupedByState.get(state)!.push(invoice);
-    });
-
-    // Aggregate by state
-    const b2clEntries: GSTR1B2CLEntry[] = [];
-    groupedByState.forEach((invoices, state) => {
-      const totalValue = invoices.reduce((sum, inv) => sum + inv.total_amount, 0);
-      const taxableValue = invoices.reduce((sum, inv) => sum + inv.subtotal, 0);
-      const igstAmount = invoices.reduce((sum, inv) => sum + (inv.igst_amount || 0), 0);
-      const cessAmount = invoices.reduce((sum, inv) => sum + (inv.cess_amount || 0), 0);
-
-      b2clEntries.push({
-        place_of_supply: state,
-        invoice_value: totalValue,
-        taxable_value: taxableValue,
-        igst_amount: igstAmount,
-        cess_amount: cessAmount,
-      });
-    });
-
-    return b2clEntries;
+  private prepareGSTR1B2BEntries(invoices: any[]): GSTR1B2BEntry[] {
+    return invoices
+      .filter(invoice => this.isB2B(invoice))
+      .map(invoice => ({
+        customer_gstin: this.customerGstin(invoice),
+        customer_name: invoice.buyer_name || invoice.customers?.business_name || '',
+        invoice_number: invoice.invoice_number,
+        invoice_date: invoice.invoice_date,
+        invoice_value: Number(invoice.total_amount || 0),
+        place_of_supply: this.placeOfSupply(invoice),
+        reverse_charge: Boolean(invoice.reverse_charge),
+        invoice_type: 'R', // Regular
+        items: (invoice.invoice_items || []).map((item: any) => ({
+          hsn_code: item.hsn_code || '',
+          description: item.description || '',
+          quantity: Number(item.quantity || 0),
+          uqc: item.unit || '',
+          taxable_value: Number(item.taxable_amount || 0),
+          tax_rate: Number(item.tax_rate || 0),
+          cgst_amount: Number(item.cgst_amount || 0),
+          sgst_amount: Number(item.sgst_amount || 0),
+          igst_amount: Number(item.igst_amount || 0),
+          cess_amount: Number(item.cess_amount || 0),
+        })),
+      }));
   }
 
   /**
-   * Prepare B2C Small entries for GSTR-1 (invoices <= 2.5 lakh)
+   * B2C Large entries for GSTR-1: inter-state B2C invoices above ₹1 lakh
+   * (CGST Notification 12/2024; ₹2.5 lakh before 1 Aug 2024), totalled by place of supply.
    */
-  private async prepareGSTR1B2CSEntries(
-    companyId: string,
-    taxPeriod: string
-  ): Promise<GSTR1B2CSEntry[]> {
-    const { data: invoices, error } = await supabase
-      .from('invoices')
-      .select(`
-        *,
-        customers!inner(state_code)
-      `)
-      .eq('company_id', companyId)
-      .eq('customer_type', 'B2C')
-      .gte('invoice_date', taxPeriod)
-      .lt('invoice_date', this.getNextMonth(taxPeriod))
-      .lte('total_amount', 250000) // <= 2.5 lakh
-      .eq('status', 'posted');
+  private prepareGSTR1B2CLEntries(invoices: any[], sellerState: string | null): GSTR1B2CLEntry[] {
+    const byState = new Map<string, GSTR1B2CLEntry>();
+    invoices
+      .filter(invoice => this.isB2CL(invoice, sellerState))
+      .forEach(invoice => {
+        const state = this.placeOfSupply(invoice);
+        const entry = byState.get(state) ?? {
+          place_of_supply: state,
+          invoice_value: 0,
+          taxable_value: 0,
+          igst_amount: 0,
+          cess_amount: 0,
+        };
+        entry.invoice_value += Number(invoice.total_amount || 0);
+        entry.taxable_value += Number(invoice.taxable_amount ?? invoice.subtotal ?? 0);
+        entry.igst_amount += Number(invoice.igst_amount || 0);
+        entry.cess_amount += Number(invoice.cess_amount || 0);
+        byState.set(state, entry);
+      });
+    return Array.from(byState.values());
+  }
 
-    if (error) throw error;
-
-    // Get company state for determining supply type
-    const { data: company } = await supabase
-      .from('companies')
-      .select('state_code')
-      .eq('id', companyId)
-      .single();
-
-    // Group by place of supply and supply type
+  /**
+   * B2C Small entries for GSTR-1: every other B2C invoice, by place of supply and
+   * intra/inter-state.
+   */
+  private prepareGSTR1B2CSEntries(invoices: any[], sellerState: string | null): GSTR1B2CSEntry[] {
     const groupedEntries = new Map<string, GSTR1B2CSEntry>();
-    invoices.forEach(invoice => {
-      const state = invoice.customers.state_code;
-      const supplyType = state === company?.state_code ? 'INTRA' : 'INTER';
-      const key = `${state}-${supplyType}`;
-
-      if (!groupedEntries.has(key)) {
-        groupedEntries.set(key, {
+    invoices
+      .filter(invoice =>
+        !this.isB2B(invoice) &&
+        invoice.supply_segment !== 'export' &&
+        invoice.supply_segment !== 'sez' &&
+        !this.isB2CL(invoice, sellerState))
+      .forEach(invoice => {
+        const state = this.placeOfSupply(invoice);
+        const supplyType = Number(invoice.igst_amount || 0) > 0 || (!!sellerState && state !== sellerState)
+          ? 'INTER'
+          : 'INTRA';
+        const key = `${state}-${supplyType}`;
+        const entry = groupedEntries.get(key) ?? {
           place_of_supply: state,
           supply_type: supplyType,
           taxable_value: 0,
@@ -636,18 +609,48 @@ export class GSTFilingService {
           sgst_amount: 0,
           igst_amount: 0,
           cess_amount: 0,
-        });
-      }
-
-      const entry = groupedEntries.get(key)!;
-      entry.taxable_value += invoice.subtotal;
-      entry.cgst_amount += invoice.cgst_amount || 0;
-      entry.sgst_amount += invoice.sgst_amount || 0;
-      entry.igst_amount += invoice.igst_amount || 0;
-      entry.cess_amount += invoice.cess_amount || 0;
-    });
-
+        };
+        entry.taxable_value += Number(invoice.taxable_amount ?? invoice.subtotal ?? 0);
+        entry.cgst_amount += Number(invoice.cgst_amount || 0);
+        entry.sgst_amount += Number(invoice.sgst_amount || 0);
+        entry.igst_amount += Number(invoice.igst_amount || 0);
+        entry.cess_amount += Number(invoice.cess_amount || 0);
+        groupedEntries.set(key, entry);
+      });
     return Array.from(groupedEntries.values());
+  }
+
+  /** HSN-wise summary (GSTR-1 table 12) from the issued invoices' lines. */
+  private prepareGSTR1HSNSummary(invoices: any[]): GSTR1HSNSummary[] {
+    const byHsn = new Map<string, GSTR1HSNSummary>();
+    for (const invoice of invoices) {
+      for (const item of invoice.invoice_items || []) {
+        const hsn = String(item.hsn_code || '').trim();
+        const uqc = String(item.unit || 'OTH').toUpperCase();
+        const key = `${hsn}|${uqc}|${Number(item.tax_rate || 0)}`;
+        const entry = byHsn.get(key) ?? {
+          hsn_code: hsn,
+          description: item.description || '',
+          uqc,
+          total_quantity: 0,
+          total_value: 0,
+          taxable_value: 0,
+          integrated_tax: 0,
+          central_tax: 0,
+          state_tax: 0,
+          cess_amount: 0,
+        };
+        entry.total_quantity += Number(item.quantity || 0);
+        entry.total_value += Number(item.total_amount || 0);
+        entry.taxable_value += Number(item.taxable_amount || 0);
+        entry.integrated_tax += Number(item.igst_amount || 0);
+        entry.central_tax += Number(item.cgst_amount || 0);
+        entry.state_tax += Number(item.sgst_amount || 0);
+        entry.cess_amount += Number(item.cess_amount || 0);
+        byHsn.set(key, entry);
+      }
+    }
+    return Array.from(byHsn.values()).sort((a, b) => a.hsn_code.localeCompare(b.hsn_code));
   }
 
   /**
@@ -675,33 +678,20 @@ export class GSTFilingService {
   }
 
   /**
-   * Prepare document summary for GSTR-1
+   * Document summary for GSTR-1 (table 13): issued, cancelled and credit notes.
    */
-  private async prepareGSTR1DocumentSummary(
-    companyId: string,
-    taxPeriod: string
-  ): Promise<GSTR1DocumentSummary> {
-    const { data: invoices, error } = await supabase
-      .from('invoices')
-      .select('invoice_number, status')
-      .eq('company_id', companyId)
-      .gte('invoice_date', taxPeriod)
-      .lt('invoice_date', this.getNextMonth(taxPeriod))
-      .order('invoice_number');
-
-    if (error) throw error;
-
-    const totalInvoices = invoices.filter(i => i.status === 'posted').length;
-    const cancelledInvoices = invoices.filter(i => i.status === 'cancelled').length;
+  private prepareGSTR1DocumentSummary(documents: any[]): GSTR1DocumentSummary {
+    const invoices = documents.filter(d => !d.reverses_invoice_id);
+    const numbers = invoices.map(d => String(d.invoice_number)).sort();
 
     return {
-      total_invoices: totalInvoices,
-      total_cancelled_invoices: cancelledInvoices,
-      total_credit_notes: 0, // Would be tracked separately
-      total_debit_notes: 0, // Would be tracked separately
+      total_invoices: invoices.filter(i => i.status !== 'cancelled').length,
+      total_cancelled_invoices: invoices.filter(i => i.status === 'cancelled').length,
+      total_credit_notes: documents.filter(d => !!d.reverses_invoice_id && d.status !== 'cancelled').length,
+      total_debit_notes: 0, // Debit notes are not issued by this app
       invoice_number_range: {
-        from: invoices[0]?.invoice_number || '',
-        to: invoices[invoices.length - 1]?.invoice_number || '',
+        from: numbers[0] || '',
+        to: numbers[numbers.length - 1] || '',
       },
     };
   }
@@ -763,43 +753,91 @@ export class GSTFilingService {
   }
 
   /**
-   * Fetch GSTR-2A data from GST portal
-   * Requirement 5.2: Fetch GSTR-2A from GST portal
+   * Purchase-side GST data for the period, from the GSTR-2B (preferred: it is the ITC
+   * statement under Rule 36(4)) or GSTR-2A JSON the seller uploaded from gst.gov.in
+   * (POST /api/gst-reconciliation/gstr-upload → gstr_cache). There is no GSP integration,
+   * so NOT_CONFIGURED is thrown only when nothing was uploaded for the period.
    */
   async fetchGSTR2A(
     companyId: string,
     taxPeriod: string
   ): Promise<GSTR2AData> {
-    try {
-      // In production, this would call the GST portal API
-      // For now, we'll return a mock structure
-      // This requires GST portal credentials and API integration
+    const { data: rows, error } = await supabase
+      .from('gstr_cache')
+      .select('gstr_type, entries, fetched_at')
+      .eq('company_id', companyId)
+      .eq('tax_period', taxPeriod)
+      .in('gstr_type', ['GSTR2B', 'GSTR2A']);
 
-      const { data: company } = await supabase
-        .from('companies')
-        .select('gstin')
-        .eq('id', companyId)
-        .single();
-
-      // TODO: Implement actual GST portal API call
-      // const gstr2aData = await gstPortalClient.fetchGSTR2A(company.gstin, taxPeriod);
-
-      // For now, return empty structure
-      return {
-        gstin: company?.gstin || '',
-        tax_period: taxPeriod,
-        b2b: [],
-        b2ba: [],
-        cdn: [],
-        cdna: [],
-        isd: [],
-        impg: [],
-        imps: [],
-      };
-    } catch (error) {
-      console.error('Error fetching GSTR-2A:', error);
-      throw new ApiError(ErrorCode.EXTERNAL_API_ERROR, 'Failed to fetch GSTR-2A from GST portal', { error });
+    if (error) {
+      console.error('Error reading uploaded GSTR-2A/2B:', error);
+      throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to read uploaded GSTR-2A/2B data', { error });
     }
+
+    const row = (rows || []).find((r: any) => r.gstr_type === 'GSTR2B')
+      ?? (rows || []).find((r: any) => r.gstr_type === 'GSTR2A');
+
+    if (!row) {
+      throw new NotConfiguredError(
+        `No GSTR-2A/2B uploaded for ${taxPeriod.slice(0, 7)}. Download the GSTR-2B (or GSTR-2A) JSON for this period from gst.gov.in and upload it under GST reconciliation.`,
+        { taxPeriod, integration: 'gstr_upload' }
+      );
+    }
+
+    const entries: any[] = Array.isArray(row.entries) ? row.entries : [];
+    const toItems = (items: any[] = [], abs = false) => items.map((i: any) => {
+      const v = (n: unknown) => (abs ? Math.abs(Number(n || 0)) : Number(n || 0));
+      return {
+        hsn_code: i.hsnCode || '',
+        taxable_value: v(i.taxableValue),
+        tax_rate: Number(i.taxRate || 0),
+        igst_amount: v(i.igstAmount),
+        cgst_amount: v(i.cgstAmount),
+        sgst_amount: v(i.sgstAmount),
+        cess_amount: v(i.cessAmount),
+      };
+    });
+
+    let gstin = '';
+    try {
+      gstin = (await this.getSellerProfile(companyId)).gstin;
+    } catch {
+      gstin = '';
+    }
+
+    return {
+      gstin,
+      tax_period: taxPeriod,
+      b2b: entries
+        .filter(e => !e.documentType || e.documentType === 'invoice')
+        .map(e => ({
+          supplier_gstin: e.supplierGstin,
+          supplier_name: e.supplierName || '',
+          invoice_number: e.invoiceNumber,
+          invoice_date: e.invoiceDate,
+          invoice_value: Number(e.invoiceValue || 0),
+          place_of_supply: e.placeOfSupply || '',
+          reverse_charge: Boolean(e.reverseCharge),
+          itc_available: e.itcAvailable !== false,
+          reason_for_ineligibility: e.reasonForIneligibility,
+          items: toItems(e.items),
+        })),
+      b2ba: [],
+      cdn: entries
+        .filter(e => e.documentType === 'credit_note' || e.documentType === 'debit_note')
+        .map(e => ({
+          supplier_gstin: e.supplierGstin,
+          note_number: e.invoiceNumber,
+          note_date: e.invoiceDate,
+          note_type: e.documentType === 'credit_note' ? 'C' : 'D',
+          note_value: Math.abs(Number(e.invoiceValue || 0)),
+          items: toItems(e.items, true),
+        })),
+      cdna: [],
+      isd: [],
+      impg: [],
+      imps: [],
+    };
   }
 
   /**
@@ -814,19 +852,30 @@ export class GSTFilingService {
       // Fetch GSTR-2A data
       const gstr2aData = await this.fetchGSTR2A(companyId, taxPeriod);
 
-      // Get purchase invoices for the period
-      const { data: purchaseInvoices, error } = await supabase
-        .from('purchase_orders')
+      // Purchase bills for the period: invoices with invoice_type 'purchase', keyed on
+      // seller_id (purchase_orders has no GST split and no company_id).
+      const { data: rawPurchases, error } = await supabase
+        .from('invoices')
         .select(`
           *,
-          suppliers!inner(gstin, name)
+          suppliers:supplier_id(name, gst_number)
         `)
-        .eq('company_id', companyId)
-        .gte('order_date', taxPeriod)
-        .lt('order_date', this.getNextMonth(taxPeriod))
-        .eq('status', 'received');
+        .eq('seller_id', companyId)
+        .eq('invoice_type', 'purchase')
+        .is('reverses_invoice_id', null)
+        .not('status', 'in', '(draft,cancelled)')
+        .gte('invoice_date', taxPeriod)
+        .lt('invoice_date', this.getNextMonth(taxPeriod));
 
       if (error) throw error;
+
+      const purchaseInvoices = (rawPurchases || []).map((invoice: any) => ({
+        ...invoice,
+        suppliers: {
+          name: invoice.suppliers?.name || '',
+          gstin: String(invoice.suppliers?.gst_number || '').trim().toUpperCase(),
+        },
+      }));
 
       const matched: ReconciliationMatch[] = [];
       const mismatches: ReconciliationMismatch[] = [];
@@ -916,6 +965,7 @@ export class GSTFilingService {
         summary,
       };
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error reconciling GSTR-2A:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to reconcile GSTR-2A', { error });
     }
@@ -930,12 +980,7 @@ export class GSTFilingService {
     taxPeriod: string
   ): Promise<GSTReturn> {
     try {
-      // Get company details
-      const { data: company } = await supabase
-        .from('companies')
-        .select('*')
-        .eq('id', companyId)
-        .single();
+      const company = await this.getSellerProfile(companyId);
 
       // Get outward supplies (from GSTR-1)
       const gstr1 = await this.getReturn(companyId, 'GSTR1', taxPeriod);
@@ -977,8 +1022,20 @@ export class GSTFilingService {
         });
       }
 
-      // Get eligible ITC from reconciliation
-      const reconciliation = await this.reconcileGSTR2A(companyId, taxPeriod);
+      // Get eligible ITC from reconciliation. GSTR-2A is unavailable while
+      // the GST portal is not integrated: ITC is then left at zero and a
+      // validation warning tells the preparer to enter it manually.
+      let reconciliation: ReconciliationResult | null = null;
+      let itcUnavailableReason: string | null = null;
+      try {
+        reconciliation = await this.reconcileGSTR2A(companyId, taxPeriod);
+      } catch (reconError) {
+        if (reconError instanceof ApiError && reconError.code === ErrorCode.NOT_CONFIGURED) {
+          itcUnavailableReason = reconError.message;
+        } else {
+          throw reconError;
+        }
+      }
       
       // Calculate eligible ITC
       const eligibleITC = {
@@ -1009,7 +1066,7 @@ export class GSTFilingService {
       };
 
       // For now, put all ITC in inputs category
-      reconciliation.matched.forEach(match => {
+      (reconciliation?.matched ?? []).forEach(match => {
         match.gstr2a_entry.items.forEach(item => {
           eligibleITC.inputs.integrated_tax += item.igst_amount;
           eligibleITC.inputs.central_tax += item.cgst_amount;
@@ -1059,6 +1116,13 @@ export class GSTFilingService {
 
       // Validate GSTR-3B data
       const validationErrors = await this.validateGSTR3B(gstr3bData);
+      if (itcUnavailableReason) {
+        validationErrors.push({
+          field: 'eligible_itc',
+          message: `Eligible ITC was not computed (${itcUnavailableReason}). Enter ITC from GSTR-2B manually before filing.`,
+          severity: 'warning',
+        });
+      }
 
       // Create or update return
       const returnData = {
@@ -1072,12 +1136,20 @@ export class GSTFilingService {
       };
 
       const existing = await this.getReturn(companyId, 'GSTR3B', taxPeriod);
+      if (existing && existing.status !== 'draft') {
+        throw new ApiError(
+          ErrorCode.VALIDATION_ERROR,
+          `GSTR-3B for ${taxPeriod} already exists with status: ${existing.status}`
+        );
+      }
 
       if (existing) {
         const { data, error } = await supabase
           .from('gst_returns')
           .update(returnData)
           .eq('id', existing.id)
+          .eq('company_id', companyId)
+          .eq('status', 'draft')
           .select()
           .single();
 
@@ -1094,6 +1166,7 @@ export class GSTFilingService {
         return data as GSTReturn;
       }
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error preparing GSTR-3B:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to prepare GSTR-3B', { error });
     }
@@ -1151,8 +1224,8 @@ export class GSTFilingService {
     userId: string
   ): Promise<GSTReturn> {
     try {
-      // Get the return
-      const gstReturn = await this.getReturnById(returnId);
+      // Only the owner (seller = userId) may submit their return.
+      const gstReturn = await this.getReturnById(returnId, { companyId: userId });
 
       if (gstReturn.status !== 'draft') {
         throw new ApiError(
@@ -1185,6 +1258,8 @@ export class GSTFilingService {
           updated_at: new Date().toISOString(),
         })
         .eq('id', returnId)
+        .eq('company_id', userId)
+        .eq('status', 'draft')
         .select()
         .single();
 
@@ -1205,6 +1280,7 @@ export class GSTFilingService {
 
       return data as GSTReturn;
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error submitting for CA review:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to submit for CA review', { error });
     }
@@ -1223,6 +1299,7 @@ export class GSTFilingService {
       const { data, error } = await supabase
         .from('gst_returns')
         .update({
+          // 'filed' = approved by the CA (see FilingStatus); the ARN records real filing.
           status: 'filed',
           ca_comments: comments,
           ca_approved_date: new Date().toISOString(),
@@ -1230,10 +1307,15 @@ export class GSTFilingService {
         })
         .eq('id', returnId)
         .eq('ca_id', caId)
+        .neq('company_id', caId)
+        .eq('status', 'under_review')
         .select()
-        .single();
+        .maybeSingle();
 
       if (error) throw error;
+      if (!data) {
+        throw new ApiError(ErrorCode.NOT_FOUND, 'No return under review is assigned to you with this id');
+      }
 
       // Update filing task
       await supabase
@@ -1246,6 +1328,7 @@ export class GSTFilingService {
 
       return data as GSTReturn;
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error approving return:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to approve return', { error });
     }
@@ -1271,10 +1354,15 @@ export class GSTFilingService {
         })
         .eq('id', returnId)
         .eq('ca_id', caId)
+        .neq('company_id', caId)
+        .eq('status', 'under_review')
         .select()
-        .single();
+        .maybeSingle();
 
       if (error) throw error;
+      if (!data) {
+        throw new ApiError(ErrorCode.NOT_FOUND, 'No return under review is assigned to you with this id');
+      }
 
       // Update filing task
       await supabase
@@ -1287,6 +1375,7 @@ export class GSTFilingService {
 
       return data as GSTReturn;
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error rejecting return:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to reject return', { error });
     }
@@ -1298,40 +1387,84 @@ export class GSTFilingService {
    */
   async fileReturn(
     returnId: string,
-    otp: string
+    _otp: string
   ): Promise<GSTReturn> {
-    try {
-      const gstReturn = await this.getReturnById(returnId);
+    // Filing through the GST portal (GSP/ASP API with EVC/DSC) is not
+    // integrated. Never write an acknowledgement or filed_date here.
+    throw new NotConfiguredError(
+      'GST portal filing is not integrated; file the return on gst.gov.in and record the ARN manually',
+      { returnId, integration: 'gst_portal' }
+    );
+  }
 
-      if (gstReturn.status !== 'filed') {
-        throw new ApiError(
-          ErrorCode.VALIDATION_ERROR,
-          'Return must be approved before filing'
-        );
-      }
-
-      // TODO: Implement actual GST portal filing
-      // const result = await gstPortalClient.fileReturn(gstReturn.return_data, otp);
-
-      // For now, just update the status
-      const { data, error } = await supabase
-        .from('gst_returns')
-        .update({
-          filed_date: new Date().toISOString(),
-          acknowledgement_number: `ACK${Date.now()}`, // Mock acknowledgement
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', returnId)
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      return data as GSTReturn;
-    } catch (error) {
-      console.error('Error filing return:', error);
-      throw new ApiError(ErrorCode.EXTERNAL_API_ERROR, 'Failed to file return on GST portal', { error });
+  /**
+   * Record a return that was filed manually on gst.gov.in.
+   * The ARN (Acknowledgement Reference Number) is 15 characters: two
+   * letters, a two-digit state code, then 11 alphanumerics.
+   */
+  async recordManualFiling(
+    returnId: string,
+    arn: string,
+    filedDate: string,
+    companyId?: string
+  ): Promise<GSTReturn> {
+    const normalizedArn = String(arn ?? '').toUpperCase().replace(/\s+/g, '');
+    if (!GSTFilingService.isValidARN(normalizedArn)) {
+      throw new ApiError(
+        ErrorCode.VALIDATION_ERROR,
+        'Invalid ARN. Expected 15 characters as shown on the GST portal acknowledgement (e.g. AA2906240123456).'
+      );
     }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(filedDate ?? '')) || Number.isNaN(Date.parse(filedDate))) {
+      throw new ApiError(ErrorCode.VALIDATION_ERROR, 'filedDate must be a date in YYYY-MM-DD format');
+    }
+    if (filedDate > todayIST()) {
+      throw new ApiError(ErrorCode.VALIDATION_ERROR, 'filedDate cannot be in the future');
+    }
+
+    const gstReturn = await this.getReturnById(returnId, companyId ? { companyId } : undefined);
+    if (!APPROVED_STATUSES.includes(gstReturn.status)) {
+      throw new ApiError(
+        ErrorCode.VALIDATION_ERROR,
+        'Return must be approved before recording its filing'
+      );
+    }
+    if (gstReturn.acknowledgement_number) {
+      throw new ApiError(
+        ErrorCode.CONFLICT,
+        'An ARN is already recorded for this return'
+      );
+    }
+
+    let update = supabase
+      .from('gst_returns')
+      .update({
+        // Normalise 'approved' to 'filed' so every filed return looks the same.
+        status: 'filed',
+        filed_date: filedDate,
+        acknowledgement_number: normalizedArn,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', returnId)
+      .in('status', APPROVED_STATUSES as unknown as string[])
+      .is('acknowledgement_number', null);
+    if (companyId) update = update.eq('company_id', companyId);
+
+    const { data, error } = await update.select().maybeSingle();
+
+    if (!error && !data) {
+      throw new ApiError(ErrorCode.CONFLICT, 'The return changed while recording its filing; reload and retry');
+    }
+    if (error) {
+      console.error('Error recording manual GST filing:', error);
+      throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to record GST filing', { error });
+    }
+    return data as GSTReturn;
+  }
+
+  /** ARN structure check: 2 letters + 2-digit state code + 11 alphanumerics. */
+  static isValidARN(arn: string): boolean {
+    return /^[A-Z]{2}\d{2}[0-9A-Z]{11}$/.test(arn);
   }
 
   /**
@@ -1341,34 +1474,34 @@ export class GSTFilingService {
   async getFilingDeadlines(companyId: string): Promise<FilingDeadline[]> {
     try {
       const deadlines: FilingDeadline[] = [];
-      const today = new Date();
+      // Work with IST calendar dates so the deadline does not shift a day
+      // around midnight IST.
+      const todayYMD = todayIST();
+      const { year, month } = istDateParts();
 
-      // Get current and previous months
-      const currentMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-      const previousMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+      // Returns due this month are for the previous month's tax period.
+      const taxPeriod = formatYMD(year, month - 1, 1);
 
-      // GSTR-1 deadline: 11th of next month
-      const gstr1Deadline = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 11);
-      const gstr1Filed = await this.isReturnFiled(companyId, 'GSTR1', this.formatTaxPeriod(previousMonth));
-
+      // GSTR-1 (monthly filer): 11th of the month following the tax period.
+      const gstr1Due = formatYMD(year, month, 11);
+      const gstr1Filed = await this.isReturnFiled(companyId, 'GSTR1', taxPeriod);
       deadlines.push({
         return_type: 'GSTR1',
-        tax_period: this.formatTaxPeriod(previousMonth),
-        due_date: gstr1Deadline.toISOString().split('T')[0],
-        days_remaining: Math.ceil((gstr1Deadline.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)),
-        status: gstr1Filed ? 'filed' : (gstr1Deadline < today ? 'overdue' : 'pending'),
+        tax_period: taxPeriod,
+        due_date: gstr1Due,
+        days_remaining: daysBetweenYMD(todayYMD, gstr1Due),
+        status: gstr1Filed ? 'filed' : (gstr1Due < todayYMD ? 'overdue' : 'pending'),
       });
 
-      // GSTR-3B deadline: 20th of next month
-      const gstr3bDeadline = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 20);
-      const gstr3bFiled = await this.isReturnFiled(companyId, 'GSTR3B', this.formatTaxPeriod(previousMonth));
-
+      // GSTR-3B (monthly filer): 20th of the month following the tax period.
+      const gstr3bDue = formatYMD(year, month, 20);
+      const gstr3bFiled = await this.isReturnFiled(companyId, 'GSTR3B', taxPeriod);
       deadlines.push({
         return_type: 'GSTR3B',
-        tax_period: this.formatTaxPeriod(previousMonth),
-        due_date: gstr3bDeadline.toISOString().split('T')[0],
-        days_remaining: Math.ceil((gstr3bDeadline.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)),
-        status: gstr3bFiled ? 'filed' : (gstr3bDeadline < today ? 'overdue' : 'pending'),
+        tax_period: taxPeriod,
+        due_date: gstr3bDue,
+        days_remaining: daysBetweenYMD(todayYMD, gstr3bDue),
+        status: gstr3bFiled ? 'filed' : (gstr3bDue < todayYMD ? 'overdue' : 'pending'),
       });
 
       return deadlines;
@@ -1437,6 +1570,7 @@ export class GSTFilingService {
 
       return alerts;
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       console.error('Error checking ITC mismatches:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to check ITC mismatches', { error });
     }
@@ -1463,7 +1597,8 @@ export class GSTFilingService {
         .in('return_type', ['GSTR1', 'GSTR3B'])
         .gte('tax_period', startMonth)
         .lte('tax_period', endMonth)
-        .eq('status', 'filed');
+        .in('status', APPROVED_STATUSES as unknown as string[])
+        .not('acknowledgement_number', 'is', null);
 
       if (error) throw error;
 
@@ -1530,14 +1665,21 @@ export class GSTFilingService {
   /**
    * Get a return by ID
    */
-  async getReturnById(returnId: string): Promise<GSTReturn> {
-    const { data, error } = await supabase
+  async getReturnById(
+    returnId: string,
+    scope?: { companyId?: string; caId?: string }
+  ): Promise<GSTReturn> {
+    let query = supabase
       .from('gst_returns')
       .select('*')
-      .eq('id', returnId)
-      .single();
+      .eq('id', returnId);
+    if (scope?.companyId) query = query.eq('company_id', scope.companyId);
+    if (scope?.caId) query = query.eq('ca_id', scope.caId);
+
+    const { data, error } = await query.maybeSingle();
 
     if (error) throw error;
+    if (!data) throw new ApiError(ErrorCode.NOT_FOUND, 'GST return not found');
     return data as GSTReturn;
   }
 
@@ -1555,10 +1697,10 @@ export class GSTFilingService {
       .eq('company_id', companyId)
       .eq('return_type', returnType)
       .eq('tax_period', taxPeriod)
-      .single();
+      .maybeSingle();
 
-    if (error && error.code !== 'PGRST116') throw error; // PGRST116 = not found
-    return data as GSTReturn | null;
+    if (error) throw error;
+    return (data as GSTReturn | null) ?? null;
   }
 
   /**
@@ -1610,16 +1752,18 @@ export class GSTFilingService {
     taxPeriod: string
   ): Promise<boolean> {
     const gstReturn = await this.getReturn(companyId, returnType, taxPeriod);
-    return gstReturn?.status === 'filed';
+    // 'filed' is also the CA-approved state; it is only actually filed once
+    // the portal ARN has been recorded (see recordManualFiling).
+    return !!gstReturn && APPROVED_STATUSES.includes(gstReturn.status) && !!gstReturn.acknowledgement_number;
   }
 
   /**
    * Get next month from a tax period
    */
   private getNextMonth(taxPeriod: string): string {
-    const date = new Date(taxPeriod);
-    date.setMonth(date.getMonth() + 1);
-    return this.formatTaxPeriod(date);
+    // String arithmetic: Date parsing/formatting would shift by the server's timezone.
+    const [y, m] = String(taxPeriod).slice(0, 7).split('-').map(Number);
+    return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
   }
 
   /**

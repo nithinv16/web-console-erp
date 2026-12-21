@@ -187,7 +187,7 @@ export default function TransactionAutoFill({
                 Quick Auto-Fill Available
               </h3>
               <p className="text-sm text-gray-600 mt-1">
-                Based on customer's recent transactions
+                Based on customer&apos;s recent transactions
               </p>
             </div>
           </div>

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API endpoint for rollout status monitoring
  */
@@ -9,6 +8,7 @@ import { getFeatureFlagManager } from '@/lib/services/aws/feature-flag-manager';
 import { getPerformanceMonitor } from '@/lib/services/aws/performance-monitor';
 import { getCostMonitor } from '@/lib/services/aws/cost-monitor';
 import { getAlertManager } from '@/lib/services/aws/alert-manager';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 // Get singleton instances
 const featureFlags = getFeatureFlagManager();
@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: publicErrorMessage(error, 'Unknown error')
       },
       { status: 500 }
     );

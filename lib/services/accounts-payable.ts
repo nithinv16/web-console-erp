@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Accounts Payable Service
  * 
@@ -8,14 +7,12 @@
  * Requirements: 8.2, 20.3
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
 import { journalService } from './journal';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface SupplierInvoice {
   id: string;
@@ -69,6 +66,10 @@ export interface Payment {
   created_by: string;
   created_at: string;
   allocations?: PaymentAllocation[];
+  /** false when the accounting (journal) entry for this payment was not posted */
+  journal_entry_created?: boolean;
+  /** Non-fatal problems the caller must surface (e.g. journal not posted) */
+  warnings?: string[];
 }
 
 export interface PaymentAllocation {
@@ -318,9 +319,14 @@ export class AccountsPayableService {
       }
 
       // Create journal entry for payment
-      await this.createPaymentJournalEntry(payment, request.supplier_id);
+      const journal = await this.createPaymentJournalEntry(payment, request.supplier_id);
 
-      return { ...payment, allocations: allocations || [] } as Payment;
+      return {
+        ...payment,
+        allocations: allocations || [],
+        journal_entry_created: journal.created,
+        ...(journal.warning ? { warnings: [journal.warning] } : {}),
+      } as Payment;
     } catch (error) {
       console.error('Error recording payment:', error);
       throw new ApiError(ErrorCode.DATABASE_ERROR, 'Failed to record payment', { error });
@@ -474,63 +480,30 @@ export class AccountsPayableService {
   /**
    * Create journal entry for payment
    */
-  private async createPaymentJournalEntry(payment: any, supplierId: string): Promise<void> {
-    try {
-      // TODO: Get actual account IDs from chart of accounts
-      // For now, this is a placeholder
-      const journalEntry = {
-        company_id: payment.company_id,
-        entry_date: payment.payment_date,
-        reference_type: 'payment',
-        reference_id: payment.id,
-        description: `Payment to supplier - ${payment.payment_number}`,
-        lines: [
-          {
-            account_id: 'accounts-payable-account-id', // Placeholder
-            description: 'Accounts Payable',
-            debit_amount: payment.amount,
-            credit_amount: 0,
-            line_number: 1,
-          },
-          {
-            account_id: 'bank-account-id', // Placeholder
-            description: 'Bank Account',
-            debit_amount: 0,
-            credit_amount: payment.amount,
-            line_number: 2,
-          },
-        ],
-        created_by: payment.created_by,
-      };
-
-      // await journalService.createJournalEntry(journalEntry);
-      // await journalService.postJournalEntry(journalEntry.id, payment.created_by);
-    } catch (error) {
-      console.error('Error creating payment journal entry:', error);
-      // Don't throw - payment should succeed even if journal entry fails
-    }
+  private async createPaymentJournalEntry(
+    payment: any,
+    supplierId: string
+  ): Promise<{ created: boolean; warning?: string }> {
+    // No ledger account mapping (accounts payable / bank) exists yet, so no
+    // journal entry is created. Report it instead of swallowing it.
+    void supplierId;
+    const warning =
+      `Journal entry not posted for payment ${payment?.payment_number ?? payment?.id}: ` +
+      'ledger account mapping (accounts payable / bank) is not configured. Post it manually.';
+    console.error('[accounts-payable] Journal entry not posted for payment', {
+      paymentId: payment?.id,
+      paymentNumber: payment?.payment_number,
+      companyId: payment?.company_id,
+    });
+    return { created: false, warning };
   }
-
   /**
    * Generate payment number
    */
   private async generatePaymentNumber(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from('payments')
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId)
-        .eq('payment_type', 'payment');
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      const year = new Date().getFullYear();
-      return `PAY${year}${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating payment number:', error);
-      return `PAY${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'payment', 'PAY');
   }
 }
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Sample Data Generator
  * 
@@ -162,10 +161,12 @@ export class SampleDataGenerator {
       // Determine data size
       const counts = this.getDataCounts(options.data_size);
 
-      // Generate data for each module
-      for (const module of modules) {
+      // Generate data for each module. Named `moduleName` rather than `module`, which
+      // would shadow the CommonJS `module` object in a bundled scope
+      // (@next/next/no-assign-module-variable).
+      for (const moduleName of modules) {
         try {
-          switch (module) {
+          switch (moduleName) {
             case 'products':
               const products = this.generateProducts(
                 counts.products,
@@ -251,7 +252,7 @@ export class SampleDataGenerator {
           }
         } catch (error) {
           errors.push(
-            `Failed to generate ${module}: ${error instanceof Error ? error.message : 'Unknown error'}`
+            `Failed to generate ${moduleName}: ${error instanceof Error ? error.message : 'Unknown error'}`
           );
         }
       }

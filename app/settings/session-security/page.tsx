@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -36,11 +35,15 @@ import {
   Warning as WarningIcon,
 } from '@mui/icons-material'
 import { useAuth } from '@/contexts/AuthContext'
+import { useSellerScope } from '@/hooks/useSellerScope'
 import { getSessionSecurityService, SessionDevice, SessionConfig } from '@/lib/services/session-security'
 import toast from 'react-hot-toast'
 
 export default function SessionSecurityPage() {
   const { user } = useAuth()
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [config, setConfig] = useState<SessionConfig>({
@@ -58,19 +61,19 @@ export default function SessionSecurityPage() {
   const sessionService = getSessionSecurityService()
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData()
     }
   }, [user])
 
   const loadData = async () => {
-    if (!user?.company_id || !user?.id) return
+    if (!sellerId || !user?.id) return
 
     try {
       setLoading(true)
       
       // Load configuration
-      const sessionConfig = await sessionService.getSessionConfig(user.company_id)
+      const sessionConfig = await sessionService.getSessionConfig(sellerId)
       setConfig(sessionConfig)
 
       // Load active sessions
@@ -89,11 +92,11 @@ export default function SessionSecurityPage() {
   }
 
   const handleSaveConfig = async () => {
-    if (!user?.company_id) return
+    if (!sellerId) return
 
     try {
       setSaving(true)
-      await sessionService.updateSessionConfig(user.company_id, config)
+      await sessionService.updateSessionConfig(sellerId, config)
       toast.success('Session security settings saved successfully')
     } catch (error) {
       console.error('Error saving config:', error)

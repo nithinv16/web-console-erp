@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Report Library - 50+ Pre-built Reports
  * 

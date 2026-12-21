@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useCallback } from 'react';
 import {
     Box,
     Typography,
@@ -166,7 +166,7 @@ const PAYMENT_TERMS = [
 // Steps
 const steps = ['Customer Details', 'Add Items', 'Review & Send'];
 
-export default function CreateInvoicePage() {
+function CreateInvoicePageContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const aiMode = searchParams?.get('ai') === 'true';
@@ -680,7 +680,7 @@ export default function CreateInvoicePage() {
                         TAX INVOICE
                     </Typography>
                     <Box sx={{ mt: 2, border: '1px solid #000', p: 1, display: 'inline-block', textAlign: 'left', minWidth: 200 }}>
-                        <Typography variant="body2" sx={{ color: '#000 !important' }}><strong>Invoice No:</strong> {invoice.invoice_type === 'sales' ? 'INV' : 'PUR'}-{Date.now().toString().slice(-6)}</Typography>
+                        <Typography variant="body2" sx={{ color: '#000 !important' }}><strong>Invoice No:</strong> Assigned when saved (INV/&lt;FY&gt;/NNNNNN)</Typography>
                         <Typography variant="body2" sx={{ color: '#000 !important' }}><strong>Date:</strong> {invoice.invoice_date}</Typography>
                         <Typography variant="body2" sx={{ color: '#000 !important' }}><strong>Due Date:</strong> {invoice.due_date}</Typography>
                     </Box>
@@ -1057,7 +1057,7 @@ export default function CreateInvoicePage() {
                                 {invoice.items.length === 0 ? (
                                     <TableRow>
                                         <TableCell colSpan={8} align="center" sx={{ py: 8 }}>
-                                            <Typography color="text.secondary">No items added. Click "Add Line Item" or "Select Product" to start.</Typography>
+                                            <Typography color="text.secondary">No items added. Click &quot;Add Line Item&quot; or &quot;Select Product&quot; to start.</Typography>
                                         </TableCell>
                                     </TableRow>
                                 ) : (
@@ -1239,4 +1239,17 @@ export default function CreateInvoicePage() {
             </Dialog>
         </PageShell>
     );
+}
+
+/**
+ * useSearchParams() forces a client-side bailout, which Next.js requires to sit
+ * inside a Suspense boundary. Without it this route failed production
+ * prerendering with "useSearchParams() should be wrapped in a suspense boundary".
+ */
+export default function CreateInvoicePage() {
+  return (
+    <Suspense fallback={null}>
+      <CreateInvoicePageContent />
+    </Suspense>
+  );
 }

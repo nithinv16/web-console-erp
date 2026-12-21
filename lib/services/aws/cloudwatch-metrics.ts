@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * CloudWatch Metrics Integration for AWS AI Services
  * 

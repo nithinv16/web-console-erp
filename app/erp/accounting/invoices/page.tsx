@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Box,
   Card,
@@ -43,27 +43,33 @@ import {
   Add,
   Search,
   FilterList,
-  Edit,
   Delete,
-  Visibility,
   MoreVert,
   Receipt,
   Person,
   CalendarToday,
-  AttachMoney,
+  CurrencyRupee,
   CheckCircle,
   Cancel,
   Pending,
   Print,
-  Email,
   Download,
   Payment,
   Warning,
-  Schedule
+  Schedule,
+  AssignmentReturn,
+  Block
 } from '@mui/icons-material'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
 import { Database, ERPInvoice, ERPCustomer } from '@/types/database'
+import { fetchCustomersOnline } from '@/lib/repositories/customers-repository'
 import { useRouter } from 'next/navigation'
+import { useAuth } from '@/contexts/AuthContext'
+import { esc } from '@/lib/services/invoice-print'
+import RecordPaymentDialog from '@/components/finance/RecordPaymentDialog'
+import CreditNoteDialog from '@/components/finance/CreditNoteDialog'
+import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog'
 
 interface InvoiceWithCustomer extends ERPInvoice {
   customer?: ERPCustomer
@@ -102,42 +108,55 @@ export default function InvoicesPage() {
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null)
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false)
   const [selectedTemplate, setSelectedTemplate] = useState('modern')
+  const [creditNoteOpen, setCreditNoteOpen] = useState(false)
+  const [paymentOpen, setPaymentOpen] = useState(false)
+  const [cancelOpen, setCancelOpen] = useState(false)
   
   const supabase = createClientComponentClient<Database>()
   const router = useRouter()
+  const { user, sellerDetails } = useAuth()
+
+  // Deep link from other screens (e.g. "Invoiced: INV/2627/000123" on a sales order):
+  // /erp/accounting/invoices?search=<invoice number>. Read once after mount so the server
+  // render and the first client render agree.
+  useEffect(() => {
+    const search = new URLSearchParams(window.location.search).get('search')
+    if (search) setFilters(prev => ({ ...prev, search: search.slice(0, 100) }))
+  }, [])
 
   useEffect(() => {
     fetchInvoices()
     fetchCustomers()
   }, [page, rowsPerPage, filters])
 
+  // Each fetch gets a number; only the latest may write the list. Without this the
+  // unfiltered first load could land after a ?search= load and overwrite it.
+  const fetchSeq = useRef(0)
   const fetchInvoices = async () => {
+    const seq = ++fetchSeq.current
     try {
       setLoading(true)
-      
-      // Get company ID
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) {
-        setError('No company found. Please setup your company first.')
+
+      // The tenant is the seller (seller_id = auth.uid()), not a company. Invoices and
+      // customers are keyed on seller_id; there is no companies table or company_id
+      // column in the deployed schema.
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) {
+        setError('You must be signed in to view invoices.')
         return
       }
-      
+
       let query = supabase
         .from('invoices')
         .select(`
           *,
           customer:customers(*)
         `)
-        .eq('company_id', companies.id)
+        .eq('seller_id', user.id)
       
       // Apply filters
       if (filters.search) {
-        query = query.or(`invoice_number.ilike.%${filters.search}%`)
+        query = query.or(`invoice_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
       }
       
       if (filters.status) {
@@ -160,11 +179,11 @@ export default function InvoicesPage() {
       let countQuery = supabase
         .from('invoices')
         .select('*', { count: 'exact', head: true })
-        .eq('company_id', companies.id)
+        .eq('seller_id', user.id)
       
       // Apply same filters to count query
       if (filters.search) {
-        countQuery = countQuery.or(`invoice_number.ilike.%${filters.search}%`)
+        countQuery = countQuery.or(`invoice_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
       }
       
       if (filters.status) {
@@ -184,6 +203,7 @@ export default function InvoicesPage() {
       }
       
       const { count } = await countQuery
+      if (seq !== fetchSeq.current) return
       setTotalCount(count || 0)
       
       // Get paginated results
@@ -196,13 +216,18 @@ export default function InvoicesPage() {
       // Enhance invoices with payment status
       const enhancedInvoices = (data || []).map(invoice => {
         const totalAmount = invoice.total_amount || 0
-        const paidAmount = invoice.paid_amount || 0
+        // Credit notes reduce what is owed exactly like a payment does.
+        const paidAmount = (invoice.paid_amount || 0) + (invoice.credited_amount || 0)
         const dueDate = new Date(invoice.due_date || invoice.invoice_date)
         const today = new Date()
         const daysOverdue = Math.max(0, Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)))
         
         let paymentStatus: 'paid' | 'partial' | 'overdue' | 'pending' = 'pending'
-        
+        // A credit note is not money owed: never pending or overdue.
+        const isCreditNote = !!invoice.reverses_invoice_id
+        if (isCreditNote) {
+          return { ...invoice, payment_status: undefined, days_overdue: 0 }
+        }
         if (paidAmount >= totalAmount) {
           paymentStatus = 'paid'
         } else if (paidAmount > 0) {
@@ -214,7 +239,8 @@ export default function InvoicesPage() {
         return {
           ...invoice,
           payment_status: paymentStatus,
-          days_overdue: daysOverdue
+          // Only an issued invoice with money still owed can be overdue.
+          days_overdue: paymentStatus === 'paid' || ['draft', 'cancelled', 'paid'].includes(invoice.status) ? 0 : daysOverdue
         }
       })
       
@@ -223,36 +249,28 @@ export default function InvoicesPage() {
         ? enhancedInvoices.filter(inv => inv.payment_status === filters.paymentStatus)
         : enhancedInvoices
       
+      if (seq !== fetchSeq.current) return
       setInvoices(filteredInvoices)
       
     } catch (err) {
       console.error('Error fetching invoices:', err)
       setError('Failed to load invoices')
     } finally {
-      setLoading(false)
+      if (seq === fetchSeq.current) setLoading(false)
     }
   }
   
+  // Reuses the offline-aware repository helper, which queries `customers` by seller_id
+  // and orders by business_name. The previous version filtered by company_id and
+  // ordered by `name` — neither column exists on the deployed customers table, so
+  // PostgREST returned an empty `{}` error and the list was always empty.
   const fetchCustomers = async () => {
     try {
-      const { data: companies } = await supabase
-        .from('companies')
-        .select('id')
-        .limit(1)
-        .single()
-      
-      if (!companies) return
-      
-      const { data, error } = await supabase
-        .from('customers')
-        .select('*')
-        .eq('company_id', companies.id)
-        .eq('status', 'active')
-        .order('name')
-      
-      if (error) throw error
-      setCustomers(data || [])
-      
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return
+
+      const rows = await fetchCustomersOnline(user.id)
+      setCustomers(rows as unknown as ERPCustomer[])
     } catch (err) {
       console.error('Error fetching customers:', err)
     }
@@ -347,7 +365,6 @@ export default function InvoicesPage() {
       return
     }
     
-    console.log('Starting print process for invoice:', selectedInvoice.id, 'with template:', template)
     
     try {
       // Fetch complete invoice data with items and company
@@ -356,8 +373,7 @@ export default function InvoicesPage() {
         .select(`
           *,
           customer:customers(*),
-          invoice_items(*),
-          company:companies(*)
+          invoice_items(*)
         `)
         .eq('id', selectedInvoice.id)
         .single()
@@ -367,7 +383,6 @@ export default function InvoicesPage() {
         throw error
       }
       
-      console.log('Invoice data fetched:', invoiceData)
       
       // Create a new window for printing
       const printWindow = window.open('', '_blank')
@@ -377,19 +392,16 @@ export default function InvoicesPage() {
         return
       }
       
-      console.log('Print window opened successfully')
       
       // Generate print HTML with selected template
       const printHTML = generateInvoicePrintHTML(invoiceData, false, template)
       
-      console.log('Generated HTML length:', printHTML.length)
       
       printWindow.document.write(printHTML)
       printWindow.document.close()
       
       // Wait for content to load then print
       setTimeout(() => {
-        console.log('Triggering print dialog')
         printWindow.print()
         // Don't close immediately to allow user to see the content
         setTimeout(() => printWindow.close(), 1000)
@@ -407,7 +419,6 @@ export default function InvoicesPage() {
       return
     }
     
-    console.log('Starting PDF generation for invoice:', selectedInvoice.id, 'with template:', template)
     
     try {
       // Fetch complete invoice data with items and company
@@ -416,8 +427,7 @@ export default function InvoicesPage() {
         .select(`
           *,
           customer:customers(*),
-          invoice_items(*),
-          company:companies(*)
+          invoice_items(*)
         `)
         .eq('id', selectedInvoice.id)
         .single()
@@ -427,7 +437,6 @@ export default function InvoicesPage() {
         throw error
       }
       
-      console.log('Invoice data fetched for PDF:', invoiceData)
       
       // Generate PDF using browser's print to PDF functionality
       const printWindow = window.open('', '_blank')
@@ -437,18 +446,15 @@ export default function InvoicesPage() {
         return
       }
       
-      console.log('PDF window opened successfully')
       
       const printHTML = generateInvoicePrintHTML(invoiceData, true, template)
       
-      console.log('Generated PDF HTML length:', printHTML.length)
       
       printWindow.document.write(printHTML)
       printWindow.document.close()
       
       // Add instructions for PDF generation
       setTimeout(() => {
-        console.log('PDF content loaded, user can now print to PDF')
         // Add a message to the PDF window
         const messageDiv = printWindow.document.createElement('div')
         messageDiv.innerHTML = `
@@ -491,14 +497,39 @@ export default function InvoicesPage() {
 
   const generateInvoicePrintHTML = (invoice: any, isPDF = false, template = 'modern') => {
     const items = invoice.invoice_items || [];
-    const customer = invoice.customer || {};
-    const company = invoice.company || {};
+    // Normalize the joined customer to the fields these templates reference. The
+    // deployed customers table uses business_name / phone_number (not name / phone), so
+    // alias them here rather than rewriting all three template blocks. address is jsonb
+    // and has no flat city/postal_code, so those simply render empty.
+    const rawCustomer = invoice.customer || {};
+    const customer: any = {
+      ...rawCustomer,
+      name: rawCustomer.business_name ?? rawCustomer.name ?? '',
+      phone: rawCustomer.phone_number ?? rawCustomer.phone ?? '',
+      email: rawCustomer.email ?? '',
+      address:
+        typeof rawCustomer.address === 'string'
+          ? rawCustomer.address
+          : rawCustomer.location_address ?? '',
+    };
+    // There is no companies table: the seller's business details live in seller_details
+    // and are loaded by AuthContext.
+    const company: any = {
+      name: sellerDetails?.business_name ?? '',
+      gst_number: sellerDetails?.gst_number ?? '',
+      address: sellerDetails?.location_address ?? '',
+      phone: (user as any)?.phone_number ?? '',
+      email: '',
+    };
     let companyAddress = {};
     try {
       companyAddress = company.address ? (typeof company.address === 'string' ? JSON.parse(company.address) : company.address) : {};
     } catch (error) {
-      console.warn('Error parsing company address:', error);
       companyAddress = {};
+    }
+    if (sellerDetails?.address && typeof sellerDetails.address === 'object') {
+      const a: any = sellerDetails.address;
+      companyAddress = { ...a, postal_code: a.postal_code ?? a.pincode };
     }
     
     const getTemplateStyles = () => {
@@ -802,34 +833,34 @@ export default function InvoicesPage() {
           <div class="invoice-header">
             <div class="invoice-title">INVOICE</div>
             <div class="company-info">
-              <div><strong>${company.name || 'Company Name'}</strong></div>
-              <div>${(companyAddress as any)?.street || company.address || 'Company Address'}</div>
-              <div>${(companyAddress as any)?.city || 'City'}, ${(companyAddress as any)?.state || 'State'} ${(companyAddress as any)?.postal_code || 'Postal Code'}</div>
-              <div>Phone: ${company.phone || 'N/A'}</div>
-              <div>Email: ${company.email || 'N/A'}</div>
-              <div>GST: ${company.gst_number || company.tax_id || 'N/A'}</div>
+              <div><strong>${esc(company.name || 'Company Name')}</strong></div>
+              <div>${esc((companyAddress as any)?.street || company.address || 'Company Address')}</div>
+              <div>${esc((companyAddress as any)?.city || 'City')}, ${esc((companyAddress as any)?.state || 'State')} ${esc((companyAddress as any)?.postal_code || 'Postal Code')}</div>
+              <div>Phone: ${esc(company.phone || 'N/A')}</div>
+              <div>Email: ${esc(company.email || 'N/A')}</div>
+              <div>GST: ${esc(company.gst_number || company.tax_id || 'N/A')}</div>
             </div>
           </div>
           
           <div class="invoice-details">
             <div>
-              <div><strong>Invoice Number:</strong> ${invoice.invoice_number}</div>
-              <div><strong>Invoice Date:</strong> ${formatDate(invoice.invoice_date)}</div>
-              ${invoice.due_date ? `<div><strong>Due Date:</strong> ${formatDate(invoice.due_date)}</div>` : ''}
+              <div><strong>Invoice Number:</strong> ${esc(invoice.invoice_number)}</div>
+              <div><strong>Invoice Date:</strong> ${esc(formatDate(invoice.invoice_date))}</div>
+              ${invoice.due_date ? `<div><strong>Due Date:</strong> ${esc(formatDate(invoice.due_date))}</div>` : ''}
             </div>
             <div>
-              <div><strong>Status:</strong> ${invoice.status.toUpperCase()}</div>
+              <div><strong>Status:</strong> ${esc(invoice.status.toUpperCase())}</div>
             </div>
           </div>
           
           <div class="section">
             <div class="section-title">BILL TO:</div>
             <div class="customer-info">
-              <div><strong>${customer.name || 'N/A'}</strong></div>
-              ${customer.email ? `<div>Email: ${customer.email}</div>` : ''}
-              ${customer.phone ? `<div>Phone: ${customer.phone}</div>` : ''}
-              ${customer.address ? `<div>${customer.address}</div>` : ''}
-              ${customer.city ? `<div>${customer.city}, ${customer.state || ''} ${customer.postal_code || ''}</div>` : ''}
+              <div><strong>${esc(customer.name || 'N/A')}</strong></div>
+              ${customer.email ? `<div>Email: ${esc(customer.email)}</div>` : ''}
+              ${customer.phone ? `<div>Phone: ${esc(customer.phone)}</div>` : ''}
+              ${customer.address ? `<div>${esc(customer.address)}</div>` : ''}
+              ${customer.city ? `<div>${esc(customer.city)}, ${esc(customer.state || '')} ${esc(customer.postal_code || '')}</div>` : ''}
             </div>
           </div>
         `
@@ -839,13 +870,13 @@ export default function InvoicesPage() {
             <div class="invoice-details">
               <div>
                 <div class="invoice-title">Invoice</div>
-                <div>${company.name || 'Company Name'}</div>
-                <div>${company.email || 'company@email.com'}</div>
+                <div>${esc(company.name || 'Company Name')}</div>
+                <div>${esc(company.email || 'company@email.com')}</div>
               </div>
               <div>
-                <div>${invoice.invoice_number}</div>
-                <div>${formatDate(invoice.invoice_date)}</div>
-                ${invoice.due_date ? `<div>Due: ${formatDate(invoice.due_date)}</div>` : ''}
+                <div>${esc(invoice.invoice_number)}</div>
+                <div>${esc(formatDate(invoice.invoice_date))}</div>
+                ${invoice.due_date ? `<div>Due: ${esc(formatDate(invoice.due_date))}</div>` : ''}
               </div>
             </div>
           </div>
@@ -853,11 +884,11 @@ export default function InvoicesPage() {
           <div class="section">
             <div class="section-title">Bill To</div>
             <div class="customer-info">
-              <div><strong>${customer.name || 'N/A'}</strong></div>
-              ${customer.email ? `<div>${customer.email}</div>` : ''}
-              ${customer.phone ? `<div>${customer.phone}</div>` : ''}
-              ${customer.address ? `<div>${customer.address}</div>` : ''}
-              ${customer.city ? `<div>${customer.city}, ${customer.state || ''} ${customer.postal_code || ''}</div>` : ''}
+              <div><strong>${esc(customer.name || 'N/A')}</strong></div>
+              ${customer.email ? `<div>${esc(customer.email)}</div>` : ''}
+              ${customer.phone ? `<div>${esc(customer.phone)}</div>` : ''}
+              ${customer.address ? `<div>${esc(customer.address)}</div>` : ''}
+              ${customer.city ? `<div>${esc(customer.city)}, ${esc(customer.state || '')} ${esc(customer.postal_code || '')}</div>` : ''}
             </div>
           </div>
         `
@@ -866,28 +897,28 @@ export default function InvoicesPage() {
           <div class="invoice-header">
             <div class="company-info">
               <div class="invoice-title">INVOICE</div>
-              <div><strong>${company.name || 'Company Name'}</strong></div>
-              <div>${company.tagline || company.description || 'Your Business Partner'}</div>
-              <div>📍 ${(companyAddress as any)?.street || company.address || 'Company Address'}, ${(companyAddress as any)?.city || 'City'}, ${(companyAddress as any)?.state || 'State'} ${(companyAddress as any)?.postal_code || 'Postal Code'}</div>
-              <div>📞 ${company.phone || 'N/A'} | ✉️ ${company.email || 'company@email.com'}</div>
-              <div>🏢 GST: ${company.gst_number || company.tax_id || 'N/A'}</div>
+              <div><strong>${esc(company.name || 'Company Name')}</strong></div>
+              <div>${esc(company.tagline || company.description || 'Your Business Partner')}</div>
+              <div>📍 ${esc((companyAddress as any)?.street || company.address || 'Company Address')}, ${esc((companyAddress as any)?.city || 'City')}, ${esc((companyAddress as any)?.state || 'State')} ${esc((companyAddress as any)?.postal_code || 'Postal Code')}</div>
+              <div>📞 ${esc(company.phone || 'N/A')} | ✉️ ${esc(company.email || 'company@email.com')}</div>
+              <div>🏢 GST: ${esc(company.gst_number || company.tax_id || 'N/A')}</div>
             </div>
             <div class="invoice-info">
-              <div><strong>Invoice #:</strong> ${invoice.invoice_number}</div>
-              <div><strong>Date:</strong> ${formatDate(invoice.invoice_date)}</div>
-              ${invoice.due_date ? `<div><strong>Due Date:</strong> ${formatDate(invoice.due_date)}</div>` : ''}
-              <div><strong>Status:</strong> <span style="padding: 4px 12px; border-radius: 20px; background: ${invoice.status === 'paid' ? '#4caf50' : invoice.status === 'sent' ? '#2196f3' : '#ff9800'}; color: white; font-size: 12px;">${invoice.status.toUpperCase()}</span></div>
+              <div><strong>Invoice #:</strong> ${esc(invoice.invoice_number)}</div>
+              <div><strong>Date:</strong> ${esc(formatDate(invoice.invoice_date))}</div>
+              ${invoice.due_date ? `<div><strong>Due Date:</strong> ${esc(formatDate(invoice.due_date))}</div>` : ''}
+              <div><strong>Status:</strong> <span style="padding: 4px 12px; border-radius: 20px; background: ${esc(invoice.status === 'paid' ? '#4caf50' : invoice.status === 'sent' ? '#2196f3' : '#ff9800')}; color: white; font-size: 12px;">${esc(invoice.status.toUpperCase())}</span></div>
             </div>
           </div>
           
           <div class="section">
             <div class="section-title">Bill To</div>
             <div class="customer-info">
-              <div><strong>👤 ${customer.name || 'N/A'}</strong></div>
-              ${customer.email ? `<div>✉️ ${customer.email}</div>` : ''}
-              ${customer.phone ? `<div>📞 ${customer.phone}</div>` : ''}
-              ${customer.address ? `<div>📍 ${customer.address}</div>` : ''}
-              ${customer.city ? `<div>🏙️ ${customer.city}, ${customer.state || ''} ${customer.postal_code || ''}</div>` : ''}
+              <div><strong>👤 ${esc(customer.name || 'N/A')}</strong></div>
+              ${customer.email ? `<div>✉️ ${esc(customer.email)}</div>` : ''}
+              ${customer.phone ? `<div>📞 ${esc(customer.phone)}</div>` : ''}
+              ${customer.address ? `<div>📍 ${esc(customer.address)}</div>` : ''}
+              ${customer.city ? `<div>🏙️ ${esc(customer.city)}, ${esc(customer.state || '')} ${esc(customer.postal_code || '')}</div>` : ''}
             </div>
           </div>
         `
@@ -898,7 +929,7 @@ export default function InvoicesPage() {
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Invoice ${invoice.invoice_number}</title>
+        <title>Invoice ${esc(invoice.invoice_number)}</title>
         <meta charset="UTF-8">
         <style>
           ${getTemplateStyles()}
@@ -909,7 +940,7 @@ export default function InvoicesPage() {
         ${renderContent()}
         
         <div class="section">
-          <div class="section-title">${template === 'minimal' ? 'Items' : 'Invoice Items'}</div>
+          <div class="section-title">${esc(template === 'minimal' ? 'Items' : 'Invoice Items')}</div>
           <table>
             <thead>
               <tr>
@@ -924,12 +955,12 @@ export default function InvoicesPage() {
             <tbody>
               ${items.map((item: any) => `
                 <tr>
-                  <td>${item.description || 'N/A'}</td>
-                  <td>${item.quantity || 0}</td>
-                  <td class="amount">${formatCurrency(item.unit_price || 0)}</td>
-                  <td class="amount">${item.tax_rate || 0}%</td>
-                  <td class="amount">${formatCurrency(item.tax_amount || 0)}</td>
-                  <td class="amount"><strong>${formatCurrency(item.total_amount || 0)}</strong></td>
+                  <td>${esc(item.description || 'N/A')}</td>
+                  <td>${esc(item.quantity || 0)}</td>
+                  <td class="amount">${esc(formatCurrency(item.unit_price || 0))}</td>
+                  <td class="amount">${esc(item.tax_rate || 0)}%</td>
+                  <td class="amount">${esc(formatCurrency(item.tax_amount || 0))}</td>
+                  <td class="amount"><strong>${esc(formatCurrency(item.total_amount || 0))}</strong></td>
                 </tr>
               `).join('')}
             </tbody>
@@ -939,24 +970,24 @@ export default function InvoicesPage() {
         <div class="total-section">
           <div class="total-row">
             <span class="total-label">Subtotal:</span>
-            <span>${formatCurrency(invoice.subtotal || 0)}</span>
+            <span>${esc(formatCurrency(invoice.subtotal || 0))}</span>
           </div>
           <div class="total-row">
             <span class="total-label">Tax Amount:</span>
-            <span>${formatCurrency(invoice.tax_amount || 0)}</span>
+            <span>${esc(formatCurrency(invoice.tax_amount || 0))}</span>
           </div>
           <div class="total-row grand-total">
             <span class="total-label">Total Amount:</span>
-            <span>${formatCurrency(invoice.total_amount || 0)}</span>
+            <span>${esc(formatCurrency(invoice.total_amount || 0))}</span>
           </div>
           ${invoice.paid_amount > 0 ? `
             <div class="total-row">
               <span class="total-label">Paid Amount:</span>
-              <span style="color: #4caf50;">${formatCurrency(invoice.paid_amount)}</span>
+              <span style="color: #4caf50;">${esc(formatCurrency(invoice.paid_amount))}</span>
             </div>
             <div class="total-row">
               <span class="total-label">Balance Due:</span>
-              <span style="color: ${(invoice.total_amount || 0) - (invoice.paid_amount || 0) > 0 ? '#f44336' : '#4caf50'};">${formatCurrency((invoice.total_amount || 0) - (invoice.paid_amount || 0))}</span>
+              <span style="color: ${esc((invoice.total_amount || 0) - (invoice.paid_amount || 0) > 0 ? '#f44336' : '#4caf50')};">${esc(formatCurrency((invoice.total_amount || 0) - (invoice.paid_amount || 0)))}</span>
             </div>
           ` : ''}
         </div>
@@ -964,7 +995,7 @@ export default function InvoicesPage() {
         ${invoice.notes ? `
           <div class="section">
             <div class="section-title">Notes</div>
-            <div style="padding: 15px; background: #f9f9f9; border-radius: 8px; border-left: 4px solid #667eea;">${invoice.notes}</div>
+            <div style="padding: 15px; background: #f9f9f9; border-radius: 8px; border-left: 4px solid #667eea;">${esc(invoice.notes)}</div>
           </div>
         ` : ''}
         
@@ -1087,7 +1118,7 @@ export default function InvoicesPage() {
                   <MenuItem value="">All Customers</MenuItem>
                   {customers.map((customer) => (
                     <MenuItem key={customer.id} value={customer.id}>
-                      {customer.name}
+                      {(customer as any).business_name ?? (customer as any).name}
                     </MenuItem>
                   ))}
                 </Select>
@@ -1185,6 +1216,11 @@ export default function InvoicesPage() {
                       <Typography variant="subtitle2">
                         {invoice.invoice_number}
                       </Typography>
+                      {invoice.reverses_invoice_id && (
+                        <Typography variant="caption" color="text.secondary">
+                          Credit note
+                        </Typography>
+                      )}
 
                     </Box>
                   </TableCell>
@@ -1195,7 +1231,7 @@ export default function InvoicesPage() {
                       </Avatar>
                       <Box>
                         <Typography variant="subtitle2">
-                          {invoice.customer?.name || 'Unknown Customer'}
+                          {(invoice.customer as any)?.business_name || (invoice.customer as any)?.name || (invoice as any).buyer_name || (invoice.customer_id ? 'Unknown customer' : 'Walk-in customer')}
                         </Typography>
                         <Typography variant="body2" color="text.secondary">
                           {invoice.customer?.email}
@@ -1217,7 +1253,7 @@ export default function InvoicesPage() {
                         <Typography variant="body2">
                           {formatDate(invoice.due_date)}
                         </Typography>
-                        {invoice.days_overdue && invoice.days_overdue > 0 && (
+                        {(invoice.days_overdue ?? 0) > 0 && (
                           <Typography variant="caption" color="error">
                             {invoice.days_overdue} days overdue
                           </Typography>
@@ -1234,7 +1270,7 @@ export default function InvoicesPage() {
                       <Typography variant="subtitle2">
                         {formatCurrency(invoice.total_amount || 0)}
                       </Typography>
-                      {invoice.paid_amount && invoice.paid_amount > 0 && (
+                      {Number(invoice.paid_amount || 0) > 0 && (
                         <Typography variant="body2" color="text.secondary">
                           Paid: {formatCurrency(invoice.paid_amount)}
                         </Typography>
@@ -1250,6 +1286,9 @@ export default function InvoicesPage() {
                     />
                   </TableCell>
                   <TableCell>
+                    {invoice.reverses_invoice_id ? (
+                      <Chip label="Credit note" size="small" variant="outlined" />
+                    ) : (
                     <Chip
                       label={invoice.payment_status}
                       size="small"
@@ -1257,6 +1296,7 @@ export default function InvoicesPage() {
                       icon={getPaymentStatusIcon(invoice.payment_status || 'pending')}
                       sx={{ textTransform: 'capitalize' }}
                     />
+                    )}
                   </TableCell>
                   <TableCell align="right">
                     <IconButton
@@ -1296,24 +1336,8 @@ export default function InvoicesPage() {
         open={Boolean(actionMenuAnchor)}
         onClose={() => setActionMenuAnchor(null)}
       >
-        <MenuItem
-          onClick={() => {
-            router.push(`/erp/accounting/invoices/${selectedInvoiceId}`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Visibility /></ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            router.push(`/erp/accounting/invoices/${selectedInvoiceId}/edit`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Edit /></ListItemIcon>
-          <ListItemText>Edit Invoice</ListItemText>
-        </MenuItem>
+        {/* "View Details" and "Edit Invoice" linked to pages that do not exist (404).
+            An issued GST invoice is corrected with a credit note, not edited. */}
         <MenuItem
           onClick={() => {
             handleTemplateSelection('print')
@@ -1330,26 +1354,51 @@ export default function InvoicesPage() {
           <ListItemIcon><Download /></ListItemIcon>
           <ListItemText>Download PDF</ListItemText>
         </MenuItem>
-        <MenuItem
-          onClick={() => {
-            // TODO: Implement email functionality
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Email /></ListItemIcon>
-          <ListItemText>Email Customer</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            router.push(`/erp/accounting/invoices/${selectedInvoiceId}/payment`)
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Payment /></ListItemIcon>
-          <ListItemText>Record Payment</ListItemText>
-        </MenuItem>
+        {/* "Email Customer" was a TODO that did nothing; removed until it is wired. */}
+        {selectedInvoice && !selectedInvoice.reverses_invoice_id &&
+          !['draft', 'cancelled', 'paid'].includes(selectedInvoice.status) && (
+          <MenuItem
+            onClick={() => {
+              setPaymentOpen(true)
+              setActionMenuAnchor(null)
+            }}
+          >
+            <ListItemIcon><Payment /></ListItemIcon>
+            <ListItemText>Record Payment</ListItemText>
+          </MenuItem>
+        )}
+        {selectedInvoice && !selectedInvoice.reverses_invoice_id &&
+          !['draft', 'cancelled'].includes(selectedInvoice.status) && (
+          <MenuItem
+            onClick={() => {
+              setCreditNoteOpen(true)
+              setActionMenuAnchor(null)
+            }}
+          >
+            <ListItemIcon><AssignmentReturn /></ListItemIcon>
+            <ListItemText>Create credit note</ListItemText>
+          </MenuItem>
+        )}
         <Divider />
+        {/* erp_cancel_invoice refuses invoices with payments or credit notes. */}
+        {selectedInvoice && !selectedInvoice.reverses_invoice_id &&
+          !['draft', 'cancelled'].includes(selectedInvoice.status) &&
+          !(Number(selectedInvoice.paid_amount || 0) > 0) &&
+          !(Number(selectedInvoice.credited_amount || 0) > 0) && (
+          <MenuItem
+            onClick={() => {
+              setCancelOpen(true)
+              setActionMenuAnchor(null)
+            }}
+            sx={{ color: 'error.main' }}
+          >
+            <ListItemIcon><Block color="error" /></ListItemIcon>
+            <ListItemText>Cancel invoice</ListItemText>
+          </MenuItem>
+        )}
+        {/* Only drafts can be deleted (enforced by a DB trigger); issued invoices are cancelled. */}
         <MenuItem
+          disabled={selectedInvoice?.status !== 'draft'}
           onClick={() => {
             setDeleteDialogOpen(true)
             setActionMenuAnchor(null)
@@ -1357,16 +1406,48 @@ export default function InvoicesPage() {
           sx={{ color: 'error.main' }}
         >
           <ListItemIcon><Delete color="error" /></ListItemIcon>
-          <ListItemText>Delete Invoice</ListItemText>
+          <ListItemText>Delete draft</ListItemText>
         </MenuItem>
       </Menu>
+
+      <RecordPaymentDialog
+        open={paymentOpen}
+        invoice={
+          selectedInvoice
+            ? {
+                id: selectedInvoice.id,
+                invoice_number: selectedInvoice.invoice_number,
+                balance: Math.max(
+                  0,
+                  Number((selectedInvoice as any).balance_amount ??
+                    (Number(selectedInvoice.total_amount || 0) - Number(selectedInvoice.paid_amount || 0) - Number((selectedInvoice as any).credited_amount || 0)))
+                ),
+              }
+            : null
+        }
+        onClose={() => setPaymentOpen(false)}
+        onRecorded={() => fetchInvoices()}
+      />
+      <CreditNoteDialog
+        open={creditNoteOpen}
+        invoice={selectedInvoice ? { id: selectedInvoice.id, invoice_number: selectedInvoice.invoice_number } : null}
+        onClose={() => setCreditNoteOpen(false)}
+        onCreated={() => fetchInvoices()}
+      />
+
+      <CancelInvoiceDialog
+        open={cancelOpen}
+        invoice={selectedInvoice ? { id: selectedInvoice.id, invoice_number: selectedInvoice.invoice_number } : null}
+        onClose={() => setCancelOpen(false)}
+        onCancelled={() => fetchInvoices()}
+      />
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>
         <DialogTitle>Delete Invoice</DialogTitle>
         <DialogContent>
           <Typography>
-            Are you sure you want to delete invoice "{selectedInvoice?.invoice_number}"? This action cannot be undone.
+            Are you sure you want to delete invoice &quot;{selectedInvoice?.invoice_number}&quot;? This action cannot be undone.
           </Typography>
         </DialogContent>
         <DialogActions>

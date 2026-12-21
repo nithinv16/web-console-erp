@@ -1,7 +1,7 @@
-// @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server'
 import { reportService } from '@/lib/services/reports/report-service'
 import { ReportFilterOptions } from '@/lib/services/reports/report-filters'
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 /**
  * POST /api/reports/execute
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error('Error executing report:', error)
     return NextResponse.json(
-      { error: error.message || 'Failed to execute report' },
+      { error: publicErrorMessage(error, 'Failed to execute report') },
       { status: 500 }
     )
   }

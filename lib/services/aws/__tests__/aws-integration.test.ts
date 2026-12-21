@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * AWS Real AI Integration Tests
  * 

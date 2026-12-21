@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API Route: Get vendor accuracy metrics
  * 
@@ -13,7 +12,7 @@ import { accuracyMetricsService } from '@/lib/services/ocr/accuracy-metrics';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { vendorId: string } }
+  { params }: { params: Promise<{ vendorId: string }> }
 ) {
   try {
     const { searchParams } = new URL(request.url);
@@ -28,7 +27,7 @@ export async function GET(
     }
 
     const metrics = await accuracyMetricsService.calculateVendorAccuracy(
-      params.vendorId,
+      (await params).vendorId,
       new Date(startDate),
       new Date(endDate)
     );

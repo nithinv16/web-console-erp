@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -42,6 +41,7 @@ import {
   CalendarToday as CalendarIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSellerScope } from '@/hooks/useSellerScope';
 import { createClient } from '@/lib/supabase';
 import { DocumentExpiryService, ExpiringDocument, ExpiredDocument } from '@/lib/services/document-expiry';
 import { DocumentService } from '@/lib/services/document';
@@ -72,6 +72,9 @@ function TabPanel(props: TabPanelProps) {
 
 export default function ExpiringDocumentsPage() {
   const { user } = useAuth();
+  // Seller-scoped tenant: profiles has no company_id, so gating on user.company_id
+  // never passed and the page spun forever.
+  const { sellerId } = useSellerScope();
   const supabase = createClient();
   const [tabValue, setTabValue] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -88,20 +91,20 @@ export default function ExpiringDocumentsPage() {
   const documentService = new DocumentService(supabase);
 
   useEffect(() => {
-    if (user?.company_id) {
+    if (sellerId) {
       loadData();
     }
-  }, [user?.company_id]);
+  }, [sellerId]);
 
   const loadData = async () => {
-    if (!user?.company_id) return;
+    if (!sellerId) return;
     
     try {
       setLoading(true);
       const [soonData, monthData, expiredData] = await Promise.all([
-        expiryService.getDocumentsExpiringSoon(user.company_id),
-        expiryService.getDocumentsExpiringThisMonth(user.company_id),
-        expiryService.getExpiredDocuments(user.company_id),
+        expiryService.getDocumentsExpiringSoon(sellerId),
+        expiryService.getDocumentsExpiringThisMonth(sellerId),
+        expiryService.getExpiredDocuments(sellerId),
       ]);
 
       setExpiringSoon(soonData);
@@ -142,13 +145,13 @@ export default function ExpiringDocumentsPage() {
   };
 
   const handleViewDocument = async (documentId: string) => {
-    if (!user?.id || !user?.company_id) return;
+    if (!user?.id || !sellerId) return;
     
     try {
       const url = await documentService.getDownloadUrl(
         documentId,
         user.id,
-        user.company_id
+        sellerId
       );
       window.open(url, '_blank');
     } catch (error) {

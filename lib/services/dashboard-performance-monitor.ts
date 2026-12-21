@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Dashboard Performance Monitor
  * 

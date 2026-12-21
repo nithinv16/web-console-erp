@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Historical Transactions Import API
  * 
@@ -9,10 +8,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase';
 import { historicalTransactionsImporter, HistoricalTransactionsImportConfig } from '@/lib/services/migration/historical-transactions-importer';
+import { publicErrorMessage } from '@/lib/middleware/error-response';
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -26,7 +26,7 @@ export async function POST(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
     const body = await request.json();
 
     // Verify project exists and user has access
@@ -89,7 +89,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Historical transactions import error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to import historical transactions' },
+      { error: publicErrorMessage(error, 'Failed to import historical transactions') },
       { status: 500 }
     );
   }
@@ -101,7 +101,7 @@ export async function POST(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const supabase = createClient();
@@ -115,7 +115,7 @@ export async function GET(
       );
     }
 
-    const projectId = params.id;
+    const projectId = (await params).id;
 
     // Get staging data summary for historical transactions
     const { data: stagingData, error: stagingError } = await supabase
@@ -173,7 +173,7 @@ export async function GET(
   } catch (error: any) {
     console.error('Get historical transactions status error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to get historical transactions status' },
+      { error: publicErrorMessage(error, 'Failed to get historical transactions status') },
       { status: 500 }
     );
   }

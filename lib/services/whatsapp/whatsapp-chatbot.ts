@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * WhatsApp Chatbot Service
  * 
@@ -12,6 +11,7 @@
 
 import { createClient } from '@/lib/supabase';
 import { whatsappAPI } from './whatsapp-business-api';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { orderStatusService } from './order-status';
 import { orderPlacementService } from './order-placement';
 
@@ -150,11 +150,13 @@ export class WhatsAppChatbot {
       }
 
       // Format response
-      const stockStatus = product.stock_quantity > 0 ? '✅ In Stock' : '❌ Out of Stock';
+      // stock_available, not stock_quantity: the latter exists but is NULL in every row,
+      // so this always reported "Out of Stock".
+      const stockStatus = (product.stock_available || 0) > 0 ? '✅ In Stock' : '❌ Out of Stock';
       const response = `📦 *Product: ${product.name}*\n\n` +
         `Stock: ${stockStatus}\n` +
-        `Available Quantity: ${product.stock_quantity || 0}\n` +
-        `Price: ₹${product.retail_price || product.mrp}\n` +
+        `Available Quantity: ${product.stock_available || 0}\n` +
+        `Price: ₹${product.price || product.mrp}\n` +
         `SKU: ${product.sku}\n\n` +
         `Reply "ORDER ${product.sku} x1" to place an order.`;
 
@@ -204,7 +206,7 @@ export class WhatsAppChatbot {
       }
 
       // Get customer-specific price if customer ID available
-      let price = product.retail_price || product.mrp;
+      let price = product.price || product.mrp;
       if (query.customerId) {
         const customerPrice = await this.getCustomerPrice(query.customerId, product.id);
         if (customerPrice) {
@@ -327,10 +329,11 @@ export class WhatsAppChatbot {
   private async searchProduct(searchTerm: string): Promise<any | null> {
     try {
       // Try exact match first (by SKU/code)
+      const safeSearchTerm = sanitizePostgRestFilterValue(searchTerm);
       const { data: exactMatch } = await this.supabase
         .from('products')
         .select('*')
-        .or(`sku.ilike.%${searchTerm}%,code.ilike.%${searchTerm}%,name.ilike.%${searchTerm}%`)
+        .or(`sku.ilike.%${safeSearchTerm}%,code.ilike.%${safeSearchTerm}%,name.ilike.%${safeSearchTerm}%`)
         .limit(1)
         .single();
 

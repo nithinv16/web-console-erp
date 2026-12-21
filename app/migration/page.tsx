@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import { useState, useEffect } from 'react';
@@ -423,7 +422,7 @@ export default function MigrationPortalPage() {
 
             <Alert severity="info">
               <Typography variant="body2">
-                After creating the project, you'll be able to upload files or provide credentials to connect to your source system.
+                After creating the project, you&apos;ll be able to upload files or provide credentials to connect to your source system.
               </Typography>
             </Alert>
           </Box>

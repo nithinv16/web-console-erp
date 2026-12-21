@@ -236,22 +236,23 @@ await database.clearAllData();
 
 ### Configure Backend URL
 
-Update `src/services/apiClient.ts`:
+Set `expo.extra.apiBaseUrl` in `app.json` (or per EAS build profile) to the web console's
+origin, e.g. `"https://erp.example.com"`. In development an empty value falls back to
+`http://localhost:3000`. A release build with no (or a non-HTTPS) value shows a
+configuration error at startup instead of calling a placeholder host.
 
-```typescript
-this.baseURL = __DEV__ 
-  ? 'http://localhost:3000'  // Development
-  : 'https://api.yourdomain.com';  // Production
-```
+### Sign-in
 
-### Test API Connection
+Sellers sign in with their registered mobile number and an SMS OTP (there is no
+email/password). The app calls `POST /api/auth/otp/send` and `POST /api/auth/otp/verify`,
+stores the access/refresh tokens in expo-secure-store, and refreshes through
+`POST /api/auth/refresh` when a request returns 401.
 
 ```typescript
 import { apiClient } from './src/services/apiClient';
 
-// Test login
-const result = await apiClient.login('user@example.com', 'password');
-console.log('Login successful:', result);
+await apiClient.requestOtp('+919876543210');
+const user = await apiClient.verifyOtp('+919876543210', '123456');
 ```
 
 ## Performance Optimization

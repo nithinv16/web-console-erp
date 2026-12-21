@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * API endpoint for SLA monitoring
  */

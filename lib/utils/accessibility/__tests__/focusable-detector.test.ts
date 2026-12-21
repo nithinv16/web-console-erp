@@ -3,6 +3,15 @@
  */
 
 import { FocusableDetector } from '../focusable-detector';
+import { installLayoutMock } from '@/lib/__tests__/helpers/layout-mock';
+
+// jsdom has no layout (offsetWidth/offsetHeight are always 0), which the
+// visibility checks under test rely on.
+let restoreLayout: () => void;
+beforeAll(() => {
+  restoreLayout = installLayoutMock();
+});
+afterAll(() => restoreLayout());
 
 describe('FocusableDetector', () => {
   let detector: FocusableDetector;
@@ -39,6 +48,29 @@ describe('FocusableDetector', () => {
       
       const focusable = detector.findFocusableElements(container);
       expect(focusable).toHaveLength(0);
+    });
+
+    it('should not include elements that are not rendered', () => {
+      container.innerHTML = `
+        <div style="display: none"><button>Inside display:none</button></div>
+        <button style="visibility: hidden">Invisible</button>
+        <button hidden>Hidden attribute</button>
+        <button tabindex="-1">Removed from tab order</button>
+      `;
+
+      const focusable = detector.findFocusableElements(container);
+      expect(focusable).toHaveLength(0);
+    });
+
+    it('should report tab index and aria-hidden state', () => {
+      container.innerHTML = `
+        <div tabindex="2" id="a">A</div>
+        <div aria-hidden="true"><button id="b">B</button></div>
+      `;
+
+      const [a, b] = detector.findFocusableElements(container);
+      expect(a).toMatchObject({ tabIndex: 2, isVisible: true, ariaHidden: false });
+      expect(b).toMatchObject({ tabIndex: 0, isVisible: true, ariaHidden: true });
     });
 
     it('should not include hidden inputs', () => {

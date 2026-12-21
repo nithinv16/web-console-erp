@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Recent Actions Service
  * 

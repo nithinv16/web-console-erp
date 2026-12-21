@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * GST Mismatch Export API
  * 
@@ -9,7 +8,8 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { requireUser } from '@/lib/api/route-guard';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { 
   GSTMismatchCategorizer,
   type CategorizedMismatch,
@@ -18,10 +18,7 @@ import {
   type ResolutionStatus,
 } from '@/lib/services/reconciliation/gst-mismatch-categorizer';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 /**
  * GET /api/gst-reconciliation/mismatches/export
@@ -30,7 +27,17 @@ const supabase = createClient(
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const companyId = searchParams.get('companyId');
+    const auth = await requireUser();
+    if (!auth.ok) return auth.response;
+    // Tenant = the authenticated seller; a companyId in the URL must be the caller's own.
+    const requestedCompanyId = searchParams.get('companyId');
+    if (requestedCompanyId && requestedCompanyId !== auth.context.userId) {
+      return NextResponse.json(
+        { error: 'Requested company does not belong to the current user', code: 'AUTHORIZATION_ERROR' },
+        { status: 403 }
+      );
+    }
+    const companyId = auth.context.userId;
     const taxPeriod = searchParams.get('taxPeriod');
     const reconciliationId = searchParams.get('reconciliationId');
     const category = searchParams.get('category') as MismatchCategory | null;

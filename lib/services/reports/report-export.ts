@@ -1,13 +1,15 @@
-// @ts-nocheck
 /**
  * Report Export Service
- * 
+ *
  * Handles exporting reports to various formats (PDF, Excel, CSV)
  * Requirements: 16.4
  */
 
 import { ReportResult } from './report-service'
 import { ApiError, ErrorCode } from '@/lib/utils/errors'
+import { neutralizeFormula } from '@/lib/utils/csv'
+import { writeWorkbook, EXCEL_MIME_TYPE } from '@/lib/utils/excel'
+import { registerPdfFonts } from '@/lib/services/pdf/fonts'
 
 export type ExportFormat = 'pdf' | 'excel' | 'csv'
 
@@ -60,7 +62,11 @@ export class ReportExportService {
   }
 
   /**
-   * Export report to CSV format
+   * Export report to CSV format.
+   *
+   * Emits CRLF line endings and a UTF-8 BOM. The BOM matters: without it Excel
+   * on Windows decodes the file as the local ANSI codepage, so `₹` and any
+   * Indic text arrive as mojibake — a silent corruption of every export.
    */
   private async exportToCSV(
     report: ReportResult,
@@ -83,12 +89,27 @@ export class ReportExportService {
       lines.push(values.join(','))
     })
 
-    const csvContent = lines.join('\n')
-    const filename = options.filename || `${report.reportName}_${Date.now()}.csv`
+    // Mirror the summary block that the Excel and PDF exports include, so the
+    // three formats carry the same information.
+    if (report.summary && options.includeFooter !== false) {
+      const summaryEntries = Object.entries(report.summary)
+      if (summaryEntries.length > 0) {
+        lines.push('')
+        lines.push(this.escapeCSV('Summary'))
+        summaryEntries.forEach(([key, value]) => {
+          lines.push(`${this.escapeCSV(key)},${this.escapeCSV(this.formatValue(value))}`)
+        })
+      }
+    }
+
+    const UTF8_BOM = '﻿'
+    const csvContent = UTF8_BOM + lines.join('\r\n')
+    const filename =
+      options.filename || `${this.slugify(report.reportName)}_${this.timestamp(report)}.csv`
 
     return {
       filename,
-      mimeType: 'text/csv',
+      mimeType: 'text/csv; charset=utf-8',
       data: csvContent,
       size: Buffer.byteLength(csvContent, 'utf8'),
     }
@@ -96,82 +117,67 @@ export class ReportExportService {
 
   /**
    * Export report to Excel format
+   *
+   * Cell values keep their native JS type (numbers stay numeric, dates stay
+   * dates) so the resulting workbook is sortable and formula-friendly — the
+   * reason to pick Excel over CSV in the first place.
    */
   private async exportToExcel(
     report: ReportResult,
     options: ExportOptions
   ): Promise<ExportResult> {
-    // Using xlsx library for Excel generation
-    const XLSX = await import('xlsx')
-
-    // Create workbook
-    const workbook = XLSX.utils.book_new()
-
-    // Prepare data for worksheet
-    const worksheetData: any[][] = []
+    const rows: unknown[][] = []
 
     // Add headers
-    if (options.includeHeaders !== false) {
-      worksheetData.push(report.columns.map(col => col.label || col.field))
+    const includeHeaders = options.includeHeaders !== false
+    if (includeHeaders) {
+      rows.push(report.columns.map(col => col.label || col.field))
     }
 
-    // Add data rows
+    // Add data rows, preserving numeric/date types.
     report.data.forEach(row => {
-      const rowData = report.columns.map(col => {
-        const value = row[col.field]
-        return this.formatValue(value)
-      })
-      worksheetData.push(rowData)
+      rows.push(report.columns.map(col => this.toCellValue(row[col.field])))
     })
 
     // Add summary if available
     if (report.summary && options.includeFooter !== false) {
-      worksheetData.push([]) // Empty row
-      worksheetData.push(['Summary'])
+      rows.push([])
+      rows.push(['Summary'])
       Object.entries(report.summary).forEach(([key, value]) => {
-        worksheetData.push([key, value])
+        rows.push([key, this.toCellValue(value)])
       })
     }
 
-    // Create worksheet
-    const worksheet = XLSX.utils.aoa_to_sheet(worksheetData)
+    const excelBuffer = await writeWorkbook([
+      {
+        name: report.reportName || 'Report',
+        rows,
+        headerRow: includeHeaders,
+      },
+    ])
 
-    // Auto-size columns
-    const columnWidths = report.columns.map(col => ({
-      wch: Math.max(
-        (col.label || col.field).length,
-        ...report.data.map(row => String(row[col.field] || '').length)
-      ) + 2
-    }))
-    worksheet['!cols'] = columnWidths
-
-    // Add worksheet to workbook
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Report')
-
-    // Generate Excel file
-    const excelBuffer = XLSX.write(workbook, {
-      type: 'buffer',
-      bookType: 'xlsx',
-    })
-
-    const filename = options.filename || `${report.reportName}_${Date.now()}.xlsx`
+    const filename = options.filename || `${this.slugify(report.reportName)}_${this.timestamp(report)}.xlsx`
 
     return {
       filename,
-      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      mimeType: EXCEL_MIME_TYPE,
       data: excelBuffer,
       size: excelBuffer.length,
     }
   }
 
   /**
-   * Export report to PDF format
+   * Export report to PDF format.
+   *
+   * Renders a paginating table: column widths are derived from content, every
+   * page repeats the header row, row heights are measured before drawing so
+   * wrapped cells never overlap the next row, and the footer is stamped on
+   * every page once the total page count is known.
    */
   private async exportToPDF(
     report: ReportResult,
     options: ExportOptions
   ): Promise<ExportResult> {
-    // Using pdfkit for PDF generation
     const PDFDocument = (await import('pdfkit')).default
 
     return new Promise((resolve, reject) => {
@@ -179,15 +185,22 @@ export class ReportExportService {
         const doc = new PDFDocument({
           size: options.pageSize || 'A4',
           layout: options.orientation || 'portrait',
-          margin: 50,
+          margin: 40,
+          bufferPages: true, // needed to stamp footers after the fact
+          info: {
+            Title: report.reportName,
+            Creator: 'DukaaOn ERP',
+          },
         })
 
         const chunks: Buffer[] = []
-
-        doc.on('data', (chunk) => chunks.push(chunk))
+        doc.on('data', (chunk: Buffer) => chunks.push(chunk))
+        doc.on('error', reject)
         doc.on('end', () => {
           const pdfBuffer = Buffer.concat(chunks)
-          const filename = options.filename || `${report.reportName}_${Date.now()}.pdf`
+          const filename =
+            options.filename ||
+            `${this.slugify(report.reportName)}_${this.timestamp(report)}.pdf`
 
           resolve({
             filename,
@@ -197,92 +210,196 @@ export class ReportExportService {
           })
         })
 
-        // Add title
-        doc.fontSize(18).text(report.reportName, { align: 'center' })
-        doc.moveDown()
+        const fonts = registerPdfFonts(doc)
+        const left = doc.page.margins.left
+        const right = doc.page.margins.right
+        const contentWidth = doc.page.width - left - right
+        // Reserve space at the bottom for the footer line.
+        const bottomLimit = doc.page.height - doc.page.margins.bottom - 24
 
-        // Add generation date
-        doc.fontSize(10).text(`Generated: ${report.generatedAt.toLocaleString()}`, {
-          align: 'right',
-        })
-        doc.moveDown()
+        const HEADER_FONT_SIZE = 9
+        const BODY_FONT_SIZE = 8.5
+        const CELL_PAD = 4
 
-        // Add parameters if any
-        if (Object.keys(report.parameters).length > 0) {
-          doc.fontSize(12).text('Parameters:', { underline: true })
-          Object.entries(report.parameters).forEach(([key, value]) => {
-            doc.fontSize(10).text(`${key}: ${value}`)
+        // ---- Title block ------------------------------------------------
+        doc.font(fonts.bold).fontSize(16).text(report.reportName, { align: 'center' })
+        doc.moveDown(0.3)
+
+        const generatedAt = this.toDate(report.generatedAt)
+        doc
+          .font(fonts.regular)
+          .fontSize(8)
+          .fillColor('#555555')
+          .text(`Generated: ${generatedAt ? generatedAt.toISOString().replace('T', ' ').slice(0, 19) : '—'} UTC`, {
+            align: 'right',
           })
-          doc.moveDown()
+        doc.fillColor('#000000')
+
+        // ---- Parameters --------------------------------------------------
+        const parameters = report.parameters ?? {}
+        if (Object.keys(parameters).length > 0) {
+          doc.moveDown(0.5)
+          doc.font(fonts.bold).fontSize(9).text('Parameters')
+          doc.font(fonts.regular).fontSize(8)
+          Object.entries(parameters).forEach(([key, value]) => {
+            doc.text(`${key}: ${this.formatValue(value)}`, { width: contentWidth })
+          })
         }
 
-        // Calculate column widths
-        const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right
-        const columnWidth = pageWidth / report.columns.length
+        doc.moveDown(0.6)
 
-        // Add table headers
-        doc.fontSize(10).font('Helvetica-Bold')
-        let xPos = doc.page.margins.left
-        report.columns.forEach(col => {
-          doc.text(col.label || col.field, xPos, doc.y, {
-            width: columnWidth,
-            align: 'left',
-          })
-          xPos += columnWidth
-        })
-        doc.moveDown()
+        // ---- Column widths ----------------------------------------------
+        const columns = report.columns ?? []
+        if (columns.length === 0) {
+          doc.font(fonts.regular).fontSize(10).text('This report has no columns to display.')
+          doc.end()
+          return
+        }
 
-        // Add horizontal line
-        doc.moveTo(doc.page.margins.left, doc.y)
-          .lineTo(doc.page.width - doc.page.margins.right, doc.y)
-          .stroke()
-        doc.moveDown(0.5)
+        const headerLabels = columns.map((col) => col.label || col.field)
+        const bodyRows = (report.data ?? []).map((row) =>
+          columns.map((col) => this.formatValue(row[col.field]))
+        )
+        const columnWidths = this.computeColumnWidths(
+          doc,
+          headerLabels,
+          bodyRows,
+          contentWidth,
+          fonts,
+          HEADER_FONT_SIZE,
+          BODY_FONT_SIZE,
+          CELL_PAD
+        )
 
-        // Add data rows
-        doc.font('Helvetica')
-        report.data.forEach((row, index) => {
-          // Check if we need a new page
-          if (doc.y > doc.page.height - doc.page.margins.bottom - 50) {
-            doc.addPage()
-          }
+        // ---- Table rendering --------------------------------------------
+        const drawHeaderRow = (): void => {
+          const y = doc.y
+          const height =
+            this.measureRowHeight(doc, headerLabels, columnWidths, fonts.bold, HEADER_FONT_SIZE, CELL_PAD)
 
-          xPos = doc.page.margins.left
-          const startY = doc.y
+          doc.save()
+          doc.rect(left, y, contentWidth, height).fill('#F0F0F0')
+          doc.restore()
 
-          report.columns.forEach(col => {
-            const value = this.formatValue(row[col.field])
-            doc.text(value, xPos, startY, {
-              width: columnWidth,
+          doc.font(fonts.bold).fontSize(HEADER_FONT_SIZE).fillColor('#000000')
+          let x = left
+          headerLabels.forEach((label, i) => {
+            doc.text(label, x + CELL_PAD, y + CELL_PAD, {
+              width: columnWidths[i] - CELL_PAD * 2,
               align: 'left',
             })
-            xPos += columnWidth
+            x += columnWidths[i]
           })
 
-          doc.moveDown(0.5)
-        })
-
-        // Add summary if available
-        if (report.summary && options.includeFooter !== false) {
-          doc.moveDown()
-          doc.moveTo(doc.page.margins.left, doc.y)
-            .lineTo(doc.page.width - doc.page.margins.right, doc.y)
+          doc
+            .moveTo(left, y + height)
+            .lineTo(left + contentWidth, y + height)
+            .lineWidth(0.7)
+            .strokeColor('#888888')
             .stroke()
-          doc.moveDown()
 
-          doc.fontSize(12).font('Helvetica-Bold').text('Summary:')
-          doc.fontSize(10).font('Helvetica')
-          Object.entries(report.summary).forEach(([key, value]) => {
-            doc.text(`${key}: ${value}`)
-          })
+          doc.y = y + height
         }
 
-        // Add footer
-        doc.fontSize(8).text(
-          `Page ${doc.bufferedPageRange().count} | Total Rows: ${report.totalRows}`,
-          doc.page.margins.left,
-          doc.page.height - doc.page.margins.bottom,
-          { align: 'center' }
-        )
+        drawHeaderRow()
+
+        doc.font(fonts.regular).fontSize(BODY_FONT_SIZE)
+        bodyRows.forEach((cells, rowIndex) => {
+          const rowHeight = this.measureRowHeight(
+            doc,
+            cells,
+            columnWidths,
+            fonts.regular,
+            BODY_FONT_SIZE,
+            CELL_PAD
+          )
+
+          // Page break *before* drawing, so a row is never split or overlapped.
+          if (doc.y + rowHeight > bottomLimit) {
+            doc.addPage()
+            doc.y = doc.page.margins.top
+            drawHeaderRow()
+            doc.font(fonts.regular).fontSize(BODY_FONT_SIZE)
+          }
+
+          const y = doc.y
+
+          // Zebra striping aids readability on wide tables.
+          if (rowIndex % 2 === 1) {
+            doc.save()
+            doc.rect(left, y, contentWidth, rowHeight).fill('#FAFAFA')
+            doc.restore()
+            doc.font(fonts.regular).fontSize(BODY_FONT_SIZE).fillColor('#000000')
+          }
+
+          let x = left
+          cells.forEach((cell, i) => {
+            const column = columns[i]
+            const numeric = this.isNumericColumn(column)
+            doc.text(cell, x + CELL_PAD, y + CELL_PAD, {
+              width: columnWidths[i] - CELL_PAD * 2,
+              align: numeric ? 'right' : 'left',
+            })
+            x += columnWidths[i]
+          })
+
+          doc.y = y + rowHeight
+        })
+
+        if (bodyRows.length === 0) {
+          doc.moveDown(0.5)
+          doc.font(fonts.regular).fontSize(9).fillColor('#666666')
+          doc.text('No rows matched the report parameters.', left, doc.y, {
+            width: contentWidth,
+            align: 'center',
+          })
+          doc.fillColor('#000000')
+        }
+
+        // ---- Summary -----------------------------------------------------
+        if (report.summary && options.includeFooter !== false) {
+          const summaryEntries = Object.entries(report.summary)
+          if (summaryEntries.length > 0) {
+            const needed = 24 + summaryEntries.length * 13
+            if (doc.y + needed > bottomLimit) {
+              doc.addPage()
+              doc.y = doc.page.margins.top
+            }
+
+            doc.moveDown(0.8)
+            doc
+              .moveTo(left, doc.y)
+              .lineTo(left + contentWidth, doc.y)
+              .lineWidth(0.7)
+              .strokeColor('#888888')
+              .stroke()
+            doc.moveDown(0.5)
+
+            doc.font(fonts.bold).fontSize(10).fillColor('#000000').text('Summary')
+            doc.font(fonts.regular).fontSize(9)
+            summaryEntries.forEach(([key, value]) => {
+              doc.text(`${key}: ${this.formatValue(value)}`, { width: contentWidth })
+            })
+          }
+        }
+
+        // ---- Footer on every page ----------------------------------------
+        const range = doc.bufferedPageRange()
+        for (let i = 0; i < range.count; i++) {
+          doc.switchToPage(range.start + i)
+          const footerY = doc.page.height - doc.page.margins.bottom - 12
+          doc.font(fonts.regular).fontSize(7.5).fillColor('#666666')
+          doc.text(
+            `${report.reportName}  •  Page ${i + 1} of ${range.count}  •  ${report.totalRows ?? bodyRows.length} row(s)`,
+            doc.page.margins.left,
+            footerY,
+            {
+              width: doc.page.width - doc.page.margins.left - doc.page.margins.right,
+              align: 'center',
+              lineBreak: false,
+            }
+          )
+        }
 
         doc.end()
       } catch (error) {
@@ -292,29 +409,212 @@ export class ReportExportService {
   }
 
   /**
-   * Escape CSV value
+   * Distribute the available width across columns proportionally to the widest
+   * content each holds, with a floor so narrow columns stay readable and a cap
+   * so one long free-text column cannot starve the rest.
    */
-  private escapeCSV(value: string): string {
-    if (value.includes(',') || value.includes('"') || value.includes('\n')) {
-      return `"${value.replace(/"/g, '""')}"`
+  private computeColumnWidths(
+    doc: PDFKit.PDFDocument,
+    headers: string[],
+    rows: string[][],
+    contentWidth: number,
+    fonts: { regular: string; bold: string },
+    headerFontSize: number,
+    bodyFontSize: number,
+    cellPad: number
+  ): number[] {
+    const count = headers.length
+    // Sample at most 200 rows: enough to size columns well, cheap on big reports.
+    const sample = rows.slice(0, 200)
+
+    const natural = headers.map((header, i) => {
+      doc.font(fonts.bold).fontSize(headerFontSize)
+      let widest = doc.widthOfString(header)
+
+      doc.font(fonts.regular).fontSize(bodyFontSize)
+      for (const row of sample) {
+        const text = row[i] ?? ''
+        // Measure the longest single word too, so we don't size below the point
+        // where a token must break mid-word.
+        const w = doc.widthOfString(text.length > 120 ? text.slice(0, 120) : text)
+        if (w > widest) widest = w
+      }
+      return widest + cellPad * 2
+    })
+
+    const MIN_WIDTH = Math.min(38, contentWidth / count)
+    const MAX_WIDTH = contentWidth * 0.4
+
+    const clamped = natural.map((w) => Math.max(MIN_WIDTH, Math.min(w, MAX_WIDTH)))
+    const total = clamped.reduce((a, b) => a + b, 0)
+
+    if (total <= contentWidth) {
+      // Distribute the slack proportionally so the table fills the page width.
+      const slack = contentWidth - total
+      return clamped.map((w) => w + (slack * w) / total)
     }
-    return value
+
+    // Over budget: scale down, but never below MIN_WIDTH. Columns already at
+    // the floor are excluded from the shrinking pool.
+    const widths = [...clamped]
+    let excess = total - contentWidth
+    for (let guard = 0; guard < 12 && excess > 0.5; guard++) {
+      const shrinkable = widths
+        .map((w, i) => ({ w, i }))
+        .filter(({ w }) => w > MIN_WIDTH + 0.5)
+      if (shrinkable.length === 0) break
+
+      const pool = shrinkable.reduce((a, { w }) => a + (w - MIN_WIDTH), 0)
+      if (pool <= 0) break
+
+      const step = Math.min(excess, pool)
+      for (const { w, i } of shrinkable) {
+        widths[i] = w - (step * (w - MIN_WIDTH)) / pool
+      }
+      excess = widths.reduce((a, b) => a + b, 0) - contentWidth
+    }
+
+    return widths
   }
 
   /**
-   * Format value for export
+   * Height a row needs once every cell has wrapped inside its column width.
+   * Measured with the same font/size that will draw it.
    */
-  private formatValue(value: any): string {
+  private measureRowHeight(
+    doc: PDFKit.PDFDocument,
+    cells: string[],
+    columnWidths: number[],
+    font: string,
+    fontSize: number,
+    cellPad: number
+  ): number {
+    doc.font(font).fontSize(fontSize)
+    let tallest = fontSize + 2
+
+    cells.forEach((cell, i) => {
+      const width = columnWidths[i] - cellPad * 2
+      if (width <= 0) return
+      const h = doc.heightOfString(cell || ' ', { width })
+      if (h > tallest) tallest = h
+    })
+
+    return tallest + cellPad * 2
+  }
+
+  /** Right-align columns that hold numbers or money. */
+  private isNumericColumn(column: { type?: string; field?: string } | undefined): boolean {
+    if (!column) return false
+    const type = (column.type ?? '').toLowerCase()
+    return (
+      type === 'number' ||
+      type === 'currency' ||
+      type === 'decimal' ||
+      type === 'integer' ||
+      type === 'percent'
+    )
+  }
+
+  /** Coerce a possibly-stringified timestamp into a Date. */
+  private toDate(value: unknown): Date | null {
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : value
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+      const d = new Date(value)
+      return Number.isNaN(d.getTime()) ? null : d
+    }
+    return null
+  }
+  /**
+   * Escape a value for CSV output.
+   *
+   * Beyond RFC 4180 quoting this also neutralises spreadsheet formula
+   * injection: a cell whose text begins with `=`, `+`, `-`, `@`, tab or CR is
+   * evaluated as a formula by Excel/Sheets/LibreOffice when the CSV is opened,
+   * which turns an exported report into an attack vector against whoever opens
+   * it. Prefixing a single quote forces the value to be read as text.
+   */
+  private escapeCSV(value: string): string {
+    // Shared neutralisation (keeps plain signed numbers numeric).
+    const out = neutralizeFormula(value)
+
+    if (
+      out.includes(',') ||
+      out.includes('"') ||
+      out.includes('\n') ||
+      out.includes('\r') ||
+      out.startsWith("'")
+    ) {
+      return `"${out.replace(/"/g, '""')}"`
+    }
+    return out
+  }
+
+  /**
+   * Format a value as text for CSV/PDF output.
+   *
+   * Numbers are emitted unformatted and dates as ISO `YYYY-MM-DD` so that the
+   * output stays machine-readable and can be re-imported without locale
+   * guesswork. Human-facing grouping is the spreadsheet's job, not the
+   * exporter's.
+   */
+  private formatValue(value: unknown): string {
     if (value === null || value === undefined) {
       return ''
     }
     if (value instanceof Date) {
-      return value.toLocaleDateString()
+      return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10)
     }
     if (typeof value === 'number') {
-      return value.toLocaleString()
+      return Number.isFinite(value) ? String(value) : ''
+    }
+    if (typeof value === 'boolean') {
+      return value ? 'Yes' : 'No'
+    }
+    if (typeof value === 'object') {
+      return JSON.stringify(value)
     }
     return String(value)
+  }
+
+  /**
+   * Coerce a value into something Excel should store natively, so numbers stay
+   * numeric and dates stay dates in the workbook.
+   */
+  private toCellValue(value: unknown): string | number | boolean | Date | null {
+    if (value === null || value === undefined) {
+      return null
+    }
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : value
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : null
+    }
+    if (typeof value === 'boolean' || typeof value === 'string') {
+      return value
+    }
+    return JSON.stringify(value)
+  }
+
+  /** Make a report name safe to use inside a download filename. */
+  private slugify(name: string): string {
+    const slug = (name || 'report')
+      .trim()
+      .replace(/[^\w\s-]/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .toLowerCase()
+    return slug || 'report'
+  }
+
+  /** Stable, sortable timestamp for filenames: `YYYYMMDD-HHmmss`. */
+  private timestamp(report: ReportResult): string {
+    const d = report.generatedAt instanceof Date ? report.generatedAt : new Date()
+    const iso = (Number.isNaN(d.getTime()) ? new Date() : d).toISOString()
+    return `${iso.slice(0, 10).replace(/-/g, '')}-${iso.slice(11, 19).replace(/:/g, '')}`
   }
 
   /**

@@ -1,23 +1,112 @@
-// @ts-nocheck
 /**
  * POS Interface Service
- * Simplified Point of Sale interface for kirana stores and retailers
- * Optimized for quick billing with large buttons and minimal fields
- * 
+ *
+ * Simplified point of sale for kirana stores and retailers: quick billing, large
+ * buttons, minimal fields.
+ *
+ * WHAT CHANGED AND WHY
+ *
+ * The previous implementation could not work against the deployed schema. Every one of
+ * these was verified against information_schema:
+ *
+ *   1. processBill() wrote four tables in sequence with no transaction: invoices,
+ *      invoice_line_items, payments, then a read-modify-write on inventory. Each write
+ *      was individually broken:
+ *        - no invoice_number supplied, but the column is NOT NULL with no default and
+ *          no trigger
+ *        - payment_method / payment_status inserted; neither column exists
+ *        - invoice_type 'B2C' against CHECK (invoice_type IN ('sales','purchase'))
+ *        - status 'PAID' against a CHECK permitting only lowercase values
+ *        - invoice_line_items and inventory do not exist; the real tables are
+ *          invoice_items and inventory_stock
+ *      Even had they existed, a failure partway left an invoice with no lines, or
+ *      stock moved with no bill.
+ *
+ *   2. Product reads selected columns that do not exist: selling_price,
+ *      quantity_on_hand, discount_percentage. So the counter could not find a single
+ *      product to bill.
+ *
+ *   3. Neither product read filtered by seller_id. `products` is a shared marketplace
+ *      table, so with permissive RLS a seller could add another seller's item to the
+ *      cart. Every query below is now seller-scoped explicitly, independently of RLS.
+ *
+ *   4. Cart tax was a single rate per line with no CGST/SGST split, computed here and
+ *      again in three other places, all differently.
+ *
+ * Now: reads are seller-scoped and use real columns; cart totals come from
+ * lib/services/invoice-totals.ts — the same module the invoice command mirrors — so the
+ * amount on screen is the amount on the bill; and the sale is one call to
+ * erp_create_pos_sale via lib/repositories/invoices-repository.ts, which writes the
+ * customer, invoice, lines, stock movement and payment in a single transaction and works
+ * offline.
+ *
  * Requirements: 8.1
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
+import {
+  InvoiceLineInput,
+  computeInvoiceTotals,
+  isInterstateSupply,
+  stateCodeFromGstin,
+} from '@/lib/services/invoice-totals';
+import {
+  CachedInvoice,
+  CreateInvoiceResult,
+  PosCustomerInput,
+  createPosSale,
+} from '@/lib/repositories/invoices-repository';
+import { getCachedProducts } from '@/lib/repositories/products-repository';
+
+/**
+ * Columns that actually exist on the deployed `products` table.
+ *
+ * hsn_code, tax_rate and barcode were added by migration 20260916000000. There is no
+ * selling_price (use price), no quantity_on_hand (use stock_available, which is a
+ * trigger-maintained rollup of inventory_stock), and no cost_price or sku.
+ */
+const PRODUCT_COLUMNS =
+  'id, seller_id, name, unit, price, mrp, tax_rate, tax_inclusive, hsn_code, barcode, stock_available, price_review_required, status, is_active';
+
+export interface POSProduct {
+  id: string;
+  seller_id: string;
+  name: string;
+  unit?: string | null;
+  price?: number | null;
+  mrp?: number | null;
+  tax_rate?: number | null;
+  /** TRUE when `price` already contains GST (MRP pricing). */
+  tax_inclusive?: boolean | null;
+  /** TRUE when the price is unconfirmed placeholder data and must not be billed. */
+  price_review_required?: boolean | null;
+  hsn_code?: string | null;
+  barcode?: string | null;
+  stock_available?: number | null;
+}
 
 export interface POSCartItem {
   id: string;
   productId: string;
   productName: string;
-  barcode?: string;
+  barcode?: string | null;
+  hsnCode?: string | null;
+  unit?: string | null;
+  /** Numeric so units sold by weight (kg) can be billed. */
   quantity: number;
   rate: number;
+  /** Percentage. */
   discount: number;
   taxRate: number;
+  /**
+   * TRUE when `rate` already contains the GST. The line total then equals qty x rate and
+   * the tax shown is extracted from it, rather than added on top.
+   */
+  taxInclusive: boolean;
+  /** Stock on hand when the product was added, for an at-a-glance warning. */
+  stockAvailable?: number | null;
+  /** Line total including tax. Derived, never set by hand. */
   amount: number;
 }
 
@@ -25,8 +114,16 @@ export interface POSCart {
   items: POSCartItem[];
   subtotal: number;
   totalDiscount: number;
+  /** Taxable value: subtotal minus discount. */
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
   totalTax: number;
+  roundOff: number;
   grandTotal: number;
+  /** True when the supply is interstate, so the bill shows IGST rather than CGST+SGST. */
+  isInterstate: boolean;
 }
 
 export interface POSPayment {
@@ -42,321 +139,446 @@ export interface POSBillResult {
   paymentReceived: number;
   changeAmount: number;
   timestamp: Date;
+  /** True when the bill was queued locally and has not reached the server yet. */
+  queued: boolean;
+  /** Stock shortfalls the server auto-covered on replay. Empty until synced. */
+  stockAdjustments: any[];
+  /**
+   * The invoice as stored locally, including line detail.
+   *
+   * Returned so the caller can print immediately with no network round trip — which is
+   * the only option offline, where the invoice does not exist server-side yet.
+   */
+  invoice: CachedInvoice;
+}
+
+/** Tax context for the current sale. Decides the CGST/SGST versus IGST presentation. */
+export interface POSTaxContext {
+  sellerGstin?: string | null;
+  customerGstin?: string | null;
+  customerStateCode?: string | null;
+  /**
+   * Override how prices are read for THIS bill.
+   *
+   * `undefined` means follow each product's own `tax_inclusive` flag, which is the normal
+   * case. Set it to force every line one way — useful when quoting a B2B buyer ex-tax from
+   * an MRP-priced catalogue, without editing the products.
+   */
+  priceMode?: 'inclusive' | 'exclusive';
 }
 
 export class POSInterfaceService {
   private supabase = createClient();
 
+  /* ---------------------------------------------------------------- *
+   * Product lookup
+   * ---------------------------------------------------------------- */
+
   /**
-   * Add product to cart by barcode or product ID
+   * Find products by name or barcode.
+   *
+   * Seller-scoped explicitly rather than relying on RLS, because `products` is shared
+   * with the marketplace and its policies are permissive.
+   *
+   * Falls back to the IndexedDB cache when the network is unavailable, so the counter
+   * keeps working offline — that cache is populated by
+   * hooks/useOfflineProducts.ts / products-repository.ts.
    */
-  async addToCart(
-    cart: POSCart,
-    productIdentifier: string,
-    quantity: number = 1
-  ): Promise<POSCart> {
+  async searchProducts(
+    query: string,
+    sellerId: string,
+    limit: number = 20
+  ): Promise<POSProduct[]> {
+    if (!sellerId) throw new Error('sellerId is required to search products');
+
+    const term = query.trim();
+    if (!term) return [];
+
     try {
-      // Search by barcode or product ID
-      const { data: product, error } = await this.supabase
+      const safe = sanitizePostgRestFilterValue(term);
+      const { data, error } = await this.supabase
         .from('products')
-        .select('id, name, barcode, selling_price, tax_rate, discount_percentage')
-        .or(`id.eq.${productIdentifier},barcode.eq.${productIdentifier}`)
-        .single();
+        .select(PRODUCT_COLUMNS)
+        .eq('seller_id', sellerId)
+        .or(`name.ilike.%${safe}%,barcode.ilike.%${safe}%`)
+        .limit(limit);
 
-      if (error || !product) {
-        throw new Error('Product not found');
-      }
+      if (error) throw error;
+      return (data || []) as POSProduct[];
+    } catch (error) {
+      console.warn('[POS] Online product search failed, using cache:', error);
+      return this.searchCachedProducts(term, sellerId, limit);
+    }
+  }
 
-      // Check if product already in cart
-      const existingItemIndex = cart.items.findIndex(
-        item => item.productId === product.id
+  /** Offline search over the locally cached catalogue. */
+  private async searchCachedProducts(
+    term: string,
+    sellerId: string,
+    limit: number
+  ): Promise<POSProduct[]> {
+    const cached = await getCachedProducts(sellerId);
+    const needle = term.toLowerCase();
+
+    return cached
+      .filter(
+        (row) =>
+          String(row.name ?? '').toLowerCase().includes(needle) ||
+          String(row.barcode ?? '').includes(term)
+      )
+      .slice(0, limit) as unknown as POSProduct[];
+  }
+
+  /**
+   * Resolve a single product by id or exact barcode, for scanner input.
+   *
+   * Exact match on barcode, not a LIKE: a scan should identify one product or none.
+   * uq_products_seller_barcode (migration 20260916000000) makes that unambiguous.
+   */
+  async findProduct(identifier: string, sellerId: string): Promise<POSProduct | null> {
+    if (!sellerId) throw new Error('sellerId is required to find a product');
+
+    const safe = sanitizePostgRestFilterValue(identifier.trim());
+    const isUuid = /^[0-9a-fA-F-]{36}$/.test(identifier.trim());
+
+    try {
+      const { data, error } = await this.supabase
+        .from('products')
+        .select(PRODUCT_COLUMNS)
+        .eq('seller_id', sellerId)
+        .or(isUuid ? `id.eq.${safe},barcode.eq.${safe}` : `barcode.eq.${safe}`)
+        .limit(1);
+
+      if (error) throw error;
+      return ((data || [])[0] as POSProduct) ?? null;
+    } catch (error) {
+      console.warn('[POS] Online product lookup failed, using cache:', error);
+      const cached = await getCachedProducts(sellerId);
+      const match = cached.find(
+        (row) => row.id === identifier.trim() || String(row.barcode ?? '') === identifier.trim()
       );
-
-      if (existingItemIndex >= 0) {
-        // Update quantity
-        cart.items[existingItemIndex].quantity += quantity;
-        cart.items[existingItemIndex].amount = this.calculateItemAmount(
-          cart.items[existingItemIndex]
-        );
-      } else {
-        // Add new item
-        const newItem: POSCartItem = {
-          id: `cart-${Date.now()}-${Math.random()}`,
-          productId: product.id,
-          productName: product.name,
-          barcode: product.barcode,
-          quantity,
-          rate: product.selling_price,
-          discount: product.discount_percentage || 0,
-          taxRate: product.tax_rate || 0,
-          amount: 0
-        };
-        newItem.amount = this.calculateItemAmount(newItem);
-        cart.items.push(newItem);
-      }
-
-      // Recalculate cart totals
-      return this.recalculateCart(cart);
-    } catch (error) {
-      console.error('Error adding to cart:', error);
-      throw error;
+      return (match as unknown as POSProduct) ?? null;
     }
   }
 
-  /**
-   * Remove item from cart
-   */
-  removeFromCart(cart: POSCart, itemId: string): POSCart {
-    cart.items = cart.items.filter(item => item.id !== itemId);
-    return this.recalculateCart(cart);
-  }
+  /* ---------------------------------------------------------------- *
+   * Cart
+   * ---------------------------------------------------------------- */
 
-  /**
-   * Update item quantity
-   */
-  updateQuantity(cart: POSCart, itemId: string, quantity: number): POSCart {
-    const item = cart.items.find(i => i.id === itemId);
-    if (item) {
-      item.quantity = quantity;
-      item.amount = this.calculateItemAmount(item);
-    }
-    return this.recalculateCart(cart);
-  }
-
-  /**
-   * Apply discount to item
-   */
-  applyDiscount(cart: POSCart, itemId: string, discountPercentage: number): POSCart {
-    const item = cart.items.find(i => i.id === itemId);
-    if (item) {
-      item.discount = discountPercentage;
-      item.amount = this.calculateItemAmount(item);
-    }
-    return this.recalculateCart(cart);
-  }
-
-  /**
-   * Calculate item amount with discount and tax
-   */
-  private calculateItemAmount(item: POSCartItem): number {
-    const baseAmount = item.quantity * item.rate;
-    const discountAmount = baseAmount * (item.discount / 100);
-    const taxableAmount = baseAmount - discountAmount;
-    const taxAmount = taxableAmount * (item.taxRate / 100);
-    return taxableAmount + taxAmount;
-  }
-
-  /**
-   * Recalculate cart totals
-   */
-  private recalculateCart(cart: POSCart): POSCart {
-    let subtotal = 0;
-    let totalDiscount = 0;
-    let totalTax = 0;
-
-    cart.items.forEach(item => {
-      const baseAmount = item.quantity * item.rate;
-      const discountAmount = baseAmount * (item.discount / 100);
-      const taxableAmount = baseAmount - discountAmount;
-      const taxAmount = taxableAmount * (item.taxRate / 100);
-
-      subtotal += baseAmount;
-      totalDiscount += discountAmount;
-      totalTax += taxAmount;
-    });
-
-    cart.subtotal = subtotal;
-    cart.totalDiscount = totalDiscount;
-    cart.totalTax = totalTax;
-    cart.grandTotal = subtotal - totalDiscount + totalTax;
-
-    return cart;
-  }
-
-  /**
-   * Process payment and create invoice
-   */
-  async processBill(
-    cart: POSCart,
-    customerId: string | null,
-    payment: POSPayment
-  ): Promise<POSBillResult> {
-    try {
-      const user = await this.supabase.auth.getUser();
-      if (!user.data.user) {
-        throw new Error('User not authenticated');
-      }
-
-      // Create invoice
-      const { data: invoice, error: invoiceError } = await this.supabase
-        .from('invoices')
-        .insert({
-          customer_id: customerId,
-          invoice_type: 'B2C',
-          status: 'PAID',
-          subtotal: cart.subtotal,
-          discount_amount: cart.totalDiscount,
-          tax_amount: cart.totalTax,
-          total_amount: cart.grandTotal,
-          payment_method: payment.method,
-          payment_status: 'PAID',
-          created_by: user.data.user.id
-        })
-        .select()
-        .single();
-
-      if (invoiceError || !invoice) {
-        throw new Error('Failed to create invoice');
-      }
-
-      // Create invoice line items
-      const lineItems = cart.items.map(item => ({
-        invoice_id: invoice.id,
-        product_id: item.productId,
-        description: item.productName,
-        quantity: item.quantity,
-        rate: item.rate,
-        discount_percentage: item.discount,
-        tax_rate: item.taxRate,
-        amount: item.amount
-      }));
-
-      const { error: lineItemsError } = await this.supabase
-        .from('invoice_line_items')
-        .insert(lineItems);
-
-      if (lineItemsError) {
-        throw new Error('Failed to create invoice line items');
-      }
-
-      // Record payment
-      const { error: paymentError } = await this.supabase
-        .from('payments')
-        .insert({
-          invoice_id: invoice.id,
-          amount: payment.amount,
-          payment_method: payment.method,
-          payment_reference: payment.reference,
-          payment_date: new Date().toISOString(),
-          created_by: user.data.user.id
-        });
-
-      if (paymentError) {
-        throw new Error('Failed to record payment');
-      }
-
-      // Update inventory
-      for (const item of cart.items) {
-        await this.updateInventory(item.productId, -item.quantity);
-      }
-
-      // Calculate change
-      const changeAmount = payment.amount - cart.grandTotal;
-
-      return {
-        invoiceId: invoice.id,
-        invoiceNumber: invoice.invoice_number,
-        totalAmount: cart.grandTotal,
-        paymentReceived: payment.amount,
-        changeAmount: changeAmount > 0 ? changeAmount : 0,
-        timestamp: new Date()
-      };
-    } catch (error) {
-      console.error('Error processing bill:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Update inventory after sale
-   */
-  private async updateInventory(productId: string, quantityChange: number): Promise<void> {
-    try {
-      // Get current inventory
-      const { data: inventory, error: fetchError } = await this.supabase
-        .from('inventory')
-        .select('quantity_on_hand')
-        .eq('product_id', productId)
-        .single();
-
-      if (fetchError || !inventory) {
-        console.warn(`Inventory not found for product ${productId}`);
-        return;
-      }
-
-      // Update inventory
-      const { error: updateError } = await this.supabase
-        .from('inventory')
-        .update({
-          quantity_on_hand: inventory.quantity_on_hand + quantityChange,
-          last_updated: new Date().toISOString()
-        })
-        .eq('product_id', productId);
-
-      if (updateError) {
-        console.error('Error updating inventory:', updateError);
-      }
-    } catch (error) {
-      console.error('Error in updateInventory:', error);
-    }
-  }
-
-  /**
-   * Search products for POS
-   */
-  async searchProducts(query: string, limit: number = 10): Promise<any[]> {
-    try {
-      const { data, error } = await this.supabase
-        .from('products')
-        .select('id, name, barcode, selling_price, tax_rate, quantity_on_hand')
-        .or(`name.ilike.%${query}%,barcode.ilike.%${query}%`)
-        .limit(limit);
-
-      if (error) {
-        throw error;
-      }
-
-      return data || [];
-    } catch (error) {
-      console.error('Error searching products:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Get recent transactions for quick reference
-   */
-  async getRecentTransactions(limit: number = 10): Promise<any[]> {
-    try {
-      const { data, error } = await this.supabase
-        .from('invoices')
-        .select('id, invoice_number, total_amount, created_at, customer:customers(name)')
-        .eq('invoice_type', 'B2C')
-        .order('created_at', { ascending: false })
-        .limit(limit);
-
-      if (error) {
-        throw error;
-      }
-
-      return data || [];
-    } catch (error) {
-      console.error('Error fetching recent transactions:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Create empty cart
-   */
   createEmptyCart(): POSCart {
     return {
       items: [],
       subtotal: 0,
       totalDiscount: 0,
+      taxableAmount: 0,
+      cgstAmount: 0,
+      sgstAmount: 0,
+      igstAmount: 0,
       totalTax: 0,
-      grandTotal: 0
+      roundOff: 0,
+      grandTotal: 0,
+      isInterstate: false,
     };
+  }
+
+  /**
+   * Add a product to the cart by id or barcode.
+   *
+   * A product with no tax_rate is rejected here rather than at checkout. The server
+   * refuses to guess a rate (erp_create_invoice section 2g), so allowing it into the
+   * cart would only surface the problem after the customer is waiting to pay.
+   */
+  async addToCart(
+    cart: POSCart,
+    productIdentifier: string,
+    sellerId: string,
+    quantity: number = 1,
+    tax: POSTaxContext = {}
+  ): Promise<POSCart> {
+    const product = await this.findProduct(productIdentifier, sellerId);
+    if (!product) {
+      throw new Error(`No product found for "${productIdentifier}"`);
+    }
+
+    if (product.tax_rate === null || product.tax_rate === undefined) {
+      throw new Error(
+        `${product.name} has no GST rate set. Add a tax rate to the product before billing it.`
+      );
+    }
+
+    // Blocked at the counter, not at sync. A placeholder price of ₹1.00 on a 1kg pack
+    // produces an invoice that is arithmetically correct and commercially worthless, and
+    // once it is printed and handed over it cannot be taken back. Refusing here — while the
+    // customer is still standing there and the price can be looked up — is the only point
+    // at which this is recoverable.
+    if (product.price_review_required) {
+      throw new Error(
+        `${product.name} has an unconfirmed price (currently ₹${Number(product.price ?? 0).toFixed(2)}). ` +
+          'Set the real price on the product before selling it.'
+      );
+    }
+
+    const existingIndex = cart.items.findIndex((item) => item.productId === product.id);
+
+    const items =
+      existingIndex >= 0
+        ? cart.items.map((item, index) =>
+            index === existingIndex ? { ...item, quantity: item.quantity + quantity } : item
+          )
+        : [
+            ...cart.items,
+            {
+              id: `cart-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              productId: product.id,
+              productName: product.name,
+              barcode: product.barcode ?? null,
+              hsnCode: product.hsn_code ?? null,
+              unit: product.unit ?? null,
+              quantity,
+              rate: Number(product.price ?? 0),
+              discount: 0,
+              taxRate: Number(product.tax_rate ?? 0),
+              taxInclusive: Boolean(product.tax_inclusive),
+              stockAvailable: product.stock_available ?? null,
+              amount: 0,
+            },
+          ];
+
+    return this.recalculateCart(items, tax);
+  }
+
+  removeFromCart(cart: POSCart, itemId: string, tax: POSTaxContext = {}): POSCart {
+    return this.recalculateCart(
+      cart.items.filter((item) => item.id !== itemId),
+      tax
+    );
+  }
+
+  updateQuantity(
+    cart: POSCart,
+    itemId: string,
+    quantity: number,
+    tax: POSTaxContext = {}
+  ): POSCart {
+    if (!(Number(quantity) > 0)) {
+      throw new Error('Quantity must be greater than 0');
+    }
+    return this.recalculateCart(
+      cart.items.map((item) => (item.id === itemId ? { ...item, quantity } : item)),
+      tax
+    );
+  }
+
+  applyDiscount(
+    cart: POSCart,
+    itemId: string,
+    discountPercentage: number,
+    tax: POSTaxContext = {}
+  ): POSCart {
+    // The server rejects anything outside 0..100 (and a negative discount is a
+    // surcharge in disguise), so clamp rather than let checkout fail later.
+    const pct = Number(discountPercentage);
+    const clamped = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
+    return this.recalculateCart(
+      cart.items.map((item) =>
+        item.id === itemId ? { ...item, discount: clamped } : item
+      ),
+      tax
+    );
+  }
+
+  /**
+   * Recompute totals after the tax context changes — selecting a customer in another
+   * state flips the bill from CGST+SGST to IGST, and the displayed breakdown has to
+   * follow.
+   */
+  recalculate(cart: POSCart, tax: POSTaxContext = {}): POSCart {
+    return this.recalculateCart(cart.items, tax);
+  }
+
+  /**
+   * Build a fresh cart from a set of lines.
+   *
+   * Returns a NEW object and NEW item objects rather than mutating in place. The previous
+   * implementation mutated the cart and returned the same reference, so the usual
+   * `setCart(service.updateQuantity(cart, ...))` was a no-op for React — identical
+   * reference, no re-render — and quantity changes never appeared on screen.
+   *
+   * Totals come from computeInvoiceTotals, the same module that mirrors
+   * erp_create_invoice, so the figure the operator reads out is the figure that lands on
+   * the invoice, including the CGST/SGST halving and the round-off to the rupee.
+   */
+  private recalculateCart(items: POSCartItem[], tax: POSTaxContext): POSCart {
+    const sellerState = stateCodeFromGstin(tax.sellerGstin);
+    const placeOfSupply =
+      tax.customerStateCode ?? stateCodeFromGstin(tax.customerGstin) ?? sellerState;
+    const interstate = isInterstateSupply(sellerState, placeOfSupply);
+
+    if (items.length === 0) {
+      return { ...this.createEmptyCart(), isInterstate: interstate };
+    }
+
+    const totals = computeInvoiceTotals(this.linesFrom(items, tax), interstate);
+
+    return {
+      items: items.map((item, index) => ({
+        ...item,
+        amount: totals.lines[index].total_amount,
+      })),
+      subtotal: totals.subtotal,
+      totalDiscount: totals.discount_amount,
+      taxableAmount: totals.taxable_amount,
+      cgstAmount: totals.cgst_amount,
+      sgstAmount: totals.sgst_amount,
+      igstAmount: totals.igst_amount,
+      totalTax: totals.tax_amount,
+      roundOff: totals.round_off,
+      grandTotal: totals.total_amount,
+      isInterstate: interstate,
+    };
+  }
+
+  /**
+   * Cart lines for the RPC.
+   *
+   * `tax_inclusive` is sent as null unless the operator explicitly overrode it for the
+   * bill, so the server inherits products.tax_inclusive from the authoritative row
+   * instead of whatever (possibly stale, offline-cached) flag the cart holds.
+   */
+  private toLines(cart: POSCart, tax: POSTaxContext = {}): InvoiceLineInput[] {
+    return this.linesFrom(cart.items, tax, true);
+  }
+
+  private linesFrom(
+    items: POSCartItem[],
+    tax: POSTaxContext = {},
+    forServer = false
+  ): InvoiceLineInput[] {
+    // A bill-level override beats the per-product flag; with no override each line keeps
+    // whatever the catalogue says, so a mixed cart stays correct.
+    const forced =
+      tax.priceMode === undefined ? undefined : tax.priceMode === 'inclusive';
+
+    return items.map((item) => ({
+      product_id: item.productId,
+      quantity: item.quantity,
+      unit_price: item.rate,
+      description: item.productName,
+      discount_percentage: item.discount,
+      tax_rate: item.taxRate,
+      hsn_code: item.hsnCode,
+      unit: item.unit,
+      tax_inclusive: forced ?? (forServer ? null : item.taxInclusive),
+      // The rate came off the product row, whether that row was read online or from the
+      // offline cache. Recorded so a rate applied from a stale cache is auditable.
+      tax_rate_source: 'product',
+    }));
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Checkout
+   * ---------------------------------------------------------------- */
+
+  /**
+   * Complete the sale.
+   *
+   * One call to erp_create_pos_sale: customer upsert, invoice header, lines, stock
+   * movement and payment in a single transaction. Offline, the identical call is queued
+   * with a device-scoped invoice number already allocated, so the bill can be printed
+   * and handed over immediately.
+   *
+   * `customer` is null for an anonymous walk-in. Supply `{ id }` alone to bill an
+   * existing customer, or include business_name and phone_number to create one as part
+   * of the sale.
+   */
+  async processBill(
+    cart: POSCart,
+    customer: PosCustomerInput | null,
+    payment: POSPayment,
+    context: {
+      sellerId: string;
+      sellerGstin?: string | null;
+      warehouseId?: string | null;
+      createdBy?: string | null;
+      notes?: string | null;
+      /** Must match what the cart was priced with, or the bill will not match the screen. */
+      priceMode?: 'inclusive' | 'exclusive';
+      /**
+       * Idempotency key for this checkout attempt. Reuse it when the operator retries the
+       * same cart after an error, so a sale that actually committed is not billed twice.
+       */
+      requestId?: string | null;
+    }
+  ): Promise<POSBillResult> {
+    if (!context?.sellerId) throw new Error('sellerId is required to bill a sale');
+    if (cart.items.length === 0) throw new Error('Cannot bill an empty cart');
+
+    const received = Number(payment.amount);
+    if (!Number.isFinite(received) || received < 0) {
+      throw new Error('Enter the amount received');
+    }
+    // Credit / partial payment is allowed only against a named customer: the balance has
+    // to be owed by someone. A walk-in pays in full.
+    if (!customer && received + 0.005 < cart.grandTotal) {
+      throw new Error('A walk-in sale must be paid in full. Select a customer to sell on credit.');
+    }
+
+    const result: CreateInvoiceResult = await createPosSale({
+      seller_id: context.sellerId,
+      lines: this.toLines(cart, {
+        sellerGstin: context.sellerGstin,
+        priceMode: context.priceMode,
+      }),
+      customer,
+      amount_paid: received,
+      payment_method: payment.method,
+      warehouse_id: context.warehouseId ?? null,
+      notes: context.notes ?? null,
+      created_by: context.createdBy ?? null,
+      seller_gstin: context.sellerGstin ?? null,
+      request_id: context.requestId ?? null,
+    });
+
+    const total = result.invoice.total_amount;
+    const change = received - total;
+
+    return {
+      invoiceId: result.invoice.id,
+      invoiceNumber: result.invoice.invoice_number,
+      totalAmount: total,
+      paymentReceived: Math.min(received, total),
+      changeAmount: change > 0 ? change : 0,
+      timestamp: new Date(),
+      queued: result.queued,
+      stockAdjustments: result.stockAdjustments,
+      invoice: result.invoice,
+    };
+  }
+
+  /* ---------------------------------------------------------------- *
+   * History
+   * ---------------------------------------------------------------- */
+
+  /**
+   * Recent counter sales for quick reference.
+   *
+   * Filters on supply_segment 'b2c' rather than the old invoice_type 'B2C', which
+   * violated the invoice_type CHECK. B2B vs B2C is a property of the supply and lives in
+   * its own column; invoice_type stays 'sales' or 'purchase'.
+   */
+  async getRecentTransactions(sellerId: string, limit: number = 10): Promise<any[]> {
+    if (!sellerId) throw new Error('sellerId is required');
+
+    const { data, error } = await this.supabase
+      .from('invoices')
+      .select('id, invoice_number, total_amount, status, created_at, customer_id')
+      .eq('seller_id', sellerId)
+      .eq('invoice_type', 'sales')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (error) throw error;
+    return data || [];
   }
 }
 

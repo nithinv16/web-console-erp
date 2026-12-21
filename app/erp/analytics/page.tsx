@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client'
 
 import React, { useState, useEffect } from 'react'
@@ -163,9 +162,10 @@ export default function AnalyticsPage() {
   }
 
   const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
+    return new Intl.NumberFormat('en-IN', {
       style: 'currency',
-      currency: 'USD'
+      currency: 'INR',
+      maximumFractionDigits: 0
     }).format(amount)
   }
 
@@ -309,7 +309,7 @@ export default function AnalyticsPage() {
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <Box>
                     <Typography color="text.secondary" gutterBottom>
-                      Active Users
+                      Active Customers
                     </Typography>
                     <Typography variant="h5">
                       {dashboardData.activeUsers || 0}
@@ -335,15 +335,15 @@ export default function AnalyticsPage() {
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <Box>
                     <Typography color="text.secondary" gutterBottom>
-                      Data Processing
+                      Bills & Orders
                     </Typography>
                     <Typography variant="h5">
-                      {dashboardData.dataProcessed || 0}GB
+                      {dashboardData.dataProcessed || 0}
                     </Typography>
                     <Box sx={{ display: 'flex', alignItems: 'center', mt: 1 }}>
                       <Speed color="info" fontSize="small" />
                       <Typography variant="body2" color="info.main">
-                        {dashboardData.processingSpeed || 0}MB/s
+                        {formatCurrency(dashboardData.processingSpeed || 0)} per bill
                       </Typography>
                     </Box>
                   </Box>
@@ -513,6 +513,7 @@ export default function AnalyticsPage() {
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
+                      secondaryTypographyProps={{ component: 'div' }}
                       primary={alert.title}
                       secondary={
                         <Box>

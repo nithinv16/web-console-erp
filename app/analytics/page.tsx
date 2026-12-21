@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 import React, { useState, useEffect } from 'react';
@@ -227,26 +226,77 @@ export default function AnalyticsPage() {
   const fetchTopProducts = async () => {
     if (!user) return;
 
-    // This is a simplified version - in a real app, you'd track actual sales
+    // Previously this filled totalSold/revenue with Math.random(), so the
+    // "top products" table showed fabricated business numbers that changed on
+    // every refresh. Sold quantity and revenue are now derived from actual
+    // delivered order items.
+    const dateFilter = getDateFilter();
+
     const { data: products } = await supabase
       .from('products')
-      .select('*')
-      .eq('seller_id', user.id)
-      .order('stock_available', { ascending: false })
-      .limit(10);
+      .select('id, name, category, price, unit, stock_available')
+      .eq('seller_id', user.id);
 
-    if (products) {
-      const topProductsData = products.map(product => ({
-        id: product.id,
-        name: product.name,
-        category: product.category,
-        totalSold: Math.floor(Math.random() * 100) + 10, // Mock data
-        revenue: product.price * (Math.floor(Math.random() * 100) + 10),
-        stock: product.stock_available || 0
-      }));
-
-      setTopProducts(topProductsData);
+    if (!products || products.length === 0) {
+      setTopProducts([]);
+      return;
     }
+
+    // Sold quantities come from `orders.items`, which is where line items actually
+    // live. The relational `order_items` table exists but is never populated, and it
+    // has no `price` column either (it uses unit_price/total_price), so the previous
+    // query failed with `42703 column order_items.price does not exist` and every
+    // product silently showed zero sold.
+    const { data: deliveredOrders, error: soldError } = await supabase
+      .from('orders')
+      .select('items')
+      .eq('seller_id', user.id)
+      .eq('status', 'delivered')
+      .gte('created_at', dateFilter);
+
+    const soldByProduct = new Map<string, { quantity: number; revenue: number }>();
+
+    if (!soldError) {
+      for (const order of deliveredOrders || []) {
+        const lineItems = Array.isArray(order.items) ? order.items : [];
+        for (const item of lineItems) {
+          // Manually keyed lines carry `is_custom: true` and a null product_id, so
+          // they cannot be attributed to a catalogue product. They still count toward
+          // order revenue, just not toward any single product's totals.
+          const productId = item?.product_id;
+          if (!productId) continue;
+
+          const quantity = Number(item?.quantity ?? 0);
+          const unitPrice = Number(item?.price ?? 0);
+          if (!Number.isFinite(quantity) || !Number.isFinite(unitPrice)) continue;
+
+          const existing = soldByProduct.get(productId) || { quantity: 0, revenue: 0 };
+          soldByProduct.set(productId, {
+            quantity: existing.quantity + quantity,
+            revenue: existing.revenue + quantity * unitPrice,
+          });
+        }
+      }
+    } else {
+      console.error('Error fetching delivered orders for top products:', soldError);
+    }
+
+    const topProductsData = products
+      .map(product => {
+        const sold = soldByProduct.get(product.id) || { quantity: 0, revenue: 0 };
+        return {
+          id: product.id,
+          name: product.name,
+          category: product.category,
+          totalSold: sold.quantity,
+          revenue: sold.revenue,
+          stock: product.stock_available || 0,
+        };
+      })
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 10);
+
+    setTopProducts(topProductsData);
   };
 
   const fetchOrderStatusData = async () => {

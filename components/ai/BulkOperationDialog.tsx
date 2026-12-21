@@ -188,10 +188,11 @@ export default function BulkOperationDialog({
               {operation === 'mark-paid' && (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label htmlFor="bulk-payment-date" className="block text-sm font-medium text-gray-700 mb-1">
                       Payment Date
                     </label>
                     <input
+                      id="bulk-payment-date"
                       type="date"
                       value={paymentDate}
                       onChange={(e) => setPaymentDate(e.target.value)}
@@ -200,10 +201,11 @@ export default function BulkOperationDialog({
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label htmlFor="bulk-payment-method" className="block text-sm font-medium text-gray-700 mb-1">
                       Payment Method
                     </label>
                     <select
+                      id="bulk-payment-method"
                       value={paymentMethod}
                       onChange={(e) => setPaymentMethod(e.target.value)}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -221,10 +223,11 @@ export default function BulkOperationDialog({
 
               {operation === 'send-reminders' && (
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label htmlFor="bulk-reminder-type" className="block text-sm font-medium text-gray-700 mb-1">
                     Reminder Type
                   </label>
                   <select
+                    id="bulk-reminder-type"
                     value={reminderType}
                     onChange={(e) => setReminderType(e.target.value as any)}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -240,10 +243,11 @@ export default function BulkOperationDialog({
               {operation === 'update-prices' && (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label htmlFor="bulk-adjustment-type" className="block text-sm font-medium text-gray-700 mb-1">
                       Adjustment Type
                     </label>
                     <select
+                      id="bulk-adjustment-type"
                       value={priceAdjustmentType}
                       onChange={(e) => setPriceAdjustmentType(e.target.value as any)}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -254,10 +258,11 @@ export default function BulkOperationDialog({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label htmlFor="bulk-adjustment-value" className="block text-sm font-medium text-gray-700 mb-1">
                       Adjustment Value
                     </label>
                     <input
+                      id="bulk-adjustment-value"
                       type="number"
                       value={priceAdjustmentValue}
                       onChange={(e) => setPriceAdjustmentValue(parseFloat(e.target.value))}

@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Historical Transactions Importer Service
  * 

@@ -1,4 +1,4 @@
-// @ts-nocheck
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 /**
  * Journal Entry Service
  * 
@@ -8,13 +8,11 @@
  * Requirements: 8.4, 8.5
  */
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase';
 import { ApiError, ErrorCode } from '@/lib/utils/errors';
+import { nextDocumentNumber } from '@/lib/services/document-number';
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const supabase = createSessionClient();
 
 export interface JournalEntry {
   id: string;
@@ -115,7 +113,7 @@ export class JournalService {
       }
 
       if (filters?.search) {
-        query = query.or(`journal_number.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        query = query.or(`journal_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
 
       const { data, error } = await query;
@@ -602,22 +600,9 @@ export class JournalService {
    * Generate unique journal number
    */
   private async generateJournalNumber(companyId: string): Promise<string> {
-    try {
-      const { count, error } = await supabase
-        .from(this.tableName)
-        .select('*', { count: 'exact', head: true })
-        .eq('company_id', companyId);
-
-      if (error) throw error;
-
-      const nextNumber = (count || 0) + 1;
-      const year = new Date().getFullYear();
-      const month = String(new Date().getMonth() + 1).padStart(2, '0');
-      return `JE${year}${month}${String(nextNumber).padStart(6, '0')}`;
-    } catch (error) {
-      console.error('Error generating journal number:', error);
-      return `JE${Date.now()}`;
-    }
+    // Atomic per-seller, per-financial-year sequence (erp_next_document_number).
+    // company_id resolves to the seller (auth user) id in this deployment.
+    return nextDocumentNumber(supabase, companyId, 'journal', 'JE');
   }
 }
 

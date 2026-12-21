@@ -1,4 +1,3 @@
-// @ts-nocheck
 'use client';
 
 /**
@@ -12,7 +11,7 @@
  * Requirements: 24.7
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { notificationManager, NotificationPreferences } from '@/lib/services/ai/notification-manager';
 
 export default function AINotificationsPage() {
@@ -271,20 +270,24 @@ export default function AINotificationsPage() {
           🌙 Quiet Hours
         </h2>
         <p className="text-sm text-gray-600 mb-4">
-          Set times when you don't want to receive non-critical notifications
+          Set times when you don&apos;t want to receive non-critical notifications
         </p>
 
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <label className="font-medium text-gray-900">
+              {/* Caption text, not a <label>: the toggle below carries its own label. */}
+              <span className="block font-medium text-gray-900">
                 Enable Quiet Hours
-              </label>
+              </span>
               <p className="text-sm text-gray-600">
                 Critical alerts will still be delivered
               </p>
             </div>
             <label className="relative inline-flex items-center cursor-pointer">
+              {/* The visible toggle is a styled <div>, so the label needs its own text
+                  for screen readers. */}
+              <span className="sr-only">Enable quiet hours</span>
               <input
                 type="checkbox"
                 checked={preferences.quietHours.enabled}
@@ -298,10 +301,11 @@ export default function AINotificationsPage() {
           {preferences.quietHours.enabled && (
             <div className="grid grid-cols-2 gap-4 pt-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
+                <label htmlFor="quiet-hours-start" className="block text-sm font-medium text-gray-700 mb-2">
                   Start Time
                 </label>
                 <input
+                  id="quiet-hours-start"
                   type="time"
                   value={preferences.quietHours.start}
                   onChange={(e) => updateQuietHours('start', e.target.value)}
@@ -310,10 +314,11 @@ export default function AINotificationsPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
+                <label htmlFor="quiet-hours-end" className="block text-sm font-medium text-gray-700 mb-2">
                   End Time
                 </label>
                 <input
+                  id="quiet-hours-end"
                   type="time"
                   value={preferences.quietHours.end}
                   onChange={(e) => updateQuietHours('end', e.target.value)}
@@ -370,6 +375,8 @@ function ChannelToggle({
         </div>
       </div>
       <label className="relative inline-flex items-center cursor-pointer">
+        {/* The toggle itself is a styled <div>, so give the label real text. */}
+        <span className="sr-only">{label}</span>
         <input
           type="checkbox"
           checked={enabled}
@@ -402,6 +409,10 @@ function CategoryToggle({
   onFrequencyChange: (frequency: any) => void;
   frequencyOptions: string[];
 }) {
+  // This component renders once per notification category, so the frequency select
+  // needs an id that is unique per instance rather than a hardcoded one.
+  const frequencyId = useId();
+
   return (
     <div className="p-4 border border-gray-200 rounded-lg hover:border-blue-300 transition-colors">
       <div className="flex items-center justify-between mb-3">
@@ -413,6 +424,8 @@ function CategoryToggle({
           </div>
         </div>
         <label className="relative inline-flex items-center cursor-pointer">
+          {/* The toggle itself is a styled <div>, so give the label real text. */}
+          <span className="sr-only">{label}</span>
           <input
             type="checkbox"
             checked={enabled}
@@ -425,10 +438,11 @@ function CategoryToggle({
 
       {enabled && frequencyOptions.length > 1 && (
         <div className="ml-11">
-          <label className="block text-sm font-medium text-gray-700 mb-2">
+          <label htmlFor={frequencyId} className="block text-sm font-medium text-gray-700 mb-2">
             Frequency
           </label>
           <select
+            id={frequencyId}
             value={frequency}
             onChange={(e) => onFrequencyChange(e.target.value)}
             className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"

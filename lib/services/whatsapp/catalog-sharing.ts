@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * WhatsApp Catalog Sharing Service
  * 
@@ -12,6 +11,7 @@
  */
 
 import { createClient } from '@/lib/supabase';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { whatsappAPI } from './whatsapp-business-api';
 
 export interface CatalogSharingRequest {
@@ -140,7 +140,10 @@ export class CatalogSharingService {
     try {
       let query = this.supabase
         .from('products')
-        .select('id, name, sku, description, mrp, retail_price, wholesale_price, stock_quantity, image_url, category')
+        // `sku`, `retail_price` and `wholesale_price` do not exist on `products`; the
+        // single price column is `price`. `stock_quantity` is NULL in every row —
+        // `stock_available` is the maintained rollup.
+        .select('id, name, description, mrp, price, stock_available, image_url, category')
         .eq('is_active', true);
 
       // Filter by category
@@ -193,14 +196,16 @@ export class CatalogSharingService {
   private getProductPrice(product: any, customerPriceList: any | null): number {
     // If customer has price list, would need to fetch customer-specific price
     // For now, return retail price or MRP
-    return product.retail_price || product.mrp || 0;
+    // `price` is the deployed selling-price column; `retail_price` does not exist and
+    // resolved to undefined, so this silently fell through to mrp every time.
+    return product.price || product.mrp || 0;
   }
 
   /**
    * Format product message for WhatsApp
    */
   private formatProductMessage(product: any, price: number): string {
-    const stockStatus = (product.stock_quantity || 0) > 0 ? '✅ In Stock' : '❌ Out of Stock';
+    const stockStatus = (product.stock_available || 0) > 0 ? '✅ In Stock' : '❌ Out of Stock';
 
     let message = `📦 *${product.name}*\n\n`;
     message += `SKU: ${product.sku}\n`;
@@ -243,10 +248,11 @@ export class CatalogSharingService {
   ): Promise<CatalogSharingResult> {
     try {
       // Search products
+      const safeSearchTerm = sanitizePostgRestFilterValue(searchTerm);
       const { data: products } = await this.supabase
         .from('products')
-        .select('id, name, sku, description, mrp, retail_price, stock_quantity, image_url')
-        .or(`name.ilike.%${searchTerm}%,sku.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%`)
+        .select('id, name, description, mrp, price, stock_available, image_url')
+        .or(`name.ilike.%${safeSearchTerm}%,sku.ilike.%${safeSearchTerm}%,description.ilike.%${safeSearchTerm}%`)
         .eq('is_active', true)
         .limit(10);
 

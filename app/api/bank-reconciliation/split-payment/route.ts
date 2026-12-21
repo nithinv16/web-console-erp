@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * Split Payment API Route
  * 
@@ -112,7 +111,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Failed to generate split payment suggestion',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );
@@ -172,7 +171,7 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json(
       { 
         error: 'Failed to apply split payment allocation',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        details: undefined
       },
       { status: 500 }
     );

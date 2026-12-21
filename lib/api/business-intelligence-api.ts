@@ -1,4 +1,5 @@
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
+import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention';
 import { Database } from '../../types/database';
 
 const supabase = createClientComponentClient<Database>();
@@ -261,7 +262,7 @@ export class BusinessIntelligenceApi {
         query = query.eq('is_public', filters.is_public);
       }
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
     }
 
@@ -387,7 +388,7 @@ export class BusinessIntelligenceApi {
         query = query.eq('is_public', filters.is_public);
       }
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
     }
 
@@ -501,7 +502,7 @@ export class BusinessIntelligenceApi {
         query = query.eq('category', filters.category);
       }
       if (filters.search) {
-        query = query.or(`name.ilike.%${filters.search}%,description.ilike.%${filters.search}%`);
+        query = query.or(`name.ilike.%${sanitizePostgRestFilterValue(filters.search)}%,description.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`);
       }
     }
 
