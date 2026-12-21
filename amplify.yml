@@ -7,6 +7,11 @@ frontend:
         - nvm install 20 && nvm use 20
         - node -v && npm -v
         - npm ci
+        # Server code on Amplify only sees console variables that are written into
+        # .env.production at build time. Only these names are copied; NEXT_PUBLIC_* are
+        # inlined by the build anyway. Values never appear in the log (no echo).
+        - env | grep -E '^(BEDROCK_ACCESS_KEY_ID|BEDROCK_SECRET_ACCESS_KEY|BEDROCK_REGION|BEDROCK_MODEL_ID|CRON_SECRET)=' >> .env.production || true
+        - echo "server variables copied into .env.production:" $(grep -oE '^(BEDROCK_[A-Z_]+|CRON_SECRET)' .env.production | tr '\n' ' ')
     build:
       commands:
         # The build machine has 8 GiB, but Node's default heap is ~2 GB: the

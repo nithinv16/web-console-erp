@@ -39,15 +39,18 @@ export async function POST(req: NextRequest) {
     ? body.ruleInsights.filter((i): i is string => typeof i === 'string').slice(0, MAX_RULE_INSIGHTS)
     : []
 
-  const accessKeyId = process.env.AWS_ACCESS_KEY_ID
-  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY
-  const region = process.env.AWS_REGION || 'us-east-1'
+  // BEDROCK_* first: AWS Amplify (production) does not allow variable names that start
+  // with AWS_. The AWS_* names still work locally. The key belongs to the IAM user
+  // seller-console-bedrock, which may only invoke Claude Sonnet 4.5.
+  const accessKeyId = process.env.BEDROCK_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID
+  const secretAccessKey = process.env.BEDROCK_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY
+  const region = process.env.BEDROCK_REGION || process.env.AWS_REGION || 'us-east-1'
 
   if (!accessKeyId || !secretAccessKey) {
     return Response.json({
       aiAvailable: false,
       narrative: null,
-      message: 'Set AWS credentials (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) in .env.local to enable the AWS Bedrock AI narrative.'
+      message: 'The AI briefing is not set up: BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY are missing on the server.'
     })
   }
 
@@ -70,8 +73,9 @@ export async function POST(req: NextRequest) {
       }
     })
 
-    // Claude Sonnet 4.5 model ID on AWS Bedrock
-    const modelId = process.env.AWS_BEDROCK_MODEL_ID || 'anthropic.claude-sonnet-4-5-20250929-v1:0'
+    // Claude Sonnet 4.5 through the US cross-region inference profile. Sonnet 4.5 has no
+    // on-demand access by its bare model id, so the "us." profile id is the default.
+    const modelId = process.env.BEDROCK_MODEL_ID || process.env.AWS_BEDROCK_MODEL_ID || 'us.anthropic.claude-sonnet-4-5-20250929-v1:0'
 
     const payload = {
       anthropic_version: 'bedrock-2023-05-31',
