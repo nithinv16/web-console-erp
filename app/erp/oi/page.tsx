@@ -16,6 +16,21 @@ import {
   computeTrustScores, buildAlerts, ruleInsights, commandKpis, agingBuckets, creditForecast, salesTrend, visitPlan, fmtINR
 } from '@/lib/oi/scoring'
 
+/**
+ * The panel shows plain text. Drop Markdown the model may still add (bold markers,
+ * # headings, a "Morning briefing" style title line) so no raw ** reaches the seller.
+ */
+function plainText(s: string): string {
+  return s
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    .replace(/^(?:good\s+\w+[,!.]?\s*)?(?:\w+\s+)?briefing:?\s*$/im, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export default function CommandCenterPage() {
   const { data, error, reload } = useOiData()
   const router = useRouter()
@@ -44,16 +59,32 @@ export default function CommandCenterPage() {
     setAiMessage(null)
     try {
       const { kpis, forecast, aging } = computed
+      // Amounts go out already formatted in rupees with plain labels. Given bare numbers
+      // the model guessed units (₹360 became "360K", ₹3,000 became "3L").
+      const rupees = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
+      const metrics = {
+        'Sales, last 7 days': rupees(kpis.sales7),
+        'Sales, the 7 days before that': rupees(kpis.salesPrev7),
+        'Sales, last 30 days': rupees(kpis.sales30),
+        'Sales change vs previous 7 days': kpis.salesGrowth == null ? 'not comparable (no sales in the previous 7 days)' : `${kpis.salesGrowth}%`,
+        'Outstanding credit (unpaid invoices)': rupees(kpis.outstanding),
+        'Overdue credit': rupees(kpis.overdue),
+        'Payments collected, last 7 days': rupees(kpis.collected7),
+        'Customers who bought in the last 30 days': `${kpis.activeRetailers} of ${kpis.totalRetailers}`,
+        'Average trust score': kpis.avgTrust == null ? 'no customer has credit history yet' : `${kpis.avgTrust} (${kpis.scoredRetailers} customers scored)`,
+        'Stock value at cost': rupees(kpis.stockValue),
+        'Customer visits, last 7 days': String(kpis.visits7),
+        'DukaaOn app orders waiting to be accepted': `${kpis.pendingAppOrders} (${rupees(kpis.pendingAppAmount)})`,
+        'Expected collections': forecast.map(f => `${f.window}: ${rupees(f.expected)} expected, ${rupees(f.atRisk)} at risk`),
+        'Unpaid invoices by days overdue': aging.map(b => `${b.label}: ${rupees(b.amount)} in ${b.count} bills`),
+      }
       const res = await fetch('/oi-api/insights', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          metrics: { ...kpis, collectionsForecast: forecast, receivablesAging: aging.map(b => ({ bucket: b.label, amount: Math.round(b.amount), bills: b.count })) },
-          ruleInsights: computed.insights,
-        })
+        body: JSON.stringify({ metrics, ruleInsights: computed.insights })
       })
       const json = await res.json()
-      if (json.narrative) setAiNarrative(json.narrative)
+      if (json.narrative) setAiNarrative(plainText(json.narrative))
       else setAiMessage(json.message || json.error || 'AI briefing unavailable')
     } catch {
       setAiMessage('Could not reach the insights service')

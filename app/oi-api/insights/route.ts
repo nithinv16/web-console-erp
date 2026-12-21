@@ -9,6 +9,19 @@ export const dynamic = 'force-dynamic'
 const MAX_BODY_BYTES = 128 * 1024
 const MAX_RULE_INSIGHTS = 50
 
+/** Current time in India: a label like "Monday, 21 December 2026, 5:59 pm" and the part of day. */
+function istNow(date = new Date()) {
+  const label = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', hour12: true,
+  }).format(date)
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }).format(date)) % 24
+  if (hour >= 5 && hour < 12) return { label, partOfDay: 'morning', actionsFor: 'give actions for today' }
+  if (hour >= 12 && hour < 17) return { label, partOfDay: 'afternoon', actionsFor: 'give actions for the rest of today' }
+  if (hour >= 17 && hour < 21) return { label, partOfDay: 'evening', actionsFor: 'say what to close out before the day ends and what to line up for tomorrow' }
+  return { label, partOfDay: 'night', actionsFor: 'give actions for tomorrow' }
+}
+
 export async function POST(req: NextRequest) {
   // SECURITY: this route had no authentication, so anyone could invoke a paid
   // Bedrock model with arbitrary input. It now requires a company member.
@@ -54,13 +67,21 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  // Sellers are in India and the server runs in UTC: describe the moment in IST so the
+  // briefing does not say "morning" at 6 pm.
+  const now = istNow()
+
   const instructions = [
     'You are a senior operations analyst for an FMCG distributor in India.',
     'You review the seller\'s own metrics (sales, credit and collections, customer visits, stock)',
-    'and write a crisp morning briefing for the distributor owner.',
+    'and write a crisp briefing for the distributor owner.',
+    `It is now ${now.label} IST (${now.partOfDay}). Match that time of day: in the ${now.partOfDay}, ${now.actionsFor}.`,
+    'Do not call it a "morning briefing" or use any greeting for a different time of day.',
     'Only refer to numbers present in the input; if a metric is zero or null, say there is no data rather than guessing.',
-    'Never invent schemes, competitors, staff names or market events. Use Indian currency shorthand (L = lakh, K = thousand).',
-    'Structure: 2-3 sentence situation summary, then the 3 highest-impact actions for today.',
+    'Amounts in the input are already in rupees (for example "₹3,000"): quote them exactly as given, never rescale or convert them to lakh or thousand.',
+    'Never invent schemes, competitors, staff names, market events, holidays or reasons the data does not show; if the cause is unknown, say what to check.',
+    'Structure: 2-3 sentence situation summary, then the 3 highest-impact actions, numbered 1. 2. 3.',
+    'Plain text only: no Markdown, no asterisks, no # headings, no title line.',
     'Be direct and specific. No fluff, no disclaimers.'
   ].join(' ')
 
