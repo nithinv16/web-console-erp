@@ -13,8 +13,9 @@ import {
 import PageShell from '@/components/erp/PageShell'
 import { useOiData, KpiCard, OiLoading, OiEmpty, SeverityChip } from '@/components/oi/OiWidgets'
 import {
-  computeTrustScores, buildAlerts, ruleInsights, commandKpis, agingBuckets, creditForecast, salesTrend, visitPlan, fmtINR
+  computeTrustScores, buildAlerts, ruleInsights, commandKpis, agingBuckets, creditForecast, salesTrend, visitPlan, stockIntelligence, fmtINR
 } from '@/lib/oi/scoring'
+import { localDate } from '@/lib/services/print-document'
 
 /**
  * The panel shows plain text. Drop Markdown the model may still add (bold markers,
@@ -78,10 +79,46 @@ export default function CommandCenterPage() {
         'Expected collections': forecast.map(f => `${f.window}: ${rupees(f.expected)} expected, ${rupees(f.atRisk)} at risk`),
         'Unpaid invoices by days overdue': aging.map(b => `${b.label}: ${rupees(b.amount)} in ${b.count} bills`),
       }
+      // The seller's own named records, so the briefing can say which customer and which
+      // product. The server keeps only these fields and caps each list.
+      const retailerById = new Map(data!.retailers.map(r => [r.id, r]))
+      const daysAgo = (d: string | null) => {
+        if (!d) return 'never'
+        const n = Math.round((new Date(localDate()).getTime() - new Date(d).getTime()) / 86400000)
+        return n <= 0 ? 'today' : `${n} days ago`
+      }
+      const qty = (n: number, unit: string) => `${Math.round(n * 100) / 100}${unit ? ` ${unit}` : ''}`
+      const stock = stockIntelligence(data!)
+      const details = {
+        topCustomers: computed.scores.filter(s => s.total_business_90d > 0)
+          .sort((a, b) => b.total_business_90d - a.total_business_90d).slice(0, 5)
+          .map(s => {
+            const r = retailerById.get(s.retailer_id)!
+            return {
+              name: r.name, area: r.area, channel: r.channel === 'app' ? 'DukaaOn app' : 'direct',
+              business90: rupees(s.total_business_90d), outstanding: rupees(s.outstanding), overdue: rupees(s.overdue),
+              lastOrder: daysAgo(s.last_sale), lastVisit: daysAgo(s.last_visit),
+              trust: s.score == null ? 'no credit history' : `${s.score} (${s.grade})`,
+            }
+          }),
+        toChase: computed.scores.filter(s => s.outstanding > 0)
+          .sort((a, b) => b.overdue - a.overdue || b.outstanding - a.outstanding).slice(0, 5)
+          .map(s => ({
+            name: retailerById.get(s.retailer_id)!.name, overdue: rupees(s.overdue), outstanding: rupees(s.outstanding),
+            avgDaysLate: s.avg_delay_days, lastVisit: daysAgo(s.last_visit),
+          })),
+        visitNext: computed.plan.map(p => ({ name: p.retailer.name, area: p.retailer.area, why: p.reasons.join('; ') })),
+        reorder: stock.reorder.slice(0, 5).map(r => ({
+          product: r.name, inStock: qty(r.qty, r.unit), soldLast30Days: qty(r.sold30, r.unit),
+          daysOfStockLeft: r.cover, suggestedOrder: qty(r.suggestion, r.unit),
+        })),
+        notMoving: stock.dead_items.slice(0, 3).map(d => ({ product: d.name, inStock: qty(d.qty, d.unit), valueAtCost: rupees(d.value) })),
+        alerts: computed.alerts.slice(0, 6).map(a => ({ severity: a.severity, message: a.message })),
+      }
       const res = await fetch('/oi-api/insights', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ metrics, ruleInsights: computed.insights })
+        body: JSON.stringify({ metrics, details, staffCount: data!.staff.length, ruleInsights: computed.insights })
       })
       const json = await res.json()
       if (json.narrative) setAiNarrative(plainText(json.narrative))
