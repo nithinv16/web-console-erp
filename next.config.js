@@ -291,6 +291,22 @@ const nextConfig = {
   reactStrictMode: true,
 
   // Headers configuration for caching
+  // Legacy pages written for the old company-based schema. They are not in any menu and
+  // fail or show invented numbers on live data (/ai/* displayed made-up percentages), so
+  // anyone who reaches them by URL goes to the working page instead. Temporary (307) so a
+  // rebuilt page can take its path back.
+  async redirects() {
+    return [
+      { source: '/ai/:path*', destination: '/erp/oi', permanent: false },
+      { source: '/assistant', destination: '/erp/oi', permanent: false },
+      { source: '/reports', destination: '/erp/accounting/reports', permanent: false },
+      { source: '/reports/:path*', destination: '/erp/accounting/reports', permanent: false },
+      { source: '/finance/bank-reconciliation', destination: '/erp/accounting/payments', permanent: false },
+      { source: '/settings/tax', destination: '/erp/settings', permanent: false },
+      { source: '/settings/encryption', destination: '/settings', permanent: false },
+    ]
+  },
+
   async headers() {
     return [
       // Cache PWA manifest
