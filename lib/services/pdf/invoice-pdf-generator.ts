@@ -11,6 +11,7 @@ import { createClient } from '@/lib/supabase'
 import { Database } from '@/types/database'
 import { registerPdfFonts } from '@/lib/services/pdf/fonts'
 import { amountInWords } from '@/lib/services/pdf/amount-in-words'
+import { STATE_NAMES } from '@/lib/utils/gstin-validator'
 
 type InvoiceData = Database['public']['Tables']['invoices']['Row'] & {
   customer?: Database['public']['Tables']['customers']['Row']
@@ -37,6 +38,21 @@ const money = (value: unknown, rupeeSign = true): string =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`
+
+/**
+ * dd/mm/yyyy. `new Date('2027-01-06').toLocaleDateString('en-IN')` printed "6/1/2027" next
+ * to "22/12/2026" (no zero padding), and a bare date string is parsed as UTC midnight,
+ * which can shift the day. A yyyy-mm-dd value is formatted from its own parts.
+ */
+const fmtDate = (value: unknown): string => {
+  if (!value) return ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value))
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`
+  const d = new Date(String(value))
+  return Number.isNaN(d.getTime())
+    ? String(value)
+    : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
+}
 
 const num = (value: unknown): number => {
   const n = Number(value)
@@ -101,7 +117,16 @@ type AddressParts = {
  * `JSON.parse` on any string, so a plain-text address threw a SyntaxError and the
  * caller reported the generic "Failed to generate PDF".
  */
+/** Addresses saved from the map start with a Google plus code ("9RVR+X37, ..."); not for print. */
+const stripPlusCode = (s: unknown): string | undefined =>
+  typeof s === 'string' ? s.replace(/^\s*[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}\s*,?\s*/i, '') : (s as undefined)
+
 const parseAddress = (value: unknown): AddressParts => {
+  const parts = parseAddressRaw(value)
+  return parts.street ? { ...parts, street: stripPlusCode(parts.street) } : parts
+}
+
+const parseAddressRaw = (value: unknown): AddressParts => {
   if (!value) return {}
   if (typeof value === 'object') return value as AddressParts
 
@@ -218,11 +243,19 @@ export class InvoicePDFGenerator {
     const companyName = company?.name || 'Company Name'
     const companyAddress = parseAddress(company?.address)
 
-    // Title
+    // Title. A GST-registered seller issues a TAX INVOICE (CGST Rule 46); an unregistered
+    // one (no GSTIN, no tax charged) issues a BILL OF SUPPLY. A credit note is its own type.
+    const inv: any = invoice
+    const sellerGstin = String((company as any)?.gst_number || '').trim().toUpperCase()
+    const title = inv.reverses_invoice_id || num(inv.total_amount) < 0
+      ? 'CREDIT NOTE'
+      : sellerGstin
+        ? 'TAX INVOICE'
+        : 'BILL OF SUPPLY'
     doc
-      .fontSize(24)
+      .fontSize(22)
       .font(this.fonts(doc).bold)
-      .text('INVOICE', { align: 'center' })
+      .text(title, { align: 'center' })
       .moveDown(0.5)
 
     // Company info
@@ -232,6 +265,9 @@ export class InvoicePDFGenerator {
       .text(companyName, { align: 'left' })
       .fontSize(10)
       .font(this.fonts(doc).regular)
+    if (sellerGstin) {
+      doc.font(this.fonts(doc).bold).text(`GSTIN: ${sellerGstin}`).font(this.fonts(doc).regular)
+    }
 
     if (companyAddress.street) {
       doc.text(companyAddress.street)
@@ -292,13 +328,16 @@ export class InvoicePDFGenerator {
     }
 
     doc.fontSize(10)
+    const inv: any = invoice
     row('Invoice Number:', invoice.invoice_number || 'N/A')
-    row(
-      'Invoice Date:',
-      invoice.invoice_date ? new Date(invoice.invoice_date).toLocaleDateString('en-IN') : 'N/A'
-    )
+    row('Invoice Date:', fmtDate(invoice.invoice_date) || 'N/A')
     if (invoice.due_date) {
-      row('Due Date:', new Date(invoice.due_date).toLocaleDateString('en-IN'))
+      row('Due Date:', fmtDate(invoice.due_date))
+    }
+    // Place of supply (state name and code) is mandatory on a tax invoice.
+    if (inv.place_of_supply) {
+      const code = String(inv.place_of_supply)
+      row('Place of Supply:', STATE_NAMES[code] ? `${STATE_NAMES[code]} (${code})` : code)
     }
 
     // Return the cursor to the left margin; the customer block that follows uses the
@@ -487,6 +526,21 @@ export class InvoicePDFGenerator {
     currentY += 24
     const left = doc.page.margins.left
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right
+    // What has been paid and what is still due, so a part-paid bill is not mistaken for unpaid.
+    const paid = num(inv.paid_amount)
+    if (paid > 0 && total > 0) {
+      doc.fontSize(10).font(this.fonts(doc).regular)
+      const due = Math.max(0, round2(total - paid - num(inv.credited_amount)))
+      doc
+        .text('Paid:', startX, currentY, { width: 100, align: 'right' })
+        .text(this.fmt(doc, paid), startX + 100, currentY, { width: 100, align: 'right' })
+      currentY += 16
+      doc
+        .font(this.fonts(doc).bold)
+        .text('Balance due:', startX, currentY, { width: 100, align: 'right' })
+        .text(this.fmt(doc, due), startX + 100, currentY, { width: 100, align: 'right' })
+      currentY += 22
+    }
     doc
       .fontSize(9)
       .font(this.fonts(doc).bold)

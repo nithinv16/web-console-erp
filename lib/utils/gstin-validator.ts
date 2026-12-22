@@ -28,7 +28,7 @@ const STATE_CODES = [
   '31', '32', '33', '34', '35', '36', '37', '38', '97'
 ];
 
-const STATE_NAMES: Record<string, string> = {
+export const STATE_NAMES: Record<string, string> = {
   '01': 'Jammu and Kashmir',
   '02': 'Himachal Pradesh',
   '03': 'Punjab',

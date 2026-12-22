@@ -65,6 +65,11 @@ export default function RecordPaymentDialog({ open, invoice, onClose, onRecorded
   const [done, setDone] = useState(false);
   const requestKeyRef = useRef('');
 
+  // Reset only when the dialog opens or switches to another invoice. The parent passes a
+  // new `invoice` object on every render, and depending on it reset the dialog right after
+  // a successful payment (the list refresh re-renders the parent): the form came back with
+  // the old balance and a NEW idempotency key, so a second click recorded the money twice.
+  const invoiceId = invoice?.id;
   useEffect(() => {
     if (!open || !invoice) return;
     requestKeyRef.current = newRequestId('payment');
@@ -75,7 +80,8 @@ export default function RecordPaymentDialog({ open, invoice, onClose, onRecorded
     setError(null);
     setDone(false);
     setSubmitting(false);
-  }, [open, invoice]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the invoice id on purpose
+  }, [open, invoiceId]);
 
   const parsedAmount = Number(amount);
   const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0;

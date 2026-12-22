@@ -46,6 +46,8 @@ import {
   upsertCustomer,
 } from '@/lib/repositories/customers-repository'
 import { createInvoice } from '@/lib/repositories/invoices-repository'
+import { fetchProductsOnline, getCachedProducts } from '@/lib/repositories/products-repository'
+import { localDate } from '@/lib/services/print-document'
 import {
   computeInvoiceTotals,
   isInterstateSupply,
@@ -64,6 +66,23 @@ interface InvoiceItem {
   cgst: number
   sgst: number
   total: number
+  /** Set when the line is a catalogue product: it then moves stock and carries HSN. */
+  productId?: string | null
+  hsnCode?: string | null
+  unit?: string | null
+  /** The product's own GST rate, so a deliberate override is recorded as 'manual'. */
+  productTaxRate?: number | null
+}
+
+/** The fields of the seller's products that a sales line needs. */
+interface ProductOption {
+  id: string
+  name: string
+  price: number
+  unit: string | null
+  hsn_code: string | null
+  tax_rate: number | null
+  stock_available: number | null
 }
 
 // The deployed `customers` columns: business_name / phone_number, not name / phone.
@@ -86,7 +105,8 @@ export default function NewInvoicePage() {
       country: 'India'
     },
     invoiceNumber: '',
-    invoiceDate: new Date().toISOString().split('T')[0],
+    // Local date: toISOString() is UTC, which is still "yesterday" in India before 05:30.
+    invoiceDate: localDate(),
     dueDate: '',
     notes: ''
   })
@@ -96,6 +116,7 @@ export default function NewInvoicePage() {
   ])
   
   const [customers, setCustomers] = useState<Customer[]>([])
+  const [products, setProducts] = useState<ProductOption[]>([])
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
   const [taxMode, setTaxMode] = useState<'line' | 'bill'>('bill')
   const [globalTaxRate, setGlobalTaxRate] = useState(18)
@@ -177,6 +198,69 @@ export default function NewInvoicePage() {
   useEffect(() => {
     fetchCustomers()
   }, [fetchCustomers])
+
+  // The seller's own sellable products, so a line can bill catalogue stock (moves stock,
+  // uses the product's GST rate and HSN) instead of only free-text service lines.
+  useEffect(() => {
+    if (!user?.id) return
+    let cancelled = false
+    const toOption = (p: any): ProductOption => ({
+      id: p.id,
+      name: p.name,
+      price: Number(p.price) || 0,
+      unit: p.unit ?? null,
+      hsn_code: p.hsn_code ?? null,
+      tax_rate: p.tax_rate == null ? null : Number(p.tax_rate),
+      stock_available: p.stock_available == null ? null : Number(p.stock_available),
+    })
+    const sellable = (p: any) =>
+      p && p.is_active !== false && !['inactive', 'discontinued'].includes(String(p.status || '').toLowerCase())
+    ;(async () => {
+      try {
+        const rows = typeof navigator !== 'undefined' && navigator.onLine === false
+          ? await getCachedProducts(user.id)
+          : await fetchProductsOnline(user.id)
+        if (!cancelled) setProducts(rows.filter(sellable).map(toOption).sort((a, b) => a.name.localeCompare(b.name)))
+      } catch (error) {
+        console.error('Error loading products:', error)
+        try {
+          const cached = await getCachedProducts(user.id)
+          if (!cancelled) setProducts(cached.filter(sellable).map(toOption))
+        } catch { /* free-text lines still work */ }
+      }
+    })()
+    return () => { cancelled = true }
+  }, [user?.id])
+
+  /** Effective GST rate of a line: a product line keeps its own rate; others follow the mode. */
+  const rateOf = (item: InvoiceItem) =>
+    item.productId ? item.taxRate : taxMode === 'line' ? item.taxRate : globalTaxRate
+
+  const selectProduct = (id: string, product: ProductOption | string | null) => {
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item
+      if (product === null) {
+        return { ...item, productId: null, hsnCode: null, unit: null, productTaxRate: null }
+      }
+      if (typeof product === 'string') {
+        // Typed text that is not a catalogue product: a free-text service line.
+        return { ...item, description: product, productId: null, hsnCode: null, unit: null, productTaxRate: null }
+      }
+      const rate = product.tax_rate ?? (taxMode === 'line' ? item.taxRate : globalTaxRate)
+      return {
+        ...item,
+        productId: product.id,
+        description: product.name,
+        unitPrice: product.price,
+        hsnCode: product.hsn_code,
+        unit: product.unit,
+        taxRate: rate,
+        productTaxRate: product.tax_rate,
+        cgst: rate / 2,
+        sgst: rate / 2,
+      }
+    }))
+  }
 
   const addItem = () => {
     const newItem: InvoiceItem = {
@@ -335,6 +419,9 @@ export default function NewInvoicePage() {
 
   const applyGlobalTaxRate = (rate: number = globalTaxRate) => {
     setItems(items.map(item => {
+      // Catalogue products keep their own GST rate (set per HSN on the product); the
+      // bill-level rate is for free-text lines only.
+      if (item.productId) return item
       const updatedItem = {
         ...item,
         taxRate: rate,
@@ -367,12 +454,12 @@ export default function NewInvoicePage() {
     try {
       const totals = computeInvoiceTotals(
         priced.map((item) => ({
-          product_id: null,
+          product_id: item.productId ?? null,
           // Placeholder only so a line still being typed can be previewed.
           description: item.description.trim() || 'Item',
           quantity: item.quantity,
           unit_price: item.unitPrice || 0,
-          tax_rate: taxMode === 'line' ? item.taxRate : globalTaxRate,
+          tax_rate: rateOf(item),
         })),
         interstate
       )
@@ -384,6 +471,7 @@ export default function NewInvoicePage() {
     } catch {
       return { totals: null, lineTotals: {} }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- rateOf only reads taxMode/globalTaxRate
   }, [items, taxMode, globalTaxRate, interstate])
 
   const totals = {
@@ -468,15 +556,23 @@ export default function NewInvoicePage() {
         invoice_date: invoiceData.invoiceDate,
         due_date: invoiceData.dueDate || null,
         notes: invoiceData.notes || null,
-        // Service lines: no product, so each carries its own description and rate.
-        lines: usableItems.map((item) => ({
-          product_id: null,
-          description: item.description,
-          quantity: item.quantity,
-          unit_price: item.unitPrice,
-          tax_rate: taxMode === 'line' ? item.taxRate : globalTaxRate,
-          tax_rate_source: 'manual' as const,
-        })),
+        // Product lines move stock and take HSN from the catalogue; free-text lines are
+        // service lines carrying their own description and rate.
+        lines: usableItems.map((item) => {
+          const rate = rateOf(item)
+          return {
+            product_id: item.productId ?? null,
+            description: item.description,
+            quantity: item.quantity,
+            unit_price: item.unitPrice,
+            tax_rate: rate,
+            hsn_code: item.hsnCode ?? null,
+            unit: item.unit ?? null,
+            tax_rate_source: (item.productId && item.productTaxRate != null && rate === item.productTaxRate
+              ? 'product'
+              : 'manual') as 'product' | 'manual',
+          }
+        }),
         // Only used for the offline optimistic copy; the server recomputes everything.
         seller_gstin: sellerDetails?.gst_number ?? null,
         customer_gstin: selectedCustomer.gst_number ?? null,
@@ -782,14 +878,43 @@ export default function NewInvoicePage() {
                   <TableBody>
                     {items.map((item) => (
                       <TableRow key={item.id}>
-                        <TableCell>
-                          <TextField
-                            fullWidth
+                        <TableCell sx={{ minWidth: 240 }}>
+                          <Autocomplete
+                            freeSolo
                             size="small"
-                            value={item.description}
-                            onChange={(e) => updateItem(item.id, 'description', e.target.value)}
-                            placeholder="Item description"
+                            options={products}
+                            value={item.productId ? products.find((p) => p.id === item.productId) ?? item.description : item.description}
+                            getOptionLabel={(o) => (typeof o === 'string' ? o : o.name)}
+                            renderOption={(props, o) => (
+                              <li {...props} key={o.id}>
+                                <Box>
+                                  <Typography variant="body2">{o.name}</Typography>
+                                  <Typography variant="caption" color="text.secondary">
+                                    ₹{o.price} / {o.unit || 'unit'}
+                                    {o.stock_available != null ? ` · ${o.stock_available} in stock` : ''}
+                                    {o.tax_rate != null ? ` · GST ${o.tax_rate}%` : ''}
+                                  </Typography>
+                                </Box>
+                              </li>
+                            )}
+                            onChange={(_, v) => selectProduct(item.id, v as ProductOption | string | null)}
+                            onInputChange={(_, v, reason) => {
+                              // Typing over a chosen product turns the line back into free text.
+                              if (reason === 'input') {
+                                setItems((prev) => prev.map((x) => (x.id === item.id
+                                  ? { ...x, description: v, ...(x.productId && v !== x.description ? { productId: null, hsnCode: null, unit: null, productTaxRate: null } : {}) }
+                                  : x)))
+                              }
+                            }}
+                            renderInput={(params) => (
+                              <TextField {...params} placeholder="Product or item description" />
+                            )}
                           />
+                          {item.productId && (
+                            <Typography variant="caption" color="text.secondary">
+                              {[item.hsnCode && `HSN ${item.hsnCode}`, `GST ${item.taxRate}%`, 'stock will be reduced'].filter(Boolean).join(' · ')}
+                            </Typography>
+                          )}
                         </TableCell>
                         <TableCell align="right">
                           <TextField
@@ -881,6 +1006,13 @@ export default function NewInvoicePage() {
               
               {/* Tax Section - Editable */}
               <Box sx={{ mb: 2 }}>
+                {items.some((i) => i.productId) && (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
+                    {items.every((i) => i.productId || !i.description.trim())
+                      ? 'Each product uses its own GST rate.'
+                      : 'Products use their own GST rate; the rate below applies to the other lines.'}
+                  </Typography>
+                )}
                 {taxMode === 'bill' ? (
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                     <Typography sx={{ minWidth: 60 }}>Tax:</Typography>

@@ -296,7 +296,8 @@ function CreateInvoicePageContent() {
                 sku: p.sku || p.barcode,
                 hsn_code: p.hsn_code || '',
                 price: p.price || p.unit_price || 0,
-                tax_rate: p.tax_rate || p.gst_percentage || 18,
+                // ?? not ||: a 0% GST product (salt, rice) must stay 0, not become 18.
+                tax_rate: p.tax_rate ?? p.gst_percentage ?? 18,
                 unit: p.unit || 'Nos',
                 stock_available: p.stock_available || 0,
             })));
@@ -516,7 +517,7 @@ function CreateInvoicePageContent() {
                     hsn_code: product.hsn_code || '',
                     unit: product.unit || 'Nos',
                     unit_price: product.price,
-                    tax_rate: product.tax_rate || 18,
+                    tax_rate: product.tax_rate ?? 18,
                 };
                 const grossAmount = updatedItem.quantity * updatedItem.unit_price;
                 updatedItem.discount_amount = (grossAmount * updatedItem.discount_percent) / 100;
