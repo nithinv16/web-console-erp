@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next'
-import { Outfit, IBM_Plex_Sans } from 'next/font/google'
+import localFont from 'next/font/local'
 import EmotionCacheProvider from '@/components/providers/EmotionCacheProvider'
 import { Toaster } from 'react-hot-toast'
 import { AuthProvider } from '@/contexts/AuthContext'
@@ -12,8 +12,11 @@ import GlobalSyncStatus from '@/components/common/GlobalSyncStatus'
 import HydrationMonitorProvider from '@/components/common/HydrationMonitorProvider'
 import './globals.css'
 
-const outfit = Outfit({ subsets: ['latin'], variable: '--font-heading', display: 'swap' })
-const plexSans = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-body', display: 'swap' })
+// Self-hosted (latin, variable weight; SIL Open Font License). next/font/google downloads
+// the fonts during `next build`, and on 22 Dec 2026 Google's response on the Amplify
+// build machine broke that loader, failing every deploy.
+const outfit = localFont({ src: './fonts/outfit-latin-var.woff2', weight: '100 900', variable: '--font-heading', display: 'swap' })
+const plexSans = localFont({ src: './fonts/ibm-plex-sans-latin-var.woff2', weight: '100 700', variable: '--font-body', display: 'swap' })
 
 export const metadata: Metadata = {
   // Absolute base for Open Graph / Twitter image URLs (otherwise they point at localhost).

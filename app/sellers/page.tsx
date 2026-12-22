@@ -26,7 +26,7 @@
 
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Inter, Outfit } from 'next/font/google';
+import localFont from 'next/font/local';
 import styles from './landing.module.css';
 import AppMock, { type MockScreen } from './AppMock';
 import {
@@ -54,16 +54,17 @@ import {
  * here rather than in the root layout keeps the change scoped to this page — the
  * console keeps its own typography.
  */
-const outfit = Outfit({
-  subsets: ['latin'],
-  weight: ['600', '700'],
+// Self-hosted variable fonts (see app/layout.tsx for why not next/font/google).
+const outfit = localFont({
+  src: '../fonts/outfit-latin-var.woff2',
+  weight: '100 900',
   variable: '--lp-font-heading',
   display: 'swap',
 });
 
-const inter = Inter({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
+const inter = localFont({
+  src: '../fonts/inter-latin-var.woff2',
+  weight: '100 900',
   variable: '--lp-font-body',
   display: 'swap',
 });
