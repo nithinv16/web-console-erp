@@ -60,6 +60,10 @@ const num = (value: unknown): number => {
 }
 const has = (value: unknown): boolean => value !== null && value !== undefined && value !== ''
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100
+/** "18%", "0.25%": the GST rate as printed (CGST Rule 46 requires the rate on each line). */
+const ratePct = (rate: unknown): string => `${Number(num(rate).toFixed(2))}%`
+/** Registered seller: a tax invoice or credit note, which must show GST rates and amounts. */
+const showsGst = (invoice: any): boolean => !!String(invoice?.company?.gst_number || '').trim()
 
 /**
  * Per-line amounts as STORED by erp_create_invoice. Recomputing `quantity * unit_price`
@@ -420,14 +424,29 @@ export class InvoicePDFGenerator {
     const tableTop = doc.y
     const itemHeight = 25
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right
-    const cols = [
-      { key: 'description', label: 'Description', width: pageWidth * 0.3, align: 'left' },
-      { key: 'hsn', label: 'HSN', width: pageWidth * 0.11, align: 'left' },
-      { key: 'quantity', label: 'Qty', width: pageWidth * 0.09, align: 'right' },
-      { key: 'price', label: 'Rate', width: pageWidth * 0.14, align: 'right' },
-      { key: 'taxable', label: 'Taxable', width: pageWidth * 0.18, align: 'right' },
-      { key: 'total', label: 'Amount', width: pageWidth * 0.18, align: 'right' },
-    ] as const
+    // A tax invoice shows each line's GST rate and amount next to its taxable value; a
+    // bill of supply (no GSTIN, no tax) keeps the shorter table.
+    const gst = showsGst(invoice)
+    type Col = { key: string; label: string; width: number; align: 'left' | 'right' }
+    const cols: Col[] = gst
+      ? [
+          { key: 'description', label: 'Description', width: pageWidth * 0.25, align: 'left' },
+          { key: 'hsn', label: 'HSN', width: pageWidth * 0.09, align: 'left' },
+          { key: 'quantity', label: 'Qty', width: pageWidth * 0.07, align: 'right' },
+          { key: 'price', label: 'Rate', width: pageWidth * 0.12, align: 'right' },
+          { key: 'taxable', label: 'Taxable', width: pageWidth * 0.13, align: 'right' },
+          { key: 'gstRate', label: 'GST %', width: pageWidth * 0.08, align: 'right' },
+          { key: 'gstAmount', label: 'GST', width: pageWidth * 0.12, align: 'right' },
+          { key: 'total', label: 'Amount', width: pageWidth * 0.14, align: 'right' },
+        ]
+      : [
+          { key: 'description', label: 'Description', width: pageWidth * 0.3, align: 'left' },
+          { key: 'hsn', label: 'HSN', width: pageWidth * 0.11, align: 'left' },
+          { key: 'quantity', label: 'Qty', width: pageWidth * 0.09, align: 'right' },
+          { key: 'price', label: 'Rate', width: pageWidth * 0.14, align: 'right' },
+          { key: 'taxable', label: 'Taxable', width: pageWidth * 0.18, align: 'right' },
+          { key: 'total', label: 'Amount', width: pageWidth * 0.18, align: 'right' },
+        ]
 
     const drawRow = (values: Record<string, string>, y: number) => {
       let x = left
@@ -445,6 +464,9 @@ export class InvoicePDFGenerator {
       .lineTo(left + pageWidth, tableTop + 15)
       .stroke()
 
+    // When only some lines' rates contain GST, those rates carry a * and a note explains it.
+    const inclusiveLines = items.filter((item: any) => item.price_includes_tax).length
+    const mixedInclusive = gst && inclusiveLines > 0 && inclusiveLines < items.length
     let currentY = tableTop + itemHeight
     doc.font(this.fonts(doc).regular).fontSize(9)
 
@@ -464,8 +486,10 @@ export class InvoicePDFGenerator {
             (discount > 0 ? ` (-${discount}%)` : ''),
           hsn: String(item.hsn_code || ''),
           quantity: String(num(item.quantity)),
-          price: this.fmt(doc, item.unit_price),
+          price: this.fmt(doc, item.unit_price) + (mixedInclusive && (item as any).price_includes_tax ? ' *' : ''),
           taxable: this.fmt(doc, amounts.taxable),
+          gstRate: ratePct(item.tax_rate),
+          gstAmount: this.fmt(doc, amounts.tax),
           total: this.fmt(doc, amounts.total),
         },
         currentY
@@ -473,6 +497,22 @@ export class InvoicePDFGenerator {
 
       currentY += itemHeight
     })
+
+    // Say when the Rate column already contains the GST, so Rate x Qty = Amount reads right.
+    if (gst && inclusiveLines > 0) {
+      doc
+        .fontSize(8)
+        .font(this.fonts(doc).regular)
+        .fillColor('#555555')
+        .text(
+          mixedInclusive ? '* Rate includes GST.' : 'Rates include GST.',
+          left,
+          currentY - 6,
+          { width: pageWidth }
+        )
+        .fillColor('#000000')
+      currentY += 8
+    }
 
     doc.x = left
     doc.y = currentY + 10
@@ -560,11 +600,14 @@ export class InvoicePDFGenerator {
     const items = invoice.invoice_items || []
     if (items.length === 0) return
 
-    const groups = new Map<string, { taxable: number; cgst: number; sgst: number; igst: number }>()
+    // One row per HSN and GST rate: the same HSN can carry two rates on one bill.
+    const groups = new Map<string, { hsn: string; rate: string; taxable: number; cgst: number; sgst: number; igst: number }>()
     for (const item of items as any[]) {
-      const key = String(item.hsn_code || '—')
+      const hsn = String(item.hsn_code || '—')
+      const rate = ratePct(item.tax_rate)
+      const key = `${hsn}|${rate}`
       const a = lineAmounts(item, invoice)
-      const g = groups.get(key) ?? { taxable: 0, cgst: 0, sgst: 0, igst: 0 }
+      const g = groups.get(key) ?? { hsn, rate, taxable: 0, cgst: 0, sgst: 0, igst: 0 }
       g.taxable = round2(g.taxable + a.taxable)
       g.cgst = round2(g.cgst + a.cgst)
       g.sgst = round2(g.sgst + a.sgst)
@@ -574,8 +617,8 @@ export class InvoicePDFGenerator {
 
     const left = doc.page.margins.left
     const width = doc.page.width - doc.page.margins.left - doc.page.margins.right
-    const colW = [width * 0.2, width * 0.2, width * 0.2, width * 0.2, width * 0.2]
-    const headers = ['HSN', 'Taxable value', 'CGST', 'SGST', 'IGST']
+    const colW = [width * 0.16, width * 0.12, width * 0.18, width * 0.18, width * 0.18, width * 0.18]
+    const headers = ['HSN', 'GST rate', 'Taxable value', 'CGST', 'SGST', 'IGST']
 
     if (doc.y > doc.page.height - 160) doc.addPage()
 
@@ -594,12 +637,12 @@ export class InvoicePDFGenerator {
     y += 18
 
     doc.font(this.fonts(doc).regular)
-    for (const [hsn, g] of groups) {
+    for (const g of groups.values()) {
       if (y > doc.page.height - 80) {
         doc.addPage()
         y = doc.page.margins.top
       }
-      const values = [hsn, this.fmt(doc, g.taxable), this.fmt(doc, g.cgst), this.fmt(doc, g.sgst), this.fmt(doc, g.igst)]
+      const values = [g.hsn, g.rate, this.fmt(doc, g.taxable), this.fmt(doc, g.cgst), this.fmt(doc, g.sgst), this.fmt(doc, g.igst)]
       x = left
       values.forEach((v, i) => {
         doc.text(v, x, y, { width: colW[i], align: i === 0 ? 'left' : 'right' })
