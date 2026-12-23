@@ -34,7 +34,10 @@ interface CountProduct {
   name: string
   unit: string | null
   barcode: string | null
+  /** Physical units on hand, reserved ones included. */
   system: number
+  /** Units held for orders (part of `system`). */
+  reserved: number
 }
 
 interface CountSession {
@@ -71,14 +74,22 @@ export default function StockTakingPage() {
       const supabase = createClient()
       const [{ data: prods, error: pErr }, { data: stock, error: sErr }] = await Promise.all([
         supabase.from('products').select('id, name, unit, barcode').eq('seller_id', sellerId).order('name').limit(2000),
-        supabase.from('inventory_stock').select('product_id, available_quantity').eq('seller_id', sellerId),
+        supabase.from('inventory_stock').select('product_id, quantity, reserved_quantity').eq('seller_id', sellerId),
       ])
       if (pErr) throw pErr
       if (sErr) throw sErr
+      // A count is compared with PHYSICAL stock (quantity), reserved units included:
+      // they are still on the shelf. Comparing with available stock (quantity - reserved)
+      // posted the reserved units again as a gain.
       const onHand = new Map<string, number>()
-      ;(stock || []).forEach((r: any) => onHand.set(r.product_id, (onHand.get(r.product_id) || 0) + (Number(r.available_quantity) || 0)))
+      const reserved = new Map<string, number>()
+      ;(stock || []).forEach((r: any) => {
+        onHand.set(r.product_id, (onHand.get(r.product_id) || 0) + (Number(r.quantity) || 0))
+        reserved.set(r.product_id, (reserved.get(r.product_id) || 0) + (Number(r.reserved_quantity) || 0))
+      })
       setProducts((prods || []).map((p: any) => ({
-        id: p.id, name: p.name, unit: p.unit, barcode: p.barcode, system: round3(onHand.get(p.id) || 0),
+        id: p.id, name: p.name, unit: p.unit, barcode: p.barcode,
+        system: round3(onHand.get(p.id) || 0), reserved: round3(reserved.get(p.id) || 0),
       })))
     } catch (e: any) {
       setError(e?.message || 'Could not load products')
@@ -150,7 +161,7 @@ export default function StockTakingPage() {
     let posted = 0
     for (const r of changes) {
       try {
-        await setProductStock(createClient() as any, sellerId, r.id, r.counted as number, `Stock take: ${session.name}`)
+        await setProductStock(createClient() as any, sellerId, r.id, r.counted as number, `Stock take: ${session.name}`, { basis: 'on_hand' })
         posted++
       } catch (e: any) {
         failed.push(`${r.name}: ${e?.message || 'failed'}`)
@@ -242,7 +253,7 @@ export default function StockTakingPage() {
                 <TableRow>
                   <TableCell>Product</TableCell>
                   <TableCell>Barcode</TableCell>
-                  <TableCell align="right">System stock</TableCell>
+                  <TableCell align="right">On hand (system)</TableCell>
                   <TableCell align="right" sx={{ width: 160 }}>Counted</TableCell>
                   <TableCell align="right">Difference</TableCell>
                 </TableRow>
@@ -252,7 +263,7 @@ export default function StockTakingPage() {
                   <TableRow key={r.id} hover>
                     <TableCell>{r.name}</TableCell>
                     <TableCell>{r.barcode || '—'}</TableCell>
-                    <TableCell align="right">{r.system} {r.unit || ''}</TableCell>
+                    <TableCell align="right">{r.system} {r.unit || ''}{r.reserved > 0 ? ` (${r.reserved} reserved)` : ''}</TableCell>
                     <TableCell align="right">
                       <TextField
                         size="small" type="number" value={r.raw} placeholder="—"

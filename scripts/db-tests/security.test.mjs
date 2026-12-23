@@ -193,7 +193,7 @@ r = await as(B, `SELECT erp_cancel_invoice('${A}','${inv1.invoice_id}')`)
 ok('B cannot cancel A invoice', r.code === '42501', JSON.stringify(r))
 
 // ---------------- sales order -> invoice ----------------
-r = await as(A, `SELECT erp_create_sales_order(p_seller_id => '${A}', p_customer_id => '20000000-0000-0000-0000-0000000000a2', p_status => 'confirmed', p_lines => '[{"product_id":"10000000-0000-0000-0000-00000000000a","quantity":2,"unit_price":100,"discount_percentage":10,"tax_rate":18}]') AS r`)
+r = await as(A, `SELECT erp_create_sales_order(p_seller_id => '${A}', p_customer_id => '20000000-0000-0000-0000-0000000000a2', p_status => 'confirmed', p_lines => '[{"product_id":"10000000-0000-0000-0000-00000000000a","quantity":2,"unit_price":100,"discount_percentage":10,"tax_rate":18,"tax_inclusive":false}]') AS r`)
 const so = r.rows?.[0]?.r
 const stockBefore = Number(one(await asPostgres(`SELECT quantity FROM inventory_stock WHERE product_id='10000000-0000-0000-0000-00000000000a'`)))
 r = await as(A, `SELECT erp_convert_sales_order_to_invoice('${A}','${so?.sales_order_id}', p_request_id => 'conv-1') AS r`)

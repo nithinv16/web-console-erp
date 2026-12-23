@@ -79,6 +79,8 @@ import MobileTableWrapper from '@/components/common/MobileResponsive';
 import PageShell from '@/components/erp/PageShell';
 import CreditNoteDialog from '@/components/finance/CreditNoteDialog';
 import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog';
+import { downloadCsv } from '@/lib/utils/csv';
+import { localDate } from '@/lib/services/print-document';
 
 // Types
 interface Invoice {
@@ -436,11 +438,14 @@ export default function InvoicesPage() {
 
     const handleAIAction = (action: string) => {
         switch (action) {
+            // These two used to show a success toast and do nothing. No reminder or
+            // e-invoice service is connected, so say what is actually possible.
             case 'send_reminders':
-                toast.success('Sending payment reminders to customers with overdue invoices...');
+                setTabValue(4);
+                toast('Showing overdue invoices. Automatic payment reminders are not available yet.');
                 break;
             case 'generate_einvoices':
-                toast.success('Generating E-invoices for pending invoices...');
+                toast('E-invoice (IRN) generation is not available yet.');
                 break;
             case 'create_with_ai':
                 router.push('/erp/sales/invoices/create?ai=true');
@@ -469,6 +474,20 @@ export default function InvoicesPage() {
         }
     };
 
+    // CSV of the invoices in the current tab and search.
+    const handleExport = () => {
+        const rows = getTabFilteredInvoices();
+        if (rows.length === 0) { toast('No invoices to export'); return; }
+        const header = ['Invoice number', 'Type', 'Invoice date', 'Due date', 'Party', 'Status',
+            'Subtotal', 'Tax', 'Total', 'Paid', 'Credited', 'Balance due', 'Refund due'];
+        const body = rows.map((inv) => [
+            inv.invoice_number, inv.invoice_type, inv.invoice_date, inv.due_date ?? '',
+            inv.customer_name || inv.supplier_name || '', inv.status,
+            inv.subtotal, inv.tax_amount, inv.total_amount, inv.paid_amount, inv.credited_amount,
+            inv.balance_due, inv.refund_due,
+        ]);
+        downloadCsv(`invoices_${localDate()}.csv`, [header, ...body]);
+    };
     // Loading state
     if (authLoading || loading) {
         return (
@@ -685,15 +704,13 @@ export default function InvoicesPage() {
                             </FormControl>
                         </Grid>
                         <Grid item xs={12} md={4}>
-                            {/* Neither control is implemented. Rendered disabled with a
-                                reason so they don't read as working features. */}
+                            {/* Additional filters are not implemented: rendered disabled with
+                                a reason so it doesn't read as a working feature. */}
                             <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-                                <Tooltip title="Invoice export isn't available yet">
-                                    <span>
-                                        <Button startIcon={<Download />} size="small" sx={{ color: 'var(--accent-secondary)', borderColor: 'var(--obsidian-border)' }} variant="outlined" disabled>
-                                            Export
-                                        </Button>
-                                    </span>
+                                <Tooltip title="Download the invoices in this tab as CSV">
+                                    <Button startIcon={<Download />} size="small" sx={{ color: 'var(--accent-secondary)', borderColor: 'var(--obsidian-border)' }} variant="outlined" onClick={handleExport}>
+                                        Export
+                                    </Button>
                                 </Tooltip>
                                 <Tooltip title="Additional filters aren't available yet">
                                     <span>

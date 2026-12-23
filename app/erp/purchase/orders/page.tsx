@@ -60,6 +60,9 @@ import {
 } from '@mui/icons-material'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
 import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
+import { downloadCsv } from '@/lib/utils/csv'
+import { localDate } from '@/lib/services/print-document'
+import toast from 'react-hot-toast'
 import { Database, ERPPurchaseOrder, ERPSupplier } from '@/types/database'
 import { useRouter } from 'next/navigation'
 
@@ -105,6 +108,50 @@ export default function PurchaseOrdersPage() {
     fetchSuppliers()
   }, [page, rowsPerPage, filters])
 
+  // Every list filter, applied to the query. Shared by the list, its count and export.
+  const applyListFilters = (q: any) => {
+    if (filters.search) {
+      const safe = sanitizePostgRestFilterValue(filters.search)
+      q = q.or(`po_number.ilike.%${safe}%,notes.ilike.%${safe}%`)
+    }
+    if (filters.status) q = q.eq('status', filters.status)
+    if (filters.supplier) q = q.eq('supplier_id', filters.supplier)
+    if (filters.dateFrom) q = q.gte('order_date', filters.dateFrom)
+    if (filters.dateTo) q = q.lte('order_date', filters.dateTo)
+    return q
+  }
+
+  // CSV of every order matching the current filters (not just the visible page).
+  const [exporting, setExporting] = useState(false)
+  const handleExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const { data: authData } = await supabase.auth.getUser()
+      const sellerId = authData.user?.id
+      if (!sellerId) { toast.error('You must be signed in'); return }
+      const rows: any[] = []
+      const pageSize = 1000
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await applyListFilters(
+          supabase.from('purchase_orders').select('*, supplier:suppliers(name, phone, gst_number)').eq('seller_id', sellerId)
+        ).order('created_at', { ascending: false }).range(from, from + pageSize - 1)
+        if (error) throw error
+        rows.push(...(data || []))
+        if (!data || data.length < pageSize) break
+      }
+      if (rows.length === 0) { toast('No orders match the current filters'); return }
+      const header = ['PO number', 'Order date', 'Expected delivery', 'Supplier', 'Supplier phone', 'Supplier GSTIN', 'Status', 'Subtotal', 'Discount', 'Tax', 'Total', 'Received at']
+      const body = rows.map((o) => [o.po_number, o.order_date, o.expected_delivery_date ?? '', o.supplier?.name ?? '', o.supplier?.phone ?? '', o.supplier?.gst_number ?? '', o.status, Number(o.subtotal || 0), Number(o.discount_amount || 0), Number(o.tax_amount || 0), Number(o.total_amount || 0), o.received_at ?? ''])
+      downloadCsv(`purchase_orders_${localDate()}.csv`, [header, ...body])
+    } catch (err: any) {
+      console.error('Export failed:', err)
+      toast.error(err?.message || 'Export failed')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const fetchOrders = async () => {
     try {
       setLoading(true)
@@ -118,58 +165,16 @@ export default function PurchaseOrdersPage() {
         return
       }
       
-      let query = supabase
-        .from('purchase_orders')
-        .select(`
+      const query = applyListFilters(
+        supabase.from('purchase_orders').select(`
           *,
           supplier:suppliers(*)
-        `)
-        .eq('seller_id', sellerId)
-      
-      // Apply filters
-      if (filters.search) {
-        const safeSearch = sanitizePostgRestFilterValue(filters.search)
-        query = query.or(`po_number.ilike.%${safeSearch}%,notes.ilike.%${safeSearch}%`)
-      }
-      
-      if (filters.status) {
-        query = query.eq('status', filters.status)
-      }
-      
-      if (filters.supplier) {
-        query = query.eq('supplier_id', filters.supplier)
-      }
-      
-      if (filters.dateFrom) {
-        query = query.gte('order_date', filters.dateFrom)
-      }
-      
-      if (filters.dateTo) {
-        query = query.lte('order_date', filters.dateTo)
-      }
-      
-      // Get total count
-      const countQuery = supabase
-        .from('purchase_orders')
-        .select('*', { count: 'exact', head: true })
-        .eq('seller_id', sellerId)
-      
-      if (filters.search) {
-        countQuery.or(`po_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
-      }
-      if (filters.status) {
-        countQuery.eq('status', filters.status)
-      }
-      if (filters.supplier) {
-        countQuery.eq('supplier_id', filters.supplier)
-      }
-      if (filters.dateFrom) {
-        countQuery.gte('order_date', filters.dateFrom)
-      }
-      if (filters.dateTo) {
-        countQuery.lte('order_date', filters.dateTo)
-      }
-      
+        `).eq('seller_id', sellerId)
+      )
+      // Same filters for the count (it used to search fewer columns than the list).
+      const countQuery = applyListFilters(
+        supabase.from('purchase_orders').select('*', { count: 'exact', head: true }).eq('seller_id', sellerId)
+      )
       const { count } = await countQuery
       setTotalCount(count || 0)
       
@@ -312,7 +317,8 @@ export default function PurchaseOrdersPage() {
           <Button
             variant="outlined"
             startIcon={<Download />}
-            onClick={() => {/* TODO: Implement export */}}
+            onClick={handleExport}
+            disabled={exporting}
           >
             Export
           </Button>

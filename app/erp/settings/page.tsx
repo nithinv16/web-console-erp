@@ -4,11 +4,12 @@
  *
  * Business profile edits `seller_details` (the record invoices read: the GSTIN's state
  * decides CGST+SGST vs IGST and the place of supply). Document settings live in
- * `company_settings`: bank / UPI details, default terms, quotation validity.
+ * `company_settings`: bank / UPI details, default terms, quotation validity, and whether
+ * the seller's prices include GST (default for new products and new bills).
  */
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Alert, Box, Button, Card, CardContent, Grid, LinearProgress, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardContent, FormControlLabel, Grid, LinearProgress, Switch, TextField, Typography } from '@mui/material'
 import { toast } from 'react-hot-toast'
 import PageShell from '@/components/erp/PageShell'
 import { useAuth } from '@/contexts/AuthContext'
@@ -28,6 +29,9 @@ export default function ErpSettingsPage() {
   const [savingDocs, setSavingDocs] = useState(false)
   const [profile, setProfile] = useState({ business_name: '', owner_name: '', gst_number: '', registration_number: '', street: '', city: '', state: '', pincode: '' })
   const [docs, setDocs] = useState({ contact_phone: '', contact_email: '', bank_name: '', bank_account: '', bank_ifsc: '', upi_id: '', default_payment_terms: '', quotation_valid_days: '15', invoice_terms: '', invoice_footer: '' })
+  // company_settings.prices_include_gst: default for new products and new bills.
+  const [pricesIncludeGst, setPricesIncludeGst] = useState(true)
+  const [savingGst, setSavingGst] = useState(false)
 
   useEffect(() => {
     if (!sellerId) return
@@ -38,7 +42,11 @@ export default function ErpSettingsPage() {
       street: (a.street || '').trim(), city: (a.city || '').trim(), state: (a.state || '').trim(), pincode: (a.pincode || '').trim(),
     })
     getCompanySettings(sellerId)
-      .then((s) => s && setDocs((d) => Object.fromEntries(Object.keys(d).map((k) => [k, s[k] == null ? (d as any)[k] : String(s[k])])) as any))
+      .then((s) => {
+        if (!s) return
+        setDocs((d) => Object.fromEntries(Object.keys(d).map((k) => [k, s[k] == null ? (d as any)[k] : String(s[k])])) as any)
+        if (typeof s.prices_include_gst === 'boolean') setPricesIncludeGst(s.prices_include_gst)
+      })
       .catch((e) => toast.error(e.message))
       .finally(() => setLoading(false))
   }, [sellerId, sellerDetails])
@@ -97,6 +105,21 @@ export default function ErpSettingsPage() {
     }
   }
 
+  const saveGstPricing = async (value: boolean) => {
+    const previous = pricesIncludeGst
+    setPricesIncludeGst(value)
+    setSavingGst(true)
+    try {
+      await saveCompanySettings(sellerId, { prices_include_gst: value })
+      toast.success(value ? 'New products and bills: prices include GST' : 'New products and bills: GST added on top')
+    } catch (e: any) {
+      setPricesIncludeGst(previous)
+      toast.error(e.message || 'Could not save')
+    } finally {
+      setSavingGst(false)
+    }
+  }
+
   const p = (k: keyof typeof profile, label: string, props: any = {}) => (
     <TextField label={label} fullWidth value={profile[k]} onChange={(e) => setProfile({ ...profile, [k]: e.target.value })} {...props} />
   )
@@ -129,6 +152,21 @@ export default function ErpSettingsPage() {
               {savingProfile ? 'Saving…' : 'Save business profile'}
             </Button>
           </Box>
+        </CardContent>
+      </Card>
+      <Card sx={{ mb: 2 }}>
+        <CardContent>
+          <Typography variant="h6" gutterBottom>GST on prices</Typography>
+          <FormControlLabel
+            control={<Switch checked={pricesIncludeGst} disabled={savingGst || loading} onChange={(e) => saveGstPricing(e.target.checked)} />}
+            label={pricesIncludeGst ? 'My prices include GST' : 'My prices are before GST (GST added on top)'}
+          />
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            {pricesIncludeGst
+              ? 'The customer pays the price shown. On a bill the GST inside it is worked out at each product\'s GST rate and shown separately (₹118 at 18% = ₹100 + ₹18 GST).'
+              : 'GST at each product\'s rate is added to the price on a bill (₹100 at 18% = ₹118).'}
+            {' '}This is the starting setting for new products and new invoices, orders and quotations; each one can still be changed. Products and documents you already have are not changed.
+          </Typography>
         </CardContent>
       </Card>
       <Card>

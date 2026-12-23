@@ -35,6 +35,7 @@ import { offlineStorage, STORES } from '@/lib/services/offline-storage';
 import { requestBackgroundSync } from '@/lib/services/background-sync';
 import { getDeviceId } from './invoice-numbering';
 import { callErpApi } from './erp-api-client';
+import { localDate } from '@/lib/services/print-document';
 
 export { ErpApiError } from './erp-api-client';
 
@@ -64,6 +65,12 @@ export interface SalesOrderLineInput {
   discount_percentage?: number | null;
   /** Indicative only. The GST document is the invoice, not the order. */
   tax_rate?: number | null;
+  /**
+   * TRUE when unit_price already contains GST: the tax is taken out of the price instead
+   * of added on top, and the invoice converted from the order does the same. Omit to
+   * inherit products.tax_inclusive (free-text lines: FALSE).
+   */
+  tax_inclusive?: boolean | null;
   hsn_code?: string | null;
   unit?: string | null;
 }
@@ -223,10 +230,14 @@ function estimateTotals(lines: SalesOrderLineInput[]): {
 
     const gross = round2(qty * price);
     const discAmt = round2((gross * discPct) / 100);
-    const taxable = gross - discAmt;
-    const lineTax = round2((taxable * rate) / 100);
+    const net = round2(gross - discAmt);
+    // Same rule as erp_create_sales_order: an inclusive price contains the GST.
+    const inclusive = Boolean(line.tax_inclusive) && rate > 0;
+    const taxable = inclusive ? round2((net * 100) / (100 + rate)) : net;
+    const lineTax = inclusive ? round2(net - taxable) : round2((taxable * rate) / 100);
 
-    subtotal += gross;
+    // subtotal - discount + tax = total for both kinds of line.
+    subtotal += taxable + discAmt;
     discount += discAmt;
     tax += lineTax;
   }
@@ -258,6 +269,7 @@ function buildArgs(input: CreateSalesOrderInput, requestId: string): Record<stri
       description: line.description ?? null,
       discount_percentage: line.discount_percentage ?? 0,
       tax_rate: line.tax_rate ?? null,
+      tax_inclusive: line.tax_inclusive ?? null,
       hsn_code: line.hsn_code ?? null,
       unit: line.unit ?? null,
     })),
@@ -292,7 +304,8 @@ export async function createSalesOrder(
   }
 
   const requestId = input.request_id || newId();
-  const orderDate = input.order_date ?? new Date().toISOString().slice(0, 10);
+  // Local business date: toISOString() is UTC, the previous day in India before 05:30.
+  const orderDate = input.order_date ?? localDate();
   const args = buildArgs({ ...input, order_date: orderDate }, requestId);
 
   if (!assumeOffline()) {

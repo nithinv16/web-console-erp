@@ -41,6 +41,8 @@ export interface DocLineInput {
   unit_price?: number | null;
   discount_percentage?: number | null;
   tax_rate?: number | null;
+  /** Quotations: TRUE when unit_price already contains GST. Purchase orders ignore it (prices before GST). */
+  tax_inclusive?: boolean | null;
 }
 
 /* ---------------------------------------------------------------- quotations */
@@ -433,6 +435,26 @@ export async function getCompanySettings(sellerId: string) {
   const { data, error } = await db().from('company_settings').select('*').eq('seller_id', sellerId).maybeSingle();
   if (error) throw commandError(error);
   return data;
+}
+
+/**
+ * The seller's default for "prices include GST" (company_settings.prices_include_gst).
+ * TRUE when there is no settings row, the value is unset, or it cannot be read (offline,
+ * or before the column exists): GST-inclusive is the catalogue convention.
+ */
+export async function getPricesIncludeGstDefault(sellerId: string): Promise<boolean> {
+  if (!sellerId) return true;
+  try {
+    const { data, error } = await db()
+      .from('company_settings')
+      .select('prices_include_gst')
+      .eq('seller_id', sellerId)
+      .maybeSingle();
+    if (error || !data || typeof (data as any).prices_include_gst !== 'boolean') return true;
+    return (data as any).prices_include_gst;
+  } catch {
+    return true;
+  }
 }
 
 export async function saveCompanySettings(sellerId: string, values: Record<string, any>) {

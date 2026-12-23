@@ -46,6 +46,8 @@ interface CreateInvoiceRequest {
         unit_price: number;
         discount_percent?: number;
         tax_rate: number;
+        /** TRUE when unit_price already contains GST. Omit to inherit products.tax_inclusive. */
+        tax_inclusive?: boolean | null;
     }>;
     notes?: string;
     terms_conditions?: string;
@@ -121,6 +123,7 @@ export async function POST(request: NextRequest) {
             unit_price: item.unit_price,
             discount_percentage: item.discount_percent ?? 0,
             tax_rate: item.tax_rate ?? null,
+            tax_inclusive: typeof item.tax_inclusive === 'boolean' ? item.tax_inclusive : null,
         }));
 
         const { data, error } = await supabase.rpc('erp_create_invoice', {

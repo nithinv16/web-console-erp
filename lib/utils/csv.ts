@@ -112,3 +112,20 @@ export function parseCsv(text: string): string[][] {
   if (field !== '' || row.length > 0) endRow()
   return rows
 }
+
+/**
+ * Download rows as a CSV file in the browser (header row first). Uses buildCsv, so
+ * every cell is formula-neutralised and the file opens correctly in Excel.
+ */
+export function downloadCsv(filename: string, rows: unknown[][]): void {
+  if (typeof document === 'undefined') return
+  const blob = new Blob([buildCsv(rows)], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}

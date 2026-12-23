@@ -61,6 +61,9 @@ import {
 } from '@mui/icons-material'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
 import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
+import { downloadCsv } from '@/lib/utils/csv'
+import { localDate } from '@/lib/services/print-document'
+import toast from 'react-hot-toast'
 import { Database, ERPSalesOrder, ERPCustomer } from '@/types/database'
 import { fetchCustomersOnline } from '@/lib/repositories/customers-repository'
 import { canInvoiceSalesOrder, fetchSalesOrderById } from '@/lib/repositories/sales-orders-repository'
@@ -83,6 +86,21 @@ interface OrderFilters {
   customer: string
   dateFrom: string
   dateTo: string
+}
+
+/** mailto: link with the order summary, for the seller's own email app. */
+function orderMailto(order: any): string {
+  const money = (n: unknown) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const lines = [
+    `Dear ${order.customer?.owner_name || order.customer?.business_name || 'Customer'},`,
+    '',
+    `Your order ${order.so_number} dated ${order.order_date} is ${order.status}.`,
+    `Order value: ${money(order.total_amount)}`,
+    order.delivery_date ? `Expected delivery: ${order.delivery_date}` : '',
+    '',
+    'Thank you.',
+  ].filter((l, i, a) => l !== '' || a[i - 1] !== '')
+  return `mailto:${encodeURIComponent(order.customer.email)}?subject=${encodeURIComponent(`Order ${order.so_number}`)}&body=${encodeURIComponent(lines.join('\n'))}`
 }
 
 export default function SalesOrdersPage() {
@@ -150,6 +168,49 @@ export default function SalesOrdersPage() {
   // sales_orders by `company_id` — a table and column that did not exist in the
   // deployed schema (the table is created in 20260916000012 keyed on seller_id). The
   // customer join reads business_name/phone_number; there is no `name` column.
+  // Every list filter, applied to the query. Shared by the list, its count and export.
+  const applyListFilters = (q: any) => {
+    if (filters.search) {
+      const safe = sanitizePostgRestFilterValue(filters.search)
+      q = q.or(`so_number.ilike.%${safe}%,reference_number.ilike.%${safe}%`)
+    }
+    if (filters.status) q = q.eq('status', filters.status)
+    if (filters.customer) q = q.eq('customer_id', filters.customer)
+    if (filters.dateFrom) q = q.gte('order_date', filters.dateFrom)
+    if (filters.dateTo) q = q.lte('order_date', filters.dateTo)
+    return q
+  }
+
+  // CSV of every order matching the current filters (not just the visible page).
+  const [exporting, setExporting] = useState(false)
+  const handleExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) { toast.error('You must be signed in'); return }
+      const rows: any[] = []
+      const pageSize = 1000
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await applyListFilters(
+          supabase.from('sales_orders').select('*, customer:customers(business_name, phone_number)').eq('seller_id', user.id)
+        ).order('created_at', { ascending: false }).range(from, from + pageSize - 1)
+        if (error) throw error
+        rows.push(...(data || []))
+        if (!data || data.length < pageSize) break
+      }
+      if (rows.length === 0) { toast('No orders match the current filters'); return }
+      const header = ['SO number', 'Reference', 'Order date', 'Delivery date', 'Customer', 'Customer phone', 'Status', 'Subtotal', 'Discount', 'Tax', 'Total', 'Invoiced']
+      const body = rows.map((o) => [o.so_number, o.reference_number ?? '', o.order_date, o.delivery_date ?? '', o.customer?.business_name ?? 'Walk-in', o.customer?.phone_number ?? '', o.status, Number(o.subtotal || 0), Number(o.discount_amount || 0), Number(o.tax_amount || 0), Number(o.total_amount || 0), o.invoice_id ? 'yes' : 'no'])
+      downloadCsv(`sales_orders_${localDate()}.csv`, [header, ...body])
+    } catch (err: any) {
+      console.error('Export failed:', err)
+      toast.error(err?.message || 'Export failed')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const fetchOrders = async () => {
     try {
       setLoading(true)
@@ -160,58 +221,16 @@ export default function SalesOrdersPage() {
         return
       }
 
-      let query = supabase
-        .from('sales_orders')
-        .select(`
+      const query = applyListFilters(
+        supabase.from('sales_orders').select(`
           *,
           customer:customers(*)
-        `)
-        .eq('seller_id', user.id)
-
-      // Apply filters
-      if (filters.search) {
-        const safeSearch = sanitizePostgRestFilterValue(filters.search)
-        query = query.or(`so_number.ilike.%${safeSearch}%,reference_number.ilike.%${safeSearch}%`)
-      }
-
-      if (filters.status) {
-        query = query.eq('status', filters.status)
-      }
-
-      if (filters.customer) {
-        query = query.eq('customer_id', filters.customer)
-      }
-
-      if (filters.dateFrom) {
-        query = query.gte('order_date', filters.dateFrom)
-      }
-
-      if (filters.dateTo) {
-        query = query.lte('order_date', filters.dateTo)
-      }
-
-      // Get total count
-      const countQuery = supabase
-        .from('sales_orders')
-        .select('*', { count: 'exact', head: true })
-        .eq('seller_id', user.id)
-
-      if (filters.search) {
-        countQuery.or(`so_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
-      }
-      if (filters.status) {
-        countQuery.eq('status', filters.status)
-      }
-      if (filters.customer) {
-        countQuery.eq('customer_id', filters.customer)
-      }
-      if (filters.dateFrom) {
-        countQuery.gte('order_date', filters.dateFrom)
-      }
-      if (filters.dateTo) {
-        countQuery.lte('order_date', filters.dateTo)
-      }
-
+        `).eq('seller_id', user.id)
+      )
+      // Same filters for the count (it used to search fewer columns than the list).
+      const countQuery = applyListFilters(
+        supabase.from('sales_orders').select('*', { count: 'exact', head: true }).eq('seller_id', user.id)
+      )
       const { count } = await countQuery
       setTotalCount(count || 0)
 
@@ -374,7 +393,8 @@ export default function SalesOrdersPage() {
           <Button
             variant="outlined"
             startIcon={<Download />}
-            onClick={() => {/* TODO: Implement export */}}
+            onClick={handleExport}
+            disabled={exporting}
           >
             Export
           </Button>
@@ -655,15 +675,19 @@ export default function SalesOrdersPage() {
           <ListItemIcon><Print /></ListItemIcon>
           <ListItemText>Print Order</ListItemText>
         </MenuItem>
-        <MenuItem
-          onClick={() => {
-            // TODO: Implement email functionality
-            setActionMenuAnchor(null)
-          }}
-        >
-          <ListItemIcon><Email /></ListItemIcon>
-          <ListItemText>Email Customer</ListItemText>
-        </MenuItem>
+        {/* Opens the seller's own email app addressed to the customer with the order
+            summary. The console has no email-sending service, so nothing is sent from
+            here; shown only when the customer has an email address. */}
+        {selectedOrder?.customer?.email && (
+          <MenuItem
+            component="a"
+            href={orderMailto(selectedOrder)}
+            onClick={() => setActionMenuAnchor(null)}
+          >
+            <ListItemIcon><Email /></ListItemIcon>
+            <ListItemText>Email customer</ListItemText>
+          </MenuItem>
+        )}
         <Divider />
         <MenuItem
           onClick={() => {

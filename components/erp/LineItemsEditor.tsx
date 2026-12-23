@@ -3,7 +3,8 @@
  * Line items for ERP documents (quotations, purchase orders, RFQs).
  *
  * Pick a catalogue product (fills description, unit, price and GST rate) or type a
- * free-text line. Totals shown here are a preview: the server recomputes every figure
+ * free-text line. With `pricesIncludeTax` (quotations) a price contains GST and the GST is
+ * taken out of it; otherwise GST is added on top. Totals shown here are a preview: the server recomputes every figure
  * when the document is saved (erp_resolve_lines), so what is stored never depends on
  * this arithmetic.
  */
@@ -59,8 +60,11 @@ export function lineFromRow(row: any): EditableLine {
   };
 }
 
-/** Lines ready for the server: blank rows dropped, numbers parsed. */
-export function toDocLines(lines: EditableLine[], withPrices = true) {
+/**
+ * Lines ready for the server: blank rows dropped, numbers parsed. `taxInclusive`, when
+ * given, is sent on every line (quotations); omitted for purchase orders.
+ */
+export function toDocLines(lines: EditableLine[], withPrices = true, taxInclusive?: boolean) {
   return lines
     .filter((l) => (l.product_id || l.description.trim()) && Number(l.quantity) > 0)
     .map((l) => ({
@@ -73,16 +77,25 @@ export function toDocLines(lines: EditableLine[], withPrices = true) {
             unit_price: l.unit_price === '' ? null : Number(l.unit_price),
             discount_percentage: Number(l.discount_percentage) || 0,
             tax_rate: l.tax_rate === '' ? null : Number(l.tax_rate),
+            ...(taxInclusive === undefined ? {} : { tax_inclusive: taxInclusive }),
           }
         : {}),
     }));
 }
 
-function preview(l: EditableLine) {
-  const gross = (Number(l.quantity) || 0) * (Number(l.unit_price) || 0);
-  const taxable = gross * (1 - (Number(l.discount_percentage) || 0) / 100);
-  const tax = (taxable * (Number(l.tax_rate) || 0)) / 100;
-  return { taxable, tax, total: taxable + tax };
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/** Same arithmetic as erp_resolve_lines. */
+function preview(l: EditableLine, inclusive = false) {
+  const gross = r2((Number(l.quantity) || 0) * (Number(l.unit_price) || 0));
+  const net = r2(gross - r2((gross * (Number(l.discount_percentage) || 0)) / 100));
+  const rate = Number(l.tax_rate) || 0;
+  if (inclusive && rate > 0) {
+    const taxable = r2((net * 100) / (100 + rate));
+    return { taxable, tax: r2(net - taxable), total: net };
+  }
+  const tax = r2((net * rate) / 100);
+  return { taxable: net, tax, total: r2(net + tax) };
 }
 
 const money = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -93,7 +106,8 @@ export default function LineItemsEditor({
   onChange,
   showPrices = true,
   readOnly = false,
-  priceLabel = 'Rate (excl. GST)',
+  priceLabel,
+  pricesIncludeTax = false,
 }: {
   sellerId: string;
   lines: EditableLine[];
@@ -101,6 +115,8 @@ export default function LineItemsEditor({
   showPrices?: boolean;
   readOnly?: boolean;
   priceLabel?: string;
+  /** Prices contain GST (quotations). Purchase orders leave this off. */
+  pricesIncludeTax?: boolean;
 }) {
   const [products, setProducts] = useState<any[]>([]);
   useEffect(() => {
@@ -115,13 +131,14 @@ export default function LineItemsEditor({
     () =>
       lines.reduce(
         (acc, l) => {
-          const p = preview(l);
+          const p = preview(l, pricesIncludeTax);
           return { taxable: acc.taxable + p.taxable, tax: acc.tax + p.tax, total: acc.total + p.total };
         },
         { taxable: 0, tax: 0, total: 0 }
       ),
-    [lines]
+    [lines, pricesIncludeTax]
   );
+  const label = priceLabel ?? (pricesIncludeTax ? 'Rate (incl. GST)' : 'Rate (excl. GST)');
 
   return (
     <Box>
@@ -133,9 +150,10 @@ export default function LineItemsEditor({
             <TableCell sx={{ width: 90 }}>Unit</TableCell>
             {showPrices && (
               <>
-                <TableCell sx={{ width: 130 }}>{priceLabel}</TableCell>
+                <TableCell sx={{ width: 130 }}>{label}</TableCell>
                 <TableCell sx={{ width: 90 }}>Disc %</TableCell>
                 <TableCell sx={{ width: 90 }}>GST %</TableCell>
+                <TableCell align="right" sx={{ width: 110 }}>GST</TableCell>
                 <TableCell align="right" sx={{ width: 130 }}>Amount</TableCell>
               </>
             )}
@@ -194,9 +212,10 @@ export default function LineItemsEditor({
                   </TableCell>
                   <TableCell>
                     <TextField size="small" type="number" value={l.tax_rate} disabled={readOnly} placeholder="auto"
-                      inputProps={{ min: 0, max: 28 }} onChange={(e) => update(l.key, { tax_rate: e.target.value })} />
+                      inputProps={{ min: 0, max: 40 }} onChange={(e) => update(l.key, { tax_rate: e.target.value })} />
                   </TableCell>
-                  <TableCell align="right">{money(preview(l).total)}</TableCell>
+                  <TableCell align="right">{money(preview(l, pricesIncludeTax).tax)}</TableCell>
+                  <TableCell align="right">{money(preview(l, pricesIncludeTax).total)}</TableCell>
                 </>
               )}
               {!readOnly && (

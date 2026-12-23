@@ -75,6 +75,7 @@ import {
   updateProduct,
 } from '../../lib/repositories/products-repository';
 import { toast } from 'react-hot-toast';
+import { getPricesIncludeGstDefault } from '@/lib/repositories/erp-modules';
 import { MainLayout } from '../../components/layout';
 
 interface ProductFormData {
@@ -174,6 +175,16 @@ export default function ProductsPage() {
   const [openDialog, setOpenDialog] = useState(false);
   const [editingProduct, setEditingProduct] = useState<CachedProduct | null>(null);
   const [formData, setFormData] = useState<ProductFormData>(initialFormData);
+  // The seller's "prices include GST" setting (ERP Settings) is the default for new products.
+  const [defaultInclusive, setDefaultInclusive] = useState(true);
+  useEffect(() => {
+    if (!user?.id) return;
+    getPricesIncludeGstDefault(user.id).then((v) => {
+      setDefaultInclusive(v);
+      // Apply to a blank add form that is not being edited.
+      setFormData((f) => (f === initialFormData ? { ...f, tax_inclusive: v } : f));
+    });
+  }, [user?.id]);
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [selectedProduct, setSelectedProduct] = useState<CachedProduct | null>(null);
 
@@ -298,7 +309,7 @@ export default function ProductsPage() {
 
       setOpenDialog(false);
       setEditingProduct(null);
-      setFormData(initialFormData);
+      setFormData({ ...initialFormData, tax_inclusive: defaultInclusive });
       fetchProducts();
     } catch (error: any) {
       console.error('Error saving product:', error);

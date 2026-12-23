@@ -70,6 +70,10 @@ import { esc } from '@/lib/services/invoice-print'
 import RecordPaymentDialog from '@/components/finance/RecordPaymentDialog'
 import CreditNoteDialog from '@/components/finance/CreditNoteDialog'
 import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog'
+import { applyPaymentStatusFilter, paymentStatusOf } from '@/lib/services/invoice-payment-filter'
+import { localDate } from '@/lib/services/print-document'
+import { downloadCsv } from '@/lib/utils/csv'
+import toast from 'react-hot-toast'
 
 interface InvoiceWithCustomer extends ERPInvoice {
   customer?: ERPCustomer
@@ -129,6 +133,60 @@ export default function InvoicesPage() {
     fetchCustomers()
   }, [page, rowsPerPage, filters])
 
+  /**
+   * Every list filter, applied in the query. Payment status is part of it so matching
+   * invoices are counted and paged on the server instead of being filtered out of one
+   * fetched page.
+   */
+  const applyListFilters = (q: any, today: string) => {
+    if (filters.search) q = q.or(`invoice_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
+    if (filters.status) q = q.eq('status', filters.status)
+    if (filters.customer) q = q.eq('customer_id', filters.customer)
+    if (filters.dateFrom) q = q.gte('invoice_date', filters.dateFrom)
+    if (filters.dateTo) q = q.lte('invoice_date', filters.dateTo)
+    return applyPaymentStatusFilter(q, filters.paymentStatus, today)
+  }
+
+  // CSV of every invoice matching the current filters (not just the visible page).
+  const [exporting, setExporting] = useState(false)
+  const handleExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) { toast.error('You must be signed in'); return }
+      const today = localDate()
+      const rows: any[] = []
+      const pageSize = 1000
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await applyListFilters(
+          supabase.from('invoices').select('*, customer:customers(business_name, phone_number, gst_number)').eq('seller_id', user.id),
+          today
+        ).order('created_at', { ascending: false }).range(from, from + pageSize - 1)
+        if (error) throw error
+        rows.push(...(data || []))
+        if (!data || data.length < pageSize) break
+      }
+      if (rows.length === 0) { toast('No invoices match the current filters'); return }
+      const header = ['Invoice number', 'Invoice date', 'Due date', 'Customer', 'Customer phone', 'Customer GSTIN',
+        'Status', 'Payment status', 'Taxable amount', 'CGST', 'SGST', 'IGST', 'Total', 'Paid', 'Credited', 'Balance']
+      const body = rows.map((inv) => [
+        inv.invoice_number, inv.invoice_date, inv.due_date ?? '',
+        inv.customer?.business_name ?? 'Walk-in', inv.customer?.phone_number ?? '', inv.customer?.gst_number ?? '',
+        inv.status, inv.reverses_invoice_id ? 'credit note' : paymentStatusOf(inv, today),
+        Number(inv.taxable_amount || 0), Number(inv.cgst_amount || 0), Number(inv.sgst_amount || 0), Number(inv.igst_amount || 0),
+        Number(inv.total_amount || 0), Number(inv.paid_amount || 0), Number(inv.credited_amount || 0),
+        inv.reverses_invoice_id ? 0 : Math.max(0, Number(inv.balance_amount || 0)),
+      ])
+      downloadCsv(`invoices_${today}.csv`, [header, ...body])
+    } catch (err: any) {
+      console.error('Invoice export failed:', err)
+      toast.error(err?.message || 'Export failed')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   // Each fetch gets a number; only the latest may write the list. Without this the
   // unfiltered first load could land after a ?search= load and overwrite it.
   const fetchSeq = useRef(0)
@@ -146,62 +204,20 @@ export default function InvoicesPage() {
         return
       }
 
-      let query = supabase
-        .from('invoices')
-        .select(`
+      const today = localDate()
+      const query = applyListFilters(
+        supabase.from('invoices').select(`
           *,
           customer:customers(*)
-        `)
-        .eq('seller_id', user.id)
-      
-      // Apply filters
-      if (filters.search) {
-        query = query.or(`invoice_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
-      }
-      
-      if (filters.status) {
-        query = query.eq('status', filters.status)
-      }
-      
-      if (filters.customer) {
-        query = query.eq('customer_id', filters.customer)
-      }
-      
-      if (filters.dateFrom) {
-        query = query.gte('invoice_date', filters.dateFrom)
-      }
-      
-      if (filters.dateTo) {
-        query = query.lte('invoice_date', filters.dateTo)
-      }
-      
-      // Get total count with same filters
-      let countQuery = supabase
-        .from('invoices')
-        .select('*', { count: 'exact', head: true })
-        .eq('seller_id', user.id)
-      
-      // Apply same filters to count query
-      if (filters.search) {
-        countQuery = countQuery.or(`invoice_number.ilike.%${sanitizePostgRestFilterValue(filters.search)}%`)
-      }
-      
-      if (filters.status) {
-        countQuery = countQuery.eq('status', filters.status)
-      }
-      
-      if (filters.customer) {
-        countQuery = countQuery.eq('customer_id', filters.customer)
-      }
-      
-      if (filters.dateFrom) {
-        countQuery = countQuery.gte('invoice_date', filters.dateFrom)
-      }
-      
-      if (filters.dateTo) {
-        countQuery = countQuery.lte('invoice_date', filters.dateTo)
-      }
-      
+        `).eq('seller_id', user.id),
+        today
+      )
+      // Same filters for the count, including payment status, so the pager is right.
+      const countQuery = applyListFilters(
+        supabase.from('invoices').select('*', { count: 'exact', head: true }).eq('seller_id', user.id),
+        today
+      )
+
       const { count } = await countQuery
       if (seq !== fetchSeq.current) return
       setTotalCount(count || 0)
@@ -213,29 +229,12 @@ export default function InvoicesPage() {
       
       if (error) throw error
       
-      // Enhance invoices with payment status
+      // Label each row with the same rules the query filter used.
       const enhancedInvoices = (data || []).map(invoice => {
-        const totalAmount = invoice.total_amount || 0
-        // Credit notes reduce what is owed exactly like a payment does.
-        const paidAmount = (invoice.paid_amount || 0) + (invoice.credited_amount || 0)
+        const paymentStatus = paymentStatusOf(invoice, today)
+        if (!paymentStatus) return { ...invoice, payment_status: undefined, days_overdue: 0 }
         const dueDate = new Date(invoice.due_date || invoice.invoice_date)
-        const today = new Date()
-        const daysOverdue = Math.max(0, Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)))
-        
-        let paymentStatus: 'paid' | 'partial' | 'overdue' | 'pending' = 'pending'
-        // A credit note is not money owed: never pending or overdue.
-        const isCreditNote = !!invoice.reverses_invoice_id
-        if (isCreditNote) {
-          return { ...invoice, payment_status: undefined, days_overdue: 0 }
-        }
-        if (paidAmount >= totalAmount) {
-          paymentStatus = 'paid'
-        } else if (paidAmount > 0) {
-          paymentStatus = 'partial'
-        } else if (daysOverdue > 0 && invoice.status === 'sent') {
-          paymentStatus = 'overdue'
-        }
-        
+        const daysOverdue = Math.max(0, Math.floor((Date.now() - dueDate.getTime()) / (1000 * 60 * 60 * 24)))
         return {
           ...invoice,
           payment_status: paymentStatus,
@@ -243,12 +242,8 @@ export default function InvoicesPage() {
           days_overdue: paymentStatus === 'paid' || ['draft', 'cancelled', 'paid'].includes(invoice.status) ? 0 : daysOverdue
         }
       })
-      
-      // Apply payment status filter
-      const filteredInvoices = filters.paymentStatus 
-        ? enhancedInvoices.filter(inv => inv.payment_status === filters.paymentStatus)
-        : enhancedInvoices
-      
+      const filteredInvoices = enhancedInvoices
+
       if (seq !== fetchSeq.current) return
       setInvoices(filteredInvoices)
       
@@ -1036,7 +1031,8 @@ export default function InvoicesPage() {
           <Button
             variant="outlined"
             startIcon={<Download />}
-            onClick={() => {/* TODO: Implement export */}}
+            onClick={handleExport}
+            disabled={exporting}
           >
             Export
           </Button>

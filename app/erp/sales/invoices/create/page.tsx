@@ -51,7 +51,6 @@ import {
     Close,
     Receipt,
     Person,
-    Inventory,
     CheckCircle,
     Preview,
     ContentCopy,
@@ -65,6 +64,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { createClient } from '@/lib/supabase';
 import { toast } from 'react-hot-toast';
 import PageShell from '@/components/erp/PageShell';
+import { amountInWords } from '@/lib/services/pdf/amount-in-words';
+import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst';
+import { localDate } from '@/lib/services/print-document';
 
 // Types
 interface Customer {
@@ -166,6 +168,37 @@ const PAYMENT_TERMS = [
 // Steps
 const steps = ['Customer Details', 'Add Items', 'Review & Send'];
 
+/** GST brackets offered on a line (all accepted by erp_create_invoice). */
+const GST_BRACKETS = [0, 0.25, 3, 5, 12, 18, 28, 40];
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/**
+ * Line amounts, matching erp_create_invoice. With `inclusive` the price already contains
+ * GST: the taxable value is taken out of it and GST is the remainder, so the line total
+ * equals the price. Otherwise GST is added on top.
+ */
+function priceLine<T extends { quantity: number; unit_price: number; discount_percent: number; tax_rate: number }>(
+    item: T,
+    inclusive: boolean
+): T & { discount_amount: number; taxable_amount: number; cgst_amount: number; sgst_amount: number; igst_amount: number; total_amount: number } {
+    const gross = r2((Number(item.quantity) || 0) * (Number(item.unit_price) || 0));
+    const discount = r2((gross * (Number(item.discount_percent) || 0)) / 100);
+    const net = r2(gross - discount);
+    const rate = Number(item.tax_rate) || 0;
+    const taxable = inclusive && rate > 0 ? r2((net * 100) / (100 + rate)) : net;
+    const tax = inclusive && rate > 0 ? r2(net - taxable) : r2((taxable * rate) / 100);
+    const sgst = r2(tax / 2);
+    return {
+        ...item,
+        discount_amount: discount,
+        taxable_amount: taxable,
+        cgst_amount: r2(tax - sgst),
+        sgst_amount: sgst,
+        igst_amount: 0,
+        total_amount: r2(taxable + tax),
+    };
+}
+
 function CreateInvoicePageContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
@@ -192,8 +225,8 @@ function CreateInvoicePageContent() {
         shipping_address: '',
         same_as_billing: true,
         place_of_supply: '',
-        invoice_date: new Date().toISOString().split('T')[0],
-        due_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+        invoice_date: localDate(),
+        due_date: localDate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)),
         payment_terms: 'Net 30',
         items: [],
         notes: '',
@@ -428,9 +461,17 @@ function CreateInvoicePageContent() {
         }
     }, [selectedCustomer]);
 
+    // Prices are GST-inclusive by default: GST is taken out of the price and shown separately.
+    const [pricesIncludeGst, setPricesIncludeGst] = usePricesIncludeGst(user?.id);
+
     useEffect(() => {
         calculateTotals();
     }, [invoice.items]);
+
+    // Re-price every line when the seller switches between inclusive and exclusive prices.
+    useEffect(() => {
+        setInvoice(prev => ({ ...prev, items: prev.items.map(item => priceLine(item, pricesIncludeGst)) }));
+    }, [pricesIncludeGst]);
 
     const calculateTotals = () => {
         const subtotal = invoice.items.reduce((sum, item) => sum + item.taxable_amount, 0);
@@ -490,16 +531,7 @@ function CreateInvoicePageContent() {
             ...prev,
             items: prev.items.map(item => {
                 if (item.id !== itemId) return item;
-                const updatedItem = { ...item, [field]: value };
-                const grossAmount = updatedItem.quantity * updatedItem.unit_price;
-                updatedItem.discount_amount = (grossAmount * updatedItem.discount_percent) / 100;
-                updatedItem.taxable_amount = grossAmount - updatedItem.discount_amount;
-                const taxAmount = (updatedItem.taxable_amount * updatedItem.tax_rate) / 100;
-                updatedItem.cgst_amount = taxAmount / 2;
-                updatedItem.sgst_amount = taxAmount / 2;
-                updatedItem.igst_amount = 0;
-                updatedItem.total_amount = updatedItem.taxable_amount + taxAmount;
-                return updatedItem;
+                return priceLine({ ...item, [field]: value }, pricesIncludeGst);
             }),
         }));
     };
@@ -519,14 +551,7 @@ function CreateInvoicePageContent() {
                     unit_price: product.price,
                     tax_rate: product.tax_rate ?? 18,
                 };
-                const grossAmount = updatedItem.quantity * updatedItem.unit_price;
-                updatedItem.discount_amount = (grossAmount * updatedItem.discount_percent) / 100;
-                updatedItem.taxable_amount = grossAmount - updatedItem.discount_amount;
-                const taxAmount = (updatedItem.taxable_amount * updatedItem.tax_rate) / 100;
-                updatedItem.cgst_amount = taxAmount / 2;
-                updatedItem.sgst_amount = taxAmount / 2;
-                updatedItem.total_amount = updatedItem.taxable_amount + taxAmount;
-                return updatedItem;
+                return priceLine(updatedItem, pricesIncludeGst);
             }),
         }));
         if (product.stock_available !== undefined && product.stock_available < 10) {
@@ -572,6 +597,7 @@ function CreateInvoicePageContent() {
                     unit_price: item.unit_price,
                     discount_percent: item.discount_percent,
                     tax_rate: item.tax_rate,
+                    tax_inclusive: pricesIncludeGst,
                 })),
             };
 
@@ -766,8 +792,7 @@ function CreateInvoicePageContent() {
                     <Box sx={{ p: 0, pr: 2 }}>
                         <Typography variant="subtitle2" fontWeight="bold" sx={{ color: '#000 !important', textDecoration: 'underline', mb: 1 }}>Amount in Words:</Typography>
                         <Typography variant="body2" sx={{ color: '#333 !important', fontStyle: 'italic', mb: 3 }}>
-                            {/* Placeholder for number-to-words */}
-                            One Thousand Rupees Only (Example)
+                            {amountInWords(invoice.grand_total)}
                         </Typography>
 
                         <Box sx={{ border: '1px solid #ccc', p: 1.5, borderRadius: 1, bgcolor: '#f9f9f9' }}>
@@ -1031,10 +1056,11 @@ function CreateInvoicePageContent() {
                         <Typography variant="h6" className="erp-header-title" sx={{ mb: 0 }}>
                             Invoice Items
                         </Typography>
-                        <Box sx={{ display: 'flex', gap: 1 }}>
-                            <Button variant="outlined" startIcon={<Inventory />} onClick={() => { }} sx={{ borderColor: 'var(--obsidian-border)', color: 'var(--accent-secondary)' }}>
-                                Select Product
-                            </Button>
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                            <FormControlLabel
+                                control={<Switch checked={pricesIncludeGst} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
+                                label={pricesIncludeGst ? 'Prices include GST' : 'GST added on top'}
+                            />
                             <Button variant="contained" startIcon={<Add />} onClick={addItem} className="erp-btn-primary">
                                 Add Line Item
                             </Button>
@@ -1047,17 +1073,19 @@ function CreateInvoicePageContent() {
                                     <TableCell width="30%">Description</TableCell>
                                     <TableCell width="10%">HSN/SAC</TableCell>
                                     <TableCell width="10%" align="right">Qty</TableCell>
-                                    <TableCell width="15%" align="right">Price</TableCell>
-                                    <TableCell width="10%" align="right">Disc %</TableCell>
-                                    <TableCell width="10%" align="right">Tax %</TableCell>
-                                    <TableCell width="15%" align="right">Total</TableCell>
+                                    <TableCell width="12%" align="right">{pricesIncludeGst ? 'Price (incl. GST)' : 'Price (excl. GST)'}</TableCell>
+                                    <TableCell width="8%" align="right">Disc %</TableCell>
+                                    <TableCell width="9%" align="right">GST bracket</TableCell>
+                                    <TableCell width="10%" align="right">Taxable</TableCell>
+                                    <TableCell width="8%" align="right">GST</TableCell>
+                                    <TableCell width="10%" align="right">Total</TableCell>
                                     <TableCell width="5%"></TableCell>
                                 </TableRow>
                             </TableHead>
                             <TableBody>
                                 {invoice.items.length === 0 ? (
                                     <TableRow>
-                                        <TableCell colSpan={8} align="center" sx={{ py: 8 }}>
+                                        <TableCell colSpan={10} align="center" sx={{ py: 8 }}>
                                             <Typography color="text.secondary">No items added. Click &quot;Add Line Item&quot; or &quot;Select Product&quot; to start.</Typography>
                                         </TableCell>
                                     </TableRow>
@@ -1098,9 +1126,11 @@ function CreateInvoicePageContent() {
                                             </TableCell>
                                             <TableCell align="right">
                                                 <Select value={item.tax_rate} onChange={(e) => updateItem(item.id, 'tax_rate', Number(e.target.value))} variant="standard" disableUnderline fullWidth sx={{ textAlign: 'right' }}>
-                                                    {[0, 5, 12, 18, 28].map(rate => <MenuItem key={rate} value={rate}>{rate}%</MenuItem>)}
+                                                    {GST_BRACKETS.map(rate => <MenuItem key={rate} value={rate}>{rate}%</MenuItem>)}
                                                 </Select>
                                             </TableCell>
+                                            <TableCell align="right">₹{item.taxable_amount.toFixed(2)}</TableCell>
+                                            <TableCell align="right">₹{(item.cgst_amount + item.sgst_amount + item.igst_amount).toFixed(2)}</TableCell>
                                             <TableCell align="right">
                                                 <Typography fontWeight="medium">₹{item.total_amount.toFixed(2)}</Typography>
                                             </TableCell>
@@ -1121,7 +1151,7 @@ function CreateInvoicePageContent() {
                                 <Table size="small">
                                     <TableBody>
                                         <TableRow>
-                                            <TableCell sx={{ color: 'var(--accent-secondary)', borderBottom: 'none' }}>Subtotal</TableCell>
+                                            <TableCell sx={{ color: 'var(--accent-secondary)', borderBottom: 'none' }}>Taxable value</TableCell>
                                             <TableCell align="right" sx={{ borderBottom: 'none', fontWeight: 600 }}>₹{invoice.subtotal.toFixed(2)}</TableCell>
                                         </TableRow>
                                         <TableRow>

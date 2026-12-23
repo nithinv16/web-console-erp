@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Alert, Autocomplete, Box, Button, Card, CardContent, Chip, Grid, LinearProgress, TextField, Typography,
+  Alert, Autocomplete, Box, Button, Card, CardContent, Chip, FormControlLabel, Grid, LinearProgress, Switch, TextField, Typography,
 } from '@mui/material';
 import { toast } from 'react-hot-toast';
 import PageShell from '@/components/erp/PageShell';
@@ -17,6 +17,7 @@ import {
   convertQuotationToSalesOrder, getQuotation, newRequestId, saveQuotation, setQuotationStatus, getCompanySettings,
 } from '@/lib/repositories/erp-modules';
 import { printDocument, sellerBlock, localDate } from '@/lib/services/print-document';
+import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst';
 
 const STATUS_COLOR: Record<string, any> = {
   draft: 'default', sent: 'info', accepted: 'success', rejected: 'error', expired: 'warning', converted: 'primary',
@@ -37,6 +38,9 @@ export default function QuotationForm({ id }: { id?: string }) {
   const [notes, setNotes] = useState('');
   const [terms, setTerms] = useState('');
   const [lines, setLines] = useState<EditableLine[]>([emptyLine()]);
+  // Prices include GST by default; GST is taken out of the price and shown separately.
+  // A new quotation starts from the seller's default; an existing one uses its own lines.
+  const [pricesIncludeGst, setPricesIncludeGst] = usePricesIncludeGst(sellerId, !id);
   const requestIdRef = useRef(newRequestId('save_quotation'));
 
   const load = async () => {
@@ -52,6 +56,8 @@ export default function QuotationForm({ id }: { id?: string }) {
       setNotes(q.notes || '');
       setTerms(q.terms_conditions || '');
       setLines((q.items || []).map(lineFromRow));
+      // Quotations saved before inclusive pricing have price_includes_tax FALSE.
+      setPricesIncludeGst((q.items || []).length === 0 || (q.items || []).every((i: any) => i.price_includes_tax === true));
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -70,7 +76,7 @@ export default function QuotationForm({ id }: { id?: string }) {
   const editable = !quotation || quotation.status === 'draft';
 
   const handleSave = async () => {
-    const docLines = toDocLines(lines);
+    const docLines = toDocLines(lines, true, pricesIncludeGst);
     if (docLines.length === 0) return setError('Add at least one line with a quantity');
     setSaving(true);
     setError(null);
@@ -133,7 +139,7 @@ export default function QuotationForm({ id }: { id?: string }) {
   return (
     <PageShell
       title={quotation ? `Quotation ${quotation.quotation_number}` : 'New quotation'}
-      subtitle={quotation ? undefined : 'Prices are before GST; GST is added per line.'}
+      subtitle={quotation ? undefined : pricesIncludeGst ? 'Prices include GST; the GST in each line is shown separately.' : 'Prices are before GST; GST is added per line.'}
       backPath="/erp/sales/quotations"
       actions={
         quotation && (
@@ -188,7 +194,12 @@ export default function QuotationForm({ id }: { id?: string }) {
       </Card>
       <Card sx={{ mb: 2 }}>
         <CardContent>
-          <LineItemsEditor sellerId={sellerId} lines={lines} onChange={setLines} readOnly={!editable} />
+          <FormControlLabel
+            sx={{ mb: 1 }}
+            control={<Switch checked={pricesIncludeGst} disabled={!editable} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
+            label={pricesIncludeGst ? 'Prices include GST' : 'GST added on top of the price'}
+          />
+          <LineItemsEditor sellerId={sellerId} lines={lines} onChange={setLines} readOnly={!editable} pricesIncludeTax={pricesIncludeGst} />
         </CardContent>
       </Card>
       <Card sx={{ mb: 2 }}>

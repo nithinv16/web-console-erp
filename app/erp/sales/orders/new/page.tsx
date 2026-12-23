@@ -21,7 +21,10 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  Autocomplete
+  Autocomplete,
+  FormControlLabel,
+  Checkbox,
+  Switch
 } from '@mui/material'
 import {
   ArrowBack,
@@ -36,8 +39,16 @@ import {
   getCachedProducts,
   ProductRow,
 } from '@/lib/repositories/products-repository'
+import {
+  cacheCustomers,
+  fetchCustomersOnline,
+  getCachedCustomers,
+  CustomerRow,
+} from '@/lib/repositories/customers-repository'
 import toast from 'react-hot-toast'
 import { newRequestId } from '@/lib/services/erp-rpc'
+import { localDate } from '@/lib/services/print-document'
+import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst'
 
 /** GST slabs offered for a line. Empty string = not set. */
 const GST_RATES = [0, 0.25, 3, 5, 12, 18, 28, 40]
@@ -58,15 +69,28 @@ interface OrderItem {
   taxRate: number | null
 }
 
-function lineTotal(item: OrderItem): number {
+function lineGross(item: OrderItem): number {
   const qty = parseFloat(item.quantity) || 0
   const price = parseFloat(item.unitPrice) || 0
   return Math.round(qty * price * 100) / 100
 }
 
-function lineTax(item: OrderItem): number {
-  if (item.taxRate == null) return 0
-  return Math.round(lineTotal(item) * item.taxRate) / 100
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
+
+/**
+ * Taxable value, GST and total of a line, the same way erp_create_sales_order works
+ * them out. With `inclusive` the price already contains the GST, so it is taken out of
+ * the price (₹118 at 18% = ₹100 + ₹18); otherwise it is added on top.
+ */
+function lineAmounts(item: OrderItem, inclusive: boolean): { taxable: number; tax: number; total: number } {
+  const net = lineGross(item)
+  const rate = item.taxRate ?? 0
+  if (inclusive && rate > 0) {
+    const taxable = r2((net * 100) / (100 + rate))
+    return { taxable, tax: r2(net - taxable), total: net }
+  }
+  const tax = r2((net * rate) / 100)
+  return { taxable: net, tax, total: r2(net + tax) }
 }
 
 export default function NewSalesOrderPage() {
@@ -79,11 +103,18 @@ export default function NewSalesOrderPage() {
   const requestIdRef = useRef<string>(newRequestId('create_sales_order'))
   const formTouchedRef = useRef(false)
   const [products, setProducts] = useState<ProductRow[]>([])
+  const [customers, setCustomers] = useState<CustomerRow[]>([])
+  // The order is linked to a real customers row; a walk-in sale has to be chosen
+  // explicitly so an order never silently loses its customer.
+  const [customerId, setCustomerId] = useState<string | null>(null)
+  // Prices include GST by default (the catalogue convention); GST is shown separately.
+  const [pricesIncludeGst, setPricesIncludeGst] = usePricesIncludeGst(user?.id)
+  const [walkIn, setWalkIn] = useState(false)
   const [orderData, setOrderData] = useState({
-    customerName: '',
-    customerEmail: '',
+    walkInName: '',
     orderNumber: '',
-    orderDate: new Date().toISOString().split('T')[0],
+    // Local date: toISOString() is UTC, which is still "yesterday" in India before 05:30.
+    orderDate: localDate(),
     deliveryDate: '',
     status: 'draft',
     notes: ''
@@ -98,7 +129,28 @@ export default function NewSalesOrderPage() {
       return
     }
     requestIdRef.current = newRequestId('create_sales_order')
-  }, [items, orderData])
+  }, [items, orderData, customerId, walkIn, pricesIncludeGst])
+
+  // This seller's customers for the picker. Cache-first so it works offline.
+  useEffect(() => {
+    if (!user?.id) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const cached = await getCachedCustomers(user.id)
+        if (!cancelled && cached.length > 0) setCustomers(cached)
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+        const rows = await fetchCustomersOnline(user.id)
+        if (!cancelled) setCustomers(rows)
+        cacheCustomers(rows).catch(() => {})
+      } catch (error) {
+        console.error('Error loading customers:', error)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
 
   // Load this seller's own inventory for the product suggestions. Cache-first so the
   // list is available offline; refreshed from the server when a network is present.
@@ -159,9 +211,10 @@ export default function NewSalesOrderPage() {
 
   // Indicative only: the tax invoice is the GST document. Uses each line's own rate (the
   // product's, or the one chosen on the line) instead of a flat 18%.
-  const subtotal = items.reduce((sum, item) => sum + lineTotal(item), 0)
-  const tax = items.reduce((sum, item) => sum + lineTax(item), 0)
-  const total = subtotal + tax
+  const amounts = items.map((item) => lineAmounts(item, pricesIncludeGst))
+  const subtotal = amounts.reduce((sum, a) => sum + a.taxable, 0)
+  const tax = amounts.reduce((sum, a) => sum + a.tax, 0)
+  const total = amounts.reduce((sum, a) => sum + a.total, 0)
   const missingRate = items.some(
     (item) => item.productName.trim() && item.taxRate == null
   )
@@ -170,8 +223,9 @@ export default function NewSalesOrderPage() {
   // and lines in one transaction and is offline-replayable. A line carries product_id
   // when a catalogue product was chosen from the suggestions, or goes across as a
   // description-only free-text line otherwise; the command supports both. There is no
-  // customer picker yet, so the typed customer name/email is preserved in the notes
-  // rather than fabricating a customers row and a broken foreign key.
+  // The customer is a real customers row (customer_id), so the order, the converted
+  // invoice, the customer ledger and receivables all agree. A walk-in sale is explicit
+  // and carries no customer_id; its optional name is kept in the notes.
   const handleSave = async () => {
     if (savingRef.current) return
     if (!user?.id) {
@@ -187,10 +241,12 @@ export default function NewSalesOrderPage() {
       return
     }
 
-    const customerLine = [orderData.customerName.trim(), orderData.customerEmail.trim()]
-      .filter(Boolean)
-      .join(' · ')
-    const notes = [customerLine ? `Customer: ${customerLine}` : '', orderData.notes.trim()]
+    if (!walkIn && !customerId) {
+      toast.error('Choose the customer, or mark this as a walk-in sale')
+      return
+    }
+    const walkInLine = walkIn && orderData.walkInName.trim() ? `Walk-in: ${orderData.walkInName.trim()}` : ''
+    const notes = [walkInLine, orderData.notes.trim()]
       .filter(Boolean)
       .join('\n')
 
@@ -201,6 +257,7 @@ export default function NewSalesOrderPage() {
         request_id: requestIdRef.current,
         seller_id: user.id,
         created_by: user.id,
+        customer_id: walkIn ? null : customerId,
         status: orderData.status as SalesOrderStatus,
         order_date: orderData.orderDate || undefined,
         delivery_date: orderData.deliveryDate || undefined,
@@ -216,6 +273,8 @@ export default function NewSalesOrderPage() {
           quantity: parseFloat(item.quantity) || 0,
           unit_price: item.unitPrice.trim() === '' ? null : parseFloat(item.unitPrice) || 0,
           tax_rate: item.taxRate,
+          // Explicit, so the order, its preview and the invoice made from it agree.
+          tax_inclusive: pricesIncludeGst,
         })),
       })
 
@@ -314,22 +373,47 @@ export default function NewSalesOrderPage() {
               </Typography>
               <Grid container spacing={2}>
                 <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Customer Name"
-                    value={orderData.customerName}
-                    onChange={(e) => setOrderData({ ...orderData, customerName: e.target.value })}
+                  <Autocomplete
+                    options={customers}
+                    disabled={walkIn}
+                    getOptionLabel={(c) => `${c.business_name}${c.phone_number ? ` · ${c.phone_number}` : ''}`}
+                    isOptionEqualToValue={(a, b) => a.id === b.id}
+                    value={customers.find((c) => c.id === customerId) || null}
+                    onChange={(_, c) => setCustomerId(c?.id ?? null)}
+                    renderInput={(p) => (
+                      <TextField
+                        {...p}
+                        label="Customer"
+                        helperText="Search by name or phone. Add new customers under ERP → Customers."
+                      />
+                    )}
                   />
                 </Grid>
                 <Grid item xs={12}>
-                  <TextField
-                    fullWidth
-                    label="Customer Email"
-                    type="email"
-                    value={orderData.customerEmail}
-                    onChange={(e) => setOrderData({ ...orderData, customerEmail: e.target.value })}
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        checked={walkIn}
+                        onChange={(e) => {
+                          setWalkIn(e.target.checked)
+                          if (e.target.checked) setCustomerId(null)
+                        }}
+                      />
+                    }
+                    label="Walk-in sale (no customer account)"
                   />
                 </Grid>
+                {walkIn && (
+                  <Grid item xs={12}>
+                    <TextField
+                      fullWidth
+                      label="Walk-in name (optional)"
+                      helperText="Kept in the order notes only"
+                      value={orderData.walkInName}
+                      onChange={(e) => setOrderData({ ...orderData, walkInName: e.target.value })}
+                    />
+                  </Grid>
+                )}
               </Grid>
             </CardContent>
           </Card>
@@ -343,6 +427,11 @@ export default function NewSalesOrderPage() {
                 <Typography variant="h6">
                   Order Items
                 </Typography>
+                <FormControlLabel
+                  sx={{ ml: 'auto', mr: 2 }}
+                  control={<Switch checked={pricesIncludeGst} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
+                  label={pricesIncludeGst ? 'Prices include GST' : 'GST added on top'}
+                />
                 <Button
                   variant="outlined"
                   startIcon={<Add />}
@@ -358,8 +447,10 @@ export default function NewSalesOrderPage() {
                     <TableRow>
                       <TableCell>Product Name</TableCell>
                       <TableCell align="right">Quantity</TableCell>
-                      <TableCell align="right">Unit Price</TableCell>
-                      <TableCell align="right">GST %</TableCell>
+                      <TableCell align="right">{pricesIncludeGst ? 'Price (incl. GST)' : 'Price (excl. GST)'}</TableCell>
+                      <TableCell align="right">GST bracket</TableCell>
+                      <TableCell align="right">Taxable</TableCell>
+                      <TableCell align="right">GST</TableCell>
                       <TableCell align="right">Total</TableCell>
                       <TableCell align="center">Action</TableCell>
                     </TableRow>
@@ -466,7 +557,13 @@ export default function NewSalesOrderPage() {
                           </Select>
                         </TableCell>
                         <TableCell align="right">
-                          ₹{(lineTotal(item) + lineTax(item)).toFixed(2)}
+                          ₹{lineAmounts(item, pricesIncludeGst).taxable.toFixed(2)}
+                        </TableCell>
+                        <TableCell align="right">
+                          ₹{lineAmounts(item, pricesIncludeGst).tax.toFixed(2)}
+                        </TableCell>
+                        <TableCell align="right">
+                          ₹{lineAmounts(item, pricesIncludeGst).total.toFixed(2)}
                         </TableCell>
                         <TableCell align="center">
                           <IconButton
@@ -494,11 +591,11 @@ export default function NewSalesOrderPage() {
                 Order Summary
               </Typography>
               <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-                <Typography>Subtotal:</Typography>
+                <Typography>Taxable value:</Typography>
                 <Typography>₹{subtotal.toFixed(2)}</Typography>
               </Box>
               <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-                <Typography>GST (per line rate, indicative):</Typography>
+                <Typography>GST (per line bracket):</Typography>
                 <Typography>₹{tax.toFixed(2)}</Typography>
               </Box>
               {missingRate && (
@@ -545,7 +642,7 @@ export default function NewSalesOrderPage() {
             <Button
               variant="contained"
               onClick={handleSave}
-              disabled={saving || !orderData.customerName}
+              disabled={saving || (!walkIn && !customerId)}
             >
               {saving ? 'Saving…' : 'Save Order'}
             </Button>

@@ -48,6 +48,7 @@ import {
 import { createInvoice } from '@/lib/repositories/invoices-repository'
 import { fetchProductsOnline, getCachedProducts } from '@/lib/repositories/products-repository'
 import { localDate } from '@/lib/services/print-document'
+import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst'
 import {
   computeInvoiceTotals,
   isInterstateSupply,
@@ -89,6 +90,9 @@ interface ProductOption {
 // Reuses the repository's type so the two cannot drift.
 type Customer = CachedCustomer
 
+/** GST brackets offered on a line or for the bill (all accepted by erp_create_invoice). */
+const GST_BRACKETS = [0, 0.25, 3, 5, 12, 18, 28, 40]
+
 export default function NewInvoicePage() {
   const router = useRouter()
   const { user, sellerDetails } = useAuth()
@@ -118,8 +122,16 @@ export default function NewInvoicePage() {
   const [customers, setCustomers] = useState<Customer[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
-  const [taxMode, setTaxMode] = useState<'line' | 'bill'>('bill')
+  // Line mode (default): each line has its own GST bracket, a product line starting at
+  // the product's rate (its HSN rate). Bill mode: one bracket for the lines WITHOUT a
+  // product; product lines always keep their own rate, because GST is set by HSN and a
+  // bill may legally mix rates (as Tally / Zoho / ERPNext do).
+  const [taxMode, setTaxMode] = useState<'line' | 'bill'>('line')
   const [globalTaxRate, setGlobalTaxRate] = useState(18)
+  // Prices are GST-inclusive (the catalogue convention): the GST is taken out of the
+  // price and shown separately, so the customer pays the price. Off = GST added on top.
+  // Starts from the seller's default in ERP Settings.
+  const [pricesIncludeGst, setPricesIncludeGst] = usePricesIncludeGst(user?.id)
   const [loading, setLoading] = useState(false)
   // Re-entry guard: `loading` state only updates on the next render, so two clicks in
   // the same frame would both pass a state check.
@@ -232,9 +244,13 @@ export default function NewInvoicePage() {
     return () => { cancelled = true }
   }, [user?.id])
 
-  /** Effective GST rate of a line: a product line keeps its own rate; others follow the mode. */
+  /**
+   * Effective GST rate of a line. A product line keeps its own rate (the product's, or a
+   * bracket the seller picked on that line, which is recorded as 'manual'). Other lines
+   * use their own bracket in line mode and the bill's bracket in bill mode.
+   */
   const rateOf = (item: InvoiceItem) =>
-    item.productId ? item.taxRate : taxMode === 'line' ? item.taxRate : globalTaxRate
+    item.productId || taxMode === 'line' ? item.taxRate : globalTaxRate
 
   const selectProduct = (id: string, product: ProductOption | string | null) => {
     setItems((prev) => prev.map((item) => {
@@ -420,7 +436,7 @@ export default function NewInvoicePage() {
   const applyGlobalTaxRate = (rate: number = globalTaxRate) => {
     setItems(items.map(item => {
       // Catalogue products keep their own GST rate (set per HSN on the product); the
-      // bill-level rate is for free-text lines only.
+      // bill-level bracket is for lines without a product.
       if (item.productId) return item
       const updatedItem = {
         ...item,
@@ -448,9 +464,14 @@ export default function NewInvoicePage() {
    * On-screen estimate, computed by lib/services/invoice-totals.ts — the same rounding the
    * server applies — rather than ad-hoc float sums. The server still recomputes on save.
    */
-  const preview = useMemo((): { totals: InvoiceTotals | null; lineTotals: Record<string, number> } => {
+  const preview = useMemo((): {
+    totals: InvoiceTotals | null
+    lineTotals: Record<string, number>
+    lineTaxable: Record<string, number>
+    lineTax: Record<string, number>
+  } => {
     const priced = items.filter((item) => (item.quantity || 0) > 0)
-    if (priced.length === 0) return { totals: null, lineTotals: {} }
+    if (priced.length === 0) return { totals: null, lineTotals: {}, lineTaxable: {}, lineTax: {} }
     try {
       const totals = computeInvoiceTotals(
         priced.map((item) => ({
@@ -460,19 +481,24 @@ export default function NewInvoicePage() {
           quantity: item.quantity,
           unit_price: item.unitPrice || 0,
           tax_rate: rateOf(item),
+          tax_inclusive: pricesIncludeGst,
         })),
         interstate
       )
       const lineTotals: Record<string, number> = {}
+      const lineTaxable: Record<string, number> = {}
+      const lineTax: Record<string, number> = {}
       priced.forEach((item, index) => {
         lineTotals[item.id] = totals.lines[index]?.total_amount ?? 0
+        lineTaxable[item.id] = totals.lines[index]?.taxable_amount ?? 0
+        lineTax[item.id] = totals.lines[index]?.tax_amount ?? 0
       })
-      return { totals, lineTotals }
+      return { totals, lineTotals, lineTaxable, lineTax }
     } catch {
-      return { totals: null, lineTotals: {} }
+      return { totals: null, lineTotals: {}, lineTaxable: {}, lineTax: {} }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- rateOf only reads taxMode/globalTaxRate
-  }, [items, taxMode, globalTaxRate, interstate])
+  }, [items, taxMode, globalTaxRate, interstate, pricesIncludeGst])
 
   const totals = {
     subtotal: preview.totals?.taxable_amount ?? 0,
@@ -493,7 +519,7 @@ export default function NewInvoicePage() {
       return
     }
     requestIdRef.current = newRequestId('create_invoice')
-  }, [items, selectedCustomer, invoiceData, taxMode, globalTaxRate])
+  }, [items, selectedCustomer, invoiceData, taxMode, globalTaxRate, pricesIncludeGst])
 
   /**
    * Save the invoice through erp_create_invoice.
@@ -566,6 +592,9 @@ export default function NewInvoicePage() {
             quantity: item.quantity,
             unit_price: item.unitPrice,
             tax_rate: rate,
+            // Sent explicitly so the saved invoice, the offline copy and this preview
+            // all make the same inclusive/exclusive choice.
+            tax_inclusive: pricesIncludeGst,
             hsn_code: item.hsnCode ?? null,
             unit: item.unit ?? null,
             tax_rate_source: (item.productId && item.productTaxRate != null && rate === item.productTaxRate
@@ -623,22 +652,43 @@ export default function NewInvoicePage() {
                       onChange={(e) => setTaxMode(e.target.checked ? 'line' : 'bill')}
                     />
                   }
-                  label={taxMode === 'line' ? 'Line Level Tax (Enabled)' : 'Bill Level Tax (Default)'}
+                  label={taxMode === 'line' ? 'GST bracket per line' : 'One GST bracket for the bill'}
+                />
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={pricesIncludeGst}
+                      onChange={(e) => setPricesIncludeGst(e.target.checked)}
+                    />
+                  }
+                  label={pricesIncludeGst ? 'Prices include GST' : 'GST is added on top of the price'}
                 />
               </Box>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: taxMode === 'bill' ? 2 : 0 }}>
+                {pricesIncludeGst
+                  ? 'The customer pays the price shown. The GST in it is worked out from the bracket you choose and shown separately (e.g. ₹118 at 18% = ₹100 + ₹18 GST).'
+                  : 'GST at the chosen bracket is added to the price (e.g. ₹100 at 18% = ₹118).'}
+              </Typography>
               
               {taxMode === 'bill' && (
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                  <TextField
-                    label="Global Tax Rate (%)"
-                    type="number"
-                    value={globalTaxRate}
-                    onChange={(e) => setGlobalTaxRate(Number(e.target.value))}
-                    sx={{ width: 150 }}
-                  />
-                  <Button variant="outlined" onClick={() => applyGlobalTaxRate()}>
-                    Apply to All Items
-                  </Button>
+                  <FormControl size="small" sx={{ width: 170 }}>
+                    <InputLabel>GST bracket</InputLabel>
+                    <Select
+                      label="GST bracket"
+                      value={globalTaxRate}
+                      onChange={(e) => {
+                        const rate = Number(e.target.value)
+                        setGlobalTaxRate(rate)
+                        applyGlobalTaxRate(rate)
+                      }}
+                    >
+                      {GST_BRACKETS.map((r) => <MenuItem key={r} value={r}>{r}%</MenuItem>)}
+                    </Select>
+                  </FormControl>
+                  <Typography variant="body2" color="text.secondary">
+                    For lines without a product. Products keep their own GST rate.
+                  </Typography>
                 </Box>
               )}
             </CardContent>
@@ -857,10 +907,10 @@ export default function NewInvoicePage() {
                     <TableRow>
                       <TableCell>Description</TableCell>
                       <TableCell align="right">Qty</TableCell>
-                      <TableCell align="right">Unit Price</TableCell>
+                      <TableCell align="right">{pricesIncludeGst ? 'Price (incl. GST)' : 'Price (excl. GST)'}</TableCell>
                       {taxMode === 'line' && (
                         <>
-                          <TableCell align="right">Tax %</TableCell>
+                          <TableCell align="right">GST bracket</TableCell>
                           {interstate ? (
                             <TableCell align="right">IGST %</TableCell>
                           ) : (
@@ -871,6 +921,8 @@ export default function NewInvoicePage() {
                           )}
                         </>
                       )}
+                      <TableCell align="right">Taxable</TableCell>
+                      <TableCell align="right">GST</TableCell>
                       <TableCell align="right">Total</TableCell>
                       <TableCell align="center">Action</TableCell>
                     </TableRow>
@@ -912,7 +964,7 @@ export default function NewInvoicePage() {
                           />
                           {item.productId && (
                             <Typography variant="caption" color="text.secondary">
-                              {[item.hsnCode && `HSN ${item.hsnCode}`, `GST ${item.taxRate}%`, 'stock will be reduced'].filter(Boolean).join(' · ')}
+                              {[item.hsnCode && `HSN ${item.hsnCode}`, item.productTaxRate != null && `product GST ${item.productTaxRate}%`, 'stock will be reduced'].filter(Boolean).join(' · ')}
                             </Typography>
                           )}
                         </TableCell>
@@ -942,11 +994,7 @@ export default function NewInvoicePage() {
                                   value={item.taxRate}
                                   onChange={(e) => updateItem(item.id, 'taxRate', Number(e.target.value))}
                                 >
-                                  <MenuItem value={0}>0%</MenuItem>
-                                  <MenuItem value={5}>5%</MenuItem>
-                                  <MenuItem value={12}>12%</MenuItem>
-                                  <MenuItem value={18}>18%</MenuItem>
-                                  <MenuItem value={28}>28%</MenuItem>
+                                  {GST_BRACKETS.map((r) => <MenuItem key={r} value={r}>{r}%</MenuItem>)}
                                 </Select>
                               </FormControl>
                             </TableCell>
@@ -966,6 +1014,13 @@ export default function NewInvoicePage() {
                             )}
                           </>
                         )}
+                        <TableCell align="right">
+                          <Typography variant="body2">₹{(preview.lineTaxable[item.id] ?? 0).toFixed(2)}</Typography>
+                        </TableCell>
+                        <TableCell align="right">
+                          <Typography variant="body2">₹{(preview.lineTax[item.id] ?? 0).toFixed(2)}</Typography>
+                          <Typography variant="caption" color="text.secondary">@ {rateOf(item)}%</Typography>
+                        </TableCell>
                         <TableCell align="right">
                           <Typography variant="body2" fontWeight="bold">
                             ₹{(preview.lineTotals[item.id] ?? 0).toFixed(2)}
@@ -1006,13 +1061,14 @@ export default function NewInvoicePage() {
               
               {/* Tax Section - Editable */}
               <Box sx={{ mb: 2 }}>
-                {items.some((i) => i.productId) && (
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
-                    {items.every((i) => i.productId || !i.description.trim())
-                      ? 'Each product uses its own GST rate.'
-                      : 'Products use their own GST rate; the rate below applies to the other lines.'}
-                  </Typography>
-                )}
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
+                  {taxMode === 'line'
+                    ? 'GST per line, at the bracket on each line.'
+                    : items.some((i) => i.productId)
+                      ? 'Products use their own GST rate; the bracket below applies to the other lines.'
+                      : 'One GST bracket for every line.'}
+                  {pricesIncludeGst ? ' Prices include GST.' : ' GST added on top of the prices.'}
+                </Typography>
                 {taxMode === 'bill' ? (
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                     <Typography sx={{ minWidth: 60 }}>Tax:</Typography>
@@ -1025,11 +1081,7 @@ export default function NewInvoicePage() {
                           applyGlobalTaxRate(rate);
                         }}
                       >
-                        <MenuItem value={0}>0%</MenuItem>
-                        <MenuItem value={5}>5%</MenuItem>
-                        <MenuItem value={12}>12%</MenuItem>
-                        <MenuItem value={18}>18%</MenuItem>
-                        <MenuItem value={28}>28%</MenuItem>
+                        {GST_BRACKETS.map((r) => <MenuItem key={r} value={r}>{r}%</MenuItem>)}
                       </Select>
                     </FormControl>
                     <Typography sx={{ ml: 'auto' }}>₹{(totals?.tax || 0).toFixed(2)}</Typography>

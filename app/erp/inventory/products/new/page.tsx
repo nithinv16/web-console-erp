@@ -17,7 +17,7 @@
  * price, so the product can be billed straight away and stock value / cost of goods use
  * a real average cost. products.stock_available is a rollup of that ledger.
  */
-import React, { Suspense, useEffect, useState } from 'react'
+import React, { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Alert, Autocomplete, Button, Card, CardContent, FormControlLabel, Grid, InputAdornment, MenuItem,
@@ -28,6 +28,7 @@ import PageShell from '@/components/erp/PageShell'
 import BarcodeInput from '@/components/barcode/BarcodeInput'
 import { useAuth } from '@/contexts/AuthContext'
 import { createClient } from '@/lib/supabase'
+import { getPricesIncludeGstDefault } from '@/lib/repositories/erp-modules'
 import { searchHsnCodes, suggestForCategory } from '@/lib/services/hsn-catalog'
 
 const UNITS = ['pcs', 'kg', 'g', 'l', 'ml', 'box', 'pack', 'dozen', 'bag', 'bottle', 'carton']
@@ -72,6 +73,15 @@ function NewProductInner() {
   const editId = searchParams?.get('id') || null
   const [currentStock, setCurrentStock] = useState<number | null>(null)
   const set = (patch: Partial<Form>) => { setForm((f) => ({ ...f, ...patch })); setError(null) }
+  // A new product starts from the seller's "prices include GST" setting (ERP Settings),
+  // unless the switch was already moved.
+  const gstTouched = useRef(false)
+  useEffect(() => {
+    if (editId || !user?.id) return
+    getPricesIncludeGstDefault(user.id).then((v) => {
+      if (!gstTouched.current) setForm((f) => ({ ...f, tax_inclusive: v }))
+    })
+  }, [editId, user?.id])
 
   useEffect(() => {
     createClient().from('categories').select('id, name').eq('is_active', true).is('parent_id', null).order('display_order')
@@ -275,7 +285,7 @@ function NewProductInner() {
                 />
               </Grid>
               <Grid item xs={12}>
-                <FormControlLabel control={<Switch checked={form.tax_inclusive} onChange={(e) => set({ tax_inclusive: e.target.checked })} />}
+                <FormControlLabel control={<Switch checked={form.tax_inclusive} onChange={(e) => { gstTouched.current = true; set({ tax_inclusive: e.target.checked }) }} />}
                   label={form.tax_inclusive ? 'Price includes GST' : 'GST is added on top of the price'} />
               </Grid>
             </Grid>

@@ -17,6 +17,18 @@ export interface StockLedgerClient {
   rpc: (fn: string, args?: Record<string, unknown>) => PromiseLike<{ data: any; error: any }>
 }
 
+export interface SetStockOptions {
+  /**
+   * What `targetQuantity` means.
+   *  - 'available' (default): stock free to sell, i.e. on hand minus reserved. This is
+   *    the number product screens show (products.stock_available) and let sellers edit.
+   *  - 'on_hand': physical units on the shelf, reserved ones included. A stock take
+   *    counts these; comparing a count with available stock would add the reserved
+   *    units a second time.
+   */
+  basis?: 'available' | 'on_hand'
+}
+
 export interface SetStockResult {
   /** Signed change that was posted (0 when nothing needed to change). */
   delta: number
@@ -27,23 +39,33 @@ export async function setProductStock(
   sellerId: string,
   productId: string,
   targetQuantity: number,
-  note: string
+  note: string,
+  options: SetStockOptions = {}
 ): Promise<SetStockResult> {
   if (!Number.isFinite(targetQuantity) || targetQuantity < 0) {
     throw new Error('Stock must be zero or more')
   }
+  const onHand = options.basis === 'on_hand'
 
   const { data: rows, error: readError } = await supabase
     .from('inventory_stock')
-    .select('available_quantity')
+    .select('quantity, reserved_quantity, available_quantity')
     .eq('seller_id', sellerId)
     .eq('product_id', productId)
   if (readError) throw new Error(readError.message)
 
-  const current = (rows || []).reduce(
-    (sum: number, r: { available_quantity: number | string | null }) => sum + (Number(r.available_quantity) || 0),
-    0
-  )
+  type Row = { quantity: number | string | null; reserved_quantity: number | string | null; available_quantity: number | string | null }
+  const sum = (key: keyof Row) =>
+    (rows || []).reduce((total: number, r: Row) => total + (Number(r[key]) || 0), 0)
+  const current = onHand ? sum('quantity') : sum('available_quantity')
+  if (onHand) {
+    const reserved = sum('reserved_quantity')
+    if (targetQuantity < reserved) {
+      throw new Error(
+        `Counted ${targetQuantity} but ${reserved} are reserved for orders. Release or ship those reservations first.`
+      )
+    }
+  }
   // Quantities are NUMERIC(14,3); compare at that precision.
   const delta = Math.round((targetQuantity - current) * 1000) / 1000
   if (delta === 0) return { delta: 0 }

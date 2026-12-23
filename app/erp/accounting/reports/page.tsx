@@ -19,6 +19,7 @@ import { Download } from '@mui/icons-material'
 import PageShell from '@/components/erp/PageShell'
 import { useAuth } from '@/contexts/AuthContext'
 import { createClient } from '@/lib/supabase'
+import { weightedAverageCosts } from '@/lib/services/inventory-cost'
 
 const money = (n: number) => `${Number(n) < 0 ? '−' : ''}₹${Math.abs(Number(n || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -90,9 +91,11 @@ export default function FinancialReportsPage() {
     const appOrders = (data.orders || [])
       .filter((o: any) => !invoicedOrders.has(o.id) && inRange(o.actual_delivery_date || o.updated_at || o.created_at))
     const appSales = appOrders.reduce((s: number, o: any) => s + Number(o.total_amount || 0), 0)
-    // COGS estimate: net quantity sold on invoices x current average cost.
-    const avgCost = new Map<string, number>()
-    for (const st of data.stock || []) if (Number(st.average_cost) > 0) avgCost.set(st.product_id, Number(st.average_cost))
+    // COGS estimate: net quantity sold on invoices x current average cost. A product can
+    // sit in several warehouses at different costs, so its cost is the quantity-weighted
+    // average over its warehouse rows (a plain mean when none has stock left). Taking the
+    // last row read made profit depend on the order the rows arrived in.
+    const avgCost = weightedAverageCosts(data.stock || [])
     let cogs = 0
     let cogsUnpriced = 0
     for (const i of sales) for (const it of i.items || []) {

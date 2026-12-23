@@ -304,6 +304,17 @@ const nextConfig = {
       { source: '/finance/bank-reconciliation', destination: '/erp/accounting/payments', permanent: false },
       { source: '/settings/tax', destination: '/erp/settings', permanent: false },
       { source: '/settings/encryption', destination: '/settings', permanent: false },
+      // Modules with no tables in the live database (price lists, schemes, BOM,
+      // production, quality, assets, documents). They are not in any menu; a typed or
+      // old URL lands on the working screen instead of a page that only errors.
+      { source: '/pricing/:path+', destination: '/erp/inventory/products', permanent: false },
+      { source: '/manufacturing/:path*', destination: '/erp', permanent: false },
+      { source: '/erp/manufacturing/:path*', destination: '/erp', permanent: false },
+      { source: '/erp/quality/:path*', destination: '/erp', permanent: false },
+      { source: '/erp/assets/:path*', destination: '/erp', permanent: false },
+      { source: '/erp/documents/:path*', destination: '/erp', permanent: false },
+      // Legacy company-based CRM (reads a `companies` row; links to pages never built).
+      { source: '/erp/crm/:path*', destination: '/erp/sales/customers', permanent: false },
     ]
   },
 

@@ -49,6 +49,8 @@
 import { createClient } from '@/lib/supabase';
 import { offlineStorage, STORES } from '@/lib/services/offline-storage';
 import { requestBackgroundSync } from '@/lib/services/background-sync';
+import { localDate } from '@/lib/services/print-document';
+import { getCachedProducts } from './products-repository';
 import {
   ComputedInvoiceLine,
   InvoiceLineInput,
@@ -297,6 +299,32 @@ function buildArgs(input: CreateInvoiceInput, requestId: string): Record<string,
 }
 
 /**
+ * Lines for the OFFLINE copy's totals. A line sent with tax_inclusive null lets the server
+ * inherit products.tax_inclusive; the local copy has to make the same choice or it bills
+ * a GST-inclusive ₹118 product as ₹139.24. Read the flag from the cached product row
+ * (FALSE when the product is not cached, which is what the server does for free text).
+ * The queued command still carries null, so the server decides from the live row.
+ */
+async function linesForOfflineTotals(
+  sellerId: string,
+  lines: InvoiceLineInput[]
+): Promise<InvoiceLineInput[]> {
+  if (!lines.some((l) => l.tax_inclusive == null && l.product_id)) return lines;
+  let byId = new Map<string, boolean>();
+  try {
+    const cached = await getCachedProducts(sellerId);
+    byId = new Map(cached.map((p: any) => [String(p.id), Boolean(p.tax_inclusive)]));
+  } catch {
+    // No cache: fall through with FALSE, the server's own default.
+  }
+  return lines.map((l) =>
+    l.tax_inclusive == null && l.product_id
+      ? { ...l, tax_inclusive: byId.get(String(l.product_id)) ?? false }
+      : l
+  );
+}
+
+/**
  * Create an invoice.
  *
  * Online: one RPC round trip; the server allocates the number and returns the authoritative
@@ -315,7 +343,8 @@ export async function createInvoice(
   }
 
   const requestId = input.request_id || newId();
-  const invoiceDate = input.invoice_date ?? new Date().toISOString().slice(0, 10);
+  // Local business date: toISOString() is UTC, the previous day in India before 05:30.
+  const invoiceDate = input.invoice_date ?? localDate();
   const args = buildArgs({ ...input, invoice_date: invoiceDate }, requestId);
 
   if (!assumeOffline()) {
@@ -361,7 +390,7 @@ export async function createInvoice(
         // detail is recomputed locally for the cached copy — and the comparison inside
         // catches drift between this math and the plpgsql it mirrors.
         lines: safeComputeLines(
-          input.lines,
+          await linesForOfflineTotals(input.seller_id, input.lines),
           Boolean(result.is_interstate),
           result,
           input.seller_id
@@ -395,7 +424,10 @@ export async function createInvoice(
   const interstate =
     input.is_interstate ?? isInterstateSupply(sellerState, placeOfSupply);
 
-  const totals = computeInvoiceTotals(input.lines, interstate);
+  const totals = computeInvoiceTotals(
+    await linesForOfflineTotals(input.seller_id, input.lines),
+    interstate
+  );
 
   const invoiceNumber = await allocateLocalInvoiceNumber(input.seller_id, invoiceDate);
   const createdOfflineAt = new Date().toISOString();
@@ -516,7 +548,8 @@ export async function createPosSale(
   }
 
   const requestId = input.request_id || newId();
-  const invoiceDate = input.invoice_date ?? new Date().toISOString().slice(0, 10);
+  // Local business date: toISOString() is UTC, the previous day in India before 05:30.
+  const invoiceDate = input.invoice_date ?? localDate();
 
   const customerPayload = input.customer
     ? {
@@ -574,7 +607,7 @@ export async function createPosSale(
       // lib/services/invoice-totals.ts has drifted from the plpgsql it mirrors — which
       // would silently corrupt every OFFLINE bill, where local math is all there is.
       const localLines = safeComputeLines(
-        input.lines,
+        await linesForOfflineTotals(input.seller_id, input.lines),
         Boolean(result.is_interstate),
         result,
         input.seller_id
@@ -602,7 +635,10 @@ export async function createPosSale(
     sellerState;
 
   const interstate = isInterstateSupply(sellerState, placeOfSupply);
-  const totals = computeInvoiceTotals(input.lines, interstate);
+  const totals = computeInvoiceTotals(
+    await linesForOfflineTotals(input.seller_id, input.lines),
+    interstate
+  );
 
   const invoiceNumber = await allocateLocalInvoiceNumber(input.seller_id, invoiceDate);
   const createdOfflineAt = new Date().toISOString();
