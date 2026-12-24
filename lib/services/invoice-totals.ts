@@ -69,8 +69,10 @@ export interface InvoiceLineInput {
   tax_inclusive?: boolean | null;
   /** Where the rate came from. 'hsn_cache' marks a rate resolved offline. */
   tax_rate_source?: 'product' | 'hsn' | 'hsn_cache' | 'manual' | null;
+  /** Trade offer this line belongs to (20261225000001): a paid 'qualifying' line or a free 'reward' line. */
+  scheme_id?: string | null;
+  scheme_role?: 'qualifying' | 'reward' | null;
 }
-
 /** A line with every derived amount filled in. */
 export interface ComputedInvoiceLine extends InvoiceLineInput {
   sort_order: number;

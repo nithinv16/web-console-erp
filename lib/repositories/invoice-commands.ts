@@ -22,6 +22,9 @@ export interface CreditableInvoiceLine {
   credited_quantity: number;
   credited_amount: number;
   remaining_quantity: number;
+  /** Trade offer on this line (20261225000001): 'reward' marks a free line. */
+  scheme_id?: string | null;
+  scheme_role?: 'qualifying' | 'reward' | null;
 }
 
 export interface InvoiceCreditNotes {

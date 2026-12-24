@@ -68,6 +68,9 @@ import PageShell from '@/components/erp/PageShell';
 import { amountInWords } from '@/lib/services/pdf/amount-in-words';
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst';
 import { useCustomerPrices } from '@/hooks/useCustomerPrices';
+import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes';
+import { rewardLines, schemeLineTags } from '@/lib/services/schemes/evaluate';
+import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel';
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 import { fetchAllRows } from '@/lib/utils/fetch-all';
 import { localDate } from '@/lib/services/print-document';
@@ -116,6 +119,8 @@ interface InvoiceItem {
     tax_inclusive?: boolean;
     /** The price was filled in (catalogue / price list): it follows customer and quantity until edited. */
     auto_price?: boolean;
+    /** discount_percent was set by a trade offer (and is cleared when the offer stops applying). */
+    scheme_discount?: boolean;
 }
 
 interface InvoiceData {
@@ -557,6 +562,37 @@ function CreateInvoicePageContent() {
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rates.version, products.length]);
+    // Trade offers. A line with a typed discount takes no offer.
+    const offers = useCustomerSchemes(user?.id || '', invoice.invoice_type === 'sales' ? (selectedCustomer?.id ?? null) : undefined);
+    const productName = (productId: string) => products.find((p) => p.id === productId)?.name || 'Item';
+    const schemeResult = React.useMemo(() => offers.evaluate(
+        invoice.items
+            .filter((i) => i.product_id && (!(Number(i.discount_percent) > 0) || i.scheme_discount))
+            .map((i) => ({ key: i.id, product_id: i.product_id, quantity: Number(i.quantity) || 0, unit_price: Number(i.unit_price) || 0 })),
+        catalogue),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [invoice.items, offers.evaluate, products]);
+    const schemeTags = React.useMemo(() => schemeLineTags(schemeResult), [schemeResult]);
+    // Put each discount offer's percent on its lines (and take it off when it stops applying).
+    useEffect(() => {
+        setInvoice(prev => {
+            let changed = false;
+            const items = prev.items.map(item => {
+                const pct = schemeTags.get(item.id)?.discount_percentage ?? null;
+                if (pct != null && (item.scheme_discount || !(Number(item.discount_percent) > 0)) && Number(item.discount_percent) !== pct) {
+                    changed = true;
+                    return priceLine({ ...item, discount_percent: pct, scheme_discount: true }, item.tax_inclusive ?? pricesIncludeGst);
+                }
+                if (pct == null && item.scheme_discount) {
+                    changed = true;
+                    return priceLine({ ...item, discount_percent: 0, scheme_discount: false }, item.tax_inclusive ?? pricesIncludeGst);
+                }
+                return item;
+            });
+            return changed ? { ...prev, items } : prev;
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [schemeTags]);
     const updateItem = (itemId: string, field: keyof InvoiceItem, value: any) => {
         setInvoice(prev => ({
             ...prev,
@@ -565,6 +601,8 @@ function CreateInvoicePageContent() {
                 const next = { ...item, [field]: value };
                 // A typed price stays; a filled-in one follows quantity slabs.
                 if (field === 'unit_price') next.auto_price = false;
+                // A typed discount replaces any offer on this line.
+                if (field === 'discount_percent') next.scheme_discount = false;
                 if (field === 'quantity' && next.auto_price && next.product_id) next.unit_price = lineRate(next, value).price;
                 return priceLine(next, next.tax_inclusive ?? pricesIncludeGst);
             }),
@@ -625,7 +663,7 @@ function CreateInvoicePageContent() {
                 terms_conditions: invoice.terms_conditions,
                 generate_einvoice: invoice.generate_einvoice,
                 generate_ewaybill: invoice.generate_ewaybill,
-                items: invoice.items.map(item => ({
+                items: [...invoice.items.map(item => ({
                     product_id: item.product_id,
                     description: item.description,
                     hsn_code: item.hsn_code,
@@ -636,7 +674,13 @@ function CreateInvoicePageContent() {
                     tax_rate: item.tax_rate,
                     // Per line, the same choice the preview used (and the POS makes).
                     tax_inclusive: item.tax_inclusive ?? pricesIncludeGst,
+                    ...(schemeTags.get(item.id) ? { scheme_id: schemeTags.get(item.id)!.scheme_id, scheme_role: 'qualifying' } : {}),
                 })),
+                // Free goods from offers: ₹0 lines that still leave stock.
+                ...(invoice.invoice_type === 'sales' ? rewardLines(schemeResult, productName).map((r) => ({
+                    product_id: r.product_id, description: r.description, quantity: r.quantity, unit_price: 0,
+                    discount_percent: 0, scheme_id: r.scheme_id, scheme_role: r.scheme_role,
+                })) : [])],
             };
 
             const response = await fetch('/api/erp/invoices', {
@@ -655,7 +699,10 @@ function CreateInvoicePageContent() {
             router.push('/erp/sales/invoices');
         } catch (error) {
             console.error('Error saving invoice:', error);
-            toast.error(error instanceof Error ? error.message : 'Failed to save invoice');
+            const message = error instanceof Error ? error.message : 'Failed to save invoice';
+            const offerMessage = schemeErrorMessage(message);
+            if (offerMessage) offers.refresh();
+            toast.error(offerMessage || message);
         } finally {
             setSaving(false);
         }
@@ -1198,6 +1245,11 @@ function CreateInvoicePageContent() {
                             </TableBody>
                         </Table>
                     </TableContainer>
+                    {invoice.invoice_type === 'sales' && (
+                        <Box sx={{ px: 3 }}>
+                            <SchemeOffersPanel result={schemeResult} declined={offers.declinedList} onToggle={offers.toggle} productName={productName} />
+                        </Box>
+                    )}
                     <Box sx={{ p: 3, borderTop: '1px solid var(--obsidian-border)', bgcolor: 'var(--obsidian-surface)' }}>
                         <Grid container justifyContent="flex-end">
                             <Grid item xs={12} md={5} lg={4}>

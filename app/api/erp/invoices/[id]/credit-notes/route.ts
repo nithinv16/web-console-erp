@@ -178,6 +178,8 @@ interface ItemRow {
     total_amount?: number | string | null;
     reverses_item_id?: string | null;
     sort_order?: number | null;
+    scheme_id?: string | null;
+    scheme_role?: 'qualifying' | 'reward' | null;
 }
 
 interface CreditNoteRow {
@@ -269,6 +271,8 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
                     credited_quantity: round3(done.quantity),
                     credited_amount: round2(done.total),
                     remaining_quantity: Math.max(0, round3(quantity - done.quantity)),
+                    scheme_id: item.scheme_id ?? null,
+                    scheme_role: item.scheme_role ?? null,
                 };
             }),
             credit_notes: creditNotes.map((note) => ({

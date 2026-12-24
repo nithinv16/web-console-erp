@@ -76,6 +76,8 @@ import type {
 import { InvoicePrintFormat, printInvoice } from '@/lib/services/invoice-print';
 import { newRequestId } from '@/lib/services/erp-rpc';
 import { useCustomerPrices } from '@/hooks/useCustomerPrices';
+import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes';
+import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel';
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 
 /** Units sold by measure, where a fractional quantity (1.25 kg) is normal. */
@@ -200,6 +202,45 @@ export default function POSPage() {
     // cart when nothing changes, so this does not loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rates.version, rates.priceFor, cart.items.map((i) => `${i.productId}:${i.quantity}`).join('|')]);
+  // Trade offers: free goods become ₹0 lines, discount offers set the line discount.
+  const offers = useCustomerSchemes(sellerId || '', customer?.id ?? null);
+  const [rewardInfo, setRewardInfo] = useState<Map<string, POSProduct>>(new Map());
+  const paidKey = cart.items
+    .filter((i) => i.schemeRole !== 'reward')
+    .map((i) => `${i.id}:${i.productId}:${i.quantity}:${i.rate}:${i.schemeDiscount ? 's' : i.discount}`)
+    .join('|');
+  const schemeResult = useMemo(() => {
+    const paid = cart.items.filter((i) => i.schemeRole !== 'reward' && (!i.discount || i.schemeDiscount));
+    const catalogue = (pid: string) =>
+      cart.items.find((i) => i.productId === pid && i.schemeRole !== 'reward')?.catalogueRate
+      ?? Number(rewardInfo.get(pid)?.price ?? 0);
+    return offers.evaluate(paid.map((i) => ({ key: i.id, product_id: i.productId, quantity: i.quantity, unit_price: i.rate })), catalogue);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paidKey, offers.evaluate, rewardInfo]);
+  // Load the details of free products that are not in the cart (e.g. a free sachet).
+  useEffect(() => {
+    if (!sellerId) return;
+    const missing = Array.from(new Set(schemeResult.applied.flatMap((a) => a.rewards.map((r) => r.product_id))))
+      .filter((pid) => !rewardInfo.has(pid));
+    if (missing.length === 0) return;
+    let cancelled = false;
+    Promise.all(missing.map((pid) => posInterfaceService.findProduct(pid, sellerId).catch(() => null)))
+      .then((found) => {
+        if (cancelled) return;
+        setRewardInfo((m) => {
+          const next = new Map(m);
+          found.forEach((p) => { if (p) next.set(p.id, p); });
+          return next;
+        });
+      });
+    return () => { cancelled = true; };
+  }, [schemeResult, rewardInfo, sellerId]);
+  useEffect(() => {
+    setCart((current) => posInterfaceService.applySchemes(current, schemeResult.applied, rewardInfo, taxContext));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schemeResult, rewardInfo]);
+  const productNameOf = (pid: string) =>
+    cart.items.find((i) => i.productId === pid && i.schemeRole !== 'reward')?.productName ?? rewardInfo.get(pid)?.name ?? 'Item';
   // Keep totals in step with the tax context without rebuilding the cart.
   useEffect(() => {
     setCart((current) =>
@@ -359,7 +400,10 @@ export default function POSPage() {
       setError(null);
       checkoutKeyRef.current = newRequestId('pos_sale');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to complete the sale');
+      const message = err instanceof Error ? err.message : 'Failed to complete the sale';
+      const offerMessage = schemeErrorMessage(message);
+      if (offerMessage) offers.refresh();
+      setError(offerMessage || message);
     } finally {
       billingRef.current = false;
       setBilling(false);
@@ -635,6 +679,9 @@ export default function POSPage() {
                               )}
                           </TableCell>
                           <TableCell align="center">
+                            {item.schemeRole === 'reward' ? (
+                              <Typography variant="body2">{item.quantity}</Typography>
+                            ) : (
                             <Box
                               sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                             >
@@ -670,10 +717,16 @@ export default function POSPage() {
                                 <AddIcon />
                               </IconButton>
                             </Box>
+                            )}
                           </TableCell>
                           <TableCell align="right">
-                            {money(item.rate)}
-                            {item.rateSource && item.rateSource !== 'catalogue' && (
+                            {item.schemeRole === 'reward' ? 'FREE' : money(item.rate)}
+                            {item.schemeRole !== 'reward' && item.discount > 0 && (
+                              <Typography variant="caption" color="success.main" sx={{ display: 'block' }}>
+                                {item.discount}% off{item.schemeDiscount ? ' (offer)' : ''}
+                              </Typography>
+                            )}
+                            {item.rateSource && item.rateSource !== 'catalogue' && item.rateSource !== 'scheme' && (
                               <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                                 {SOURCE_LABEL[item.rateSource as keyof typeof SOURCE_LABEL] ?? 'Price list'}
                               </Typography>
@@ -684,10 +737,13 @@ export default function POSPage() {
                             <IconButton
                               size="small"
                               color="error"
+                              aria-label={item.schemeRole === 'reward' ? 'Turn this offer off for this bill' : `Remove ${item.productName}`}
                               onClick={() =>
-                                setCart(
-                                  posInterfaceService.removeFromCart(cart, item.id, taxContext)
-                                )
+                                item.schemeRole === 'reward' && item.schemeId
+                                  ? offers.toggle(item.schemeId)
+                                  : setCart(
+                                      posInterfaceService.removeFromCart(cart, item.id, taxContext)
+                                    )
                               }
                             >
                               <DeleteIcon />
@@ -697,7 +753,13 @@ export default function POSPage() {
                       ))}
                     </TableBody>
                   </Table>
-
+                  <SchemeOffersPanel
+                    dense
+                    result={schemeResult}
+                    declined={offers.declinedList}
+                    onToggle={offers.toggle}
+                    productName={productNameOf}
+                  />
                   <Box sx={{ mt: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
                     <Typography variant="body2" color="text.secondary">
                       Prices:

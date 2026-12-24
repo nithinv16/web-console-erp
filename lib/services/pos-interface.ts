@@ -110,6 +110,11 @@ export interface POSCartItem {
   catalogueRate?: number;
   /** Where `rate` came from: 'catalogue' or a price list ('customer' | 'group' | 'everyone'). */
   rateSource?: string;
+  /** Trade offer (20261225000001): a paid 'qualifying' line or a free 'reward' line (rate 0). */
+  schemeId?: string | null;
+  schemeRole?: 'qualifying' | 'reward' | null;
+  /** `discount` was set by a discount offer (cleared when the offer stops applying). */
+  schemeDiscount?: boolean;
   /** Line total including tax. Derived, never set by hand. */
   amount: number;
 }
@@ -322,7 +327,8 @@ export class POSInterfaceService {
       );
     }
 
-    const existingIndex = cart.items.findIndex((item) => item.productId === product.id);
+    // A free line of the same product is not the line to add to.
+    const existingIndex = cart.items.findIndex((item) => item.productId === product.id && item.schemeRole !== 'reward');
 
     const items =
       existingIndex >= 0
@@ -387,7 +393,7 @@ export class POSInterfaceService {
     const clamped = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
     return this.recalculateCart(
       cart.items.map((item) =>
-        item.id === itemId ? { ...item, discount: clamped } : item
+        item.id === itemId ? { ...item, discount: clamped, schemeDiscount: false } : item
       ),
       tax
     );
@@ -404,12 +410,81 @@ export class POSInterfaceService {
   ): POSCart {
     let changed = false;
     const items = cart.items.map((item) => {
+      if (item.schemeRole === 'reward') return item; // free goods stay at ₹0
       const r = priceFor(item.productId, item.quantity, item.catalogueRate ?? item.rate);
       if (r.price === item.rate && r.source === item.rateSource) return item;
       changed = true;
       return { ...item, rate: r.price, rateSource: r.source };
     });
     return changed ? this.recalculateCart(items, tax) : cart;
+  }
+
+  /**
+   * Apply trade offers: tag the paid lines an offer used, set discount offers' percent
+   * (unless the line has a typed discount), and keep one ₹0 free line per reward.
+   * `rewardInfo` gives the free products' details (name, GST, unit); a reward whose
+   * product is not loaded yet is added on the next call. Returns the SAME cart when
+   * nothing changes.
+   */
+  applySchemes(
+    cart: POSCart,
+    result: { lineKeys: string[]; rewards: { product_id: string; quantity: number }[]; discountPercent: number | null; scheme: { id: string; name: string } }[],
+    rewardInfo: Map<string, POSProduct>,
+    tax: POSTaxContext = {}
+  ): POSCart {
+    const tags = new Map<string, { schemeId: string; pct: number | null }>();
+    for (const a of result) for (const k of a.lineKeys) tags.set(k, { schemeId: a.scheme.id, pct: a.discountPercent });
+    let changed = false;
+    const paid = cart.items.filter((i) => i.schemeRole !== 'reward').map((item) => {
+      const t = tags.get(item.id);
+      let discount = item.discount;
+      let schemeDiscount = item.schemeDiscount ?? false;
+      if (t?.pct != null && (schemeDiscount || !item.discount)) {
+        discount = t.pct;
+        schemeDiscount = true;
+      } else if ((!t || t.pct == null) && schemeDiscount) {
+        discount = 0;
+        schemeDiscount = false;
+      }
+      const schemeId = t?.schemeId ?? null;
+      const schemeRole = t ? ('qualifying' as const) : null;
+      if (discount === item.discount && schemeDiscount === (item.schemeDiscount ?? false)
+          && schemeId === (item.schemeId ?? null) && schemeRole === (item.schemeRole ?? null)) return item;
+      changed = true;
+      return { ...item, discount, schemeDiscount, schemeId, schemeRole };
+    });
+    const rewards: POSCartItem[] = [];
+    for (const a of result) {
+      for (const r of a.rewards) {
+        const p = rewardInfo.get(r.product_id);
+        if (!p) continue;
+        const id = `free-${a.scheme.id}-${r.product_id}`;
+        const existing = cart.items.find((i) => i.id === id);
+        if (existing && existing.quantity === r.quantity) { rewards.push(existing); continue; }
+        rewards.push({
+          id,
+          productId: r.product_id,
+          productName: `${p.name} (free: ${a.scheme.name})`,
+          barcode: p.barcode ?? null,
+          hsnCode: p.hsn_code ?? null,
+          unit: p.unit ?? null,
+          quantity: r.quantity,
+          rate: 0,
+          catalogueRate: 0,
+          rateSource: 'scheme',
+          discount: 0,
+          taxRate: Number(p.tax_rate ?? 0),
+          taxInclusive: Boolean(p.tax_inclusive),
+          stockAvailable: p.stock_available ?? null,
+          amount: 0,
+          schemeId: a.scheme.id,
+          schemeRole: 'reward',
+        });
+      }
+    }
+    const before = cart.items.filter((i) => i.schemeRole === 'reward');
+    if (before.length !== rewards.length || before.some((b, i) => b !== rewards[i])) changed = true;
+    return changed ? this.recalculateCart([...paid, ...rewards], tax) : cart;
   }
 
   /**
@@ -499,6 +574,7 @@ export class POSInterfaceService {
       // The rate came off the product row, whether that row was read online or from the
       // offline cache. Recorded so a rate applied from a stale cache is auditable.
       tax_rate_source: 'product',
+      ...(item.schemeId ? { scheme_id: item.schemeId, scheme_role: item.schemeRole ?? 'qualifying' } : {}),
     }));
   }
 

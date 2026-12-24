@@ -124,6 +124,11 @@ export async function POST(request: NextRequest) {
             discount_percentage: item.discount_percent ?? 0,
             tax_rate: item.tax_rate ?? null,
             tax_inclusive: typeof item.tax_inclusive === 'boolean' ? item.tax_inclusive : null,
+            // Trade offer tag (20261225000001); erp_create_invoice and its guard check it.
+            ...(typeof (item as any).scheme_id === 'string'
+                && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((item as any).scheme_id)
+                ? { scheme_id: (item as any).scheme_id, scheme_role: (item as any).scheme_role === 'reward' ? 'reward' : 'qualifying' }
+                : {}),
         }));
 
         const { data, error } = await supabase.rpc('erp_create_invoice', {

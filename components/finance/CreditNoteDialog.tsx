@@ -162,6 +162,19 @@ export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: 
     return null;
   })();
 
+  // Returning paid units of an offer that gave free goods can mean the customer no
+  // longer qualifies: remind the seller to take the free items back too.
+  const offerWarning = (() => {
+    const returnedPaid = selected.filter(({ line }) => line.scheme_role === 'qualifying' && line.scheme_id);
+    if (returnedPaid.length === 0) return null;
+    const schemeIds = new Set(returnedPaid.map(({ line }) => line.scheme_id));
+    const freeLines = lines.filter((l) => l.scheme_role === 'reward' && schemeIds.has(l.scheme_id ?? null) && l.remaining_quantity > 0);
+    if (freeLines.length === 0) return null;
+    const freeReturned = selected.some(({ line }) => line.scheme_role === 'reward' && schemeIds.has(line.scheme_id ?? null));
+    return freeReturned ? null
+      : `This bill got free items from an offer (${freeLines.map((l) => l.description).join(', ')}). If the paid units returned mean the customer no longer qualifies, credit the free items too.`;
+  })();
+
   const canSubmit =
     !!data && !blockedReason && !submitting && !created && !hasInvalid &&
     selected.length > 0 && reason.trim().length > 0;
@@ -226,6 +239,7 @@ export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: 
         {data && !created && (
           <>
             {blockedReason && <Alert severity="info" sx={{ mb: 2 }}>{blockedReason}</Alert>}
+            {offerWarning && <Alert severity="warning" sx={{ mb: 2 }}>{offerWarning}</Alert>}
 
             <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
               <Table size="small">

@@ -51,6 +51,9 @@ import { fetchProductsOnline, getCachedProducts } from '@/lib/repositories/produ
 import { localDate } from '@/lib/services/print-document'
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst'
 import { useCustomerPrices } from '@/hooks/useCustomerPrices'
+import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes'
+import { rewardLines, schemeLineTags } from '@/lib/services/schemes/evaluate'
+import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel'
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve'
 import {
   computeInvoiceTotals,
@@ -288,6 +291,17 @@ export default function NewInvoicePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rates.version, products.length])
 
+  // Trade offers for this customer (walk-in = offers for everyone) on the current lines.
+  const offers = useCustomerSchemes(user?.id || '', selectedCustomer?.id ?? null)
+  const productName = (productId: string) => products.find((p) => p.id === productId)?.name || 'Item'
+  const schemeResult = useMemo(
+    () => offers.evaluate(
+      items.filter((i) => i.productId).map((i) => ({ key: i.id, product_id: i.productId, quantity: Number(i.quantity) || 0, unit_price: Number(i.unitPrice) || 0 })),
+      catalogue),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [items, offers.evaluate, products])
+  const schemeTags = useMemo(() => schemeLineTags(schemeResult), [schemeResult])
+
   const selectProduct = (id: string, product: ProductOption | string | null) => {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item
@@ -523,6 +537,7 @@ export default function NewInvoicePage() {
           description: item.description.trim() || 'Item',
           quantity: item.quantity,
           unit_price: item.unitPrice || 0,
+          discount_percentage: schemeTags.get(item.id)?.discount_percentage ?? 0,
           tax_rate: rateOf(item),
           tax_inclusive: inclusiveOf(item),
         })),
@@ -541,7 +556,7 @@ export default function NewInvoicePage() {
       return { totals: null, lineTotals: {}, lineTaxable: {}, lineTax: {} }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- rateOf only reads taxMode/globalTaxRate
-  }, [items, taxMode, globalTaxRate, interstate, pricesIncludeGst])
+  }, [items, taxMode, globalTaxRate, interstate, pricesIncludeGst, schemeTags])
 
   const totals = {
     subtotal: preview.totals?.taxable_amount ?? 0,
@@ -627,13 +642,16 @@ export default function NewInvoicePage() {
         notes: invoiceData.notes || null,
         // Product lines move stock and take HSN from the catalogue; free-text lines are
         // service lines carrying their own description and rate.
-        lines: usableItems.map((item) => {
+        lines: [...usableItems.map((item) => {
           const rate = rateOf(item)
+          const tag = schemeTags.get(item.id)
           return {
             product_id: item.productId ?? null,
             description: item.description,
             quantity: item.quantity,
             unit_price: item.unitPrice,
+            // Trade offer: the paid line it qualified, and its discount if it is a discount offer.
+            ...(tag ? { scheme_id: tag.scheme_id, scheme_role: 'qualifying' as const, discount_percentage: tag.discount_percentage ?? 0 } : {}),
             tax_rate: rate,
             // Per line, sent explicitly so the saved invoice, the offline copy and this
             // preview all make the same inclusive/exclusive choice as the POS.
@@ -645,6 +663,8 @@ export default function NewInvoicePage() {
               : 'manual') as 'product' | 'manual',
           }
         }),
+        // Free goods from offers: ₹0 lines that still leave stock.
+        ...rewardLines(schemeResult, productName)],
         // Only used for the offline optimistic copy; the server recomputes everything.
         seller_gstin: sellerDetails?.gst_number ?? null,
         customer_gstin: selectedCustomer.gst_number ?? null,
@@ -664,7 +684,9 @@ export default function NewInvoicePage() {
       // Surface the real reason. The command raises named errors for a missing GSTIN
       // (42501), an unknown customer (P0002) and a rejected value (22023), all of which
       // are actionable — unlike a generic failure message.
-      toast.error(error?.message || 'Failed to save invoice')
+      const offerMessage = schemeErrorMessage(String(error?.message || ''))
+      if (offerMessage) offers.refresh()
+      toast.error(offerMessage || error?.message || 'Failed to save invoice')
     } finally {
       savingRef.current = false
       setLoading(false)
@@ -1105,10 +1127,15 @@ export default function NewInvoicePage() {
                   </TableBody>
                 </Table>
               </TableContainer>
+              <SchemeOffersPanel
+                result={schemeResult}
+                declined={offers.declinedList}
+                onToggle={offers.toggle}
+                productName={productName}
+              />
             </CardContent>
           </Card>
         </Grid>
-
         {/* Invoice Summary */}
         <Grid item xs={12} md={6} sx={{ ml: 'auto' }}>
           <Card>
@@ -1119,6 +1146,12 @@ export default function NewInvoicePage() {
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
                 Estimate — final tax computed on save
               </Typography>
+              {(preview.totals?.discount_amount ?? 0) > 0 && (
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
+                  <Typography color="success.main">Offer discount:</Typography>
+                  <Typography color="success.main">−₹{(preview.totals?.discount_amount ?? 0).toFixed(2)}</Typography>
+                </Box>
+              )}
               <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
                 <Typography>Taxable value:</Typography>
                 <Typography>₹{(totals?.subtotal || 0).toFixed(2)}</Typography>
