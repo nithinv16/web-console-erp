@@ -304,10 +304,11 @@ const nextConfig = {
       { source: '/finance/bank-reconciliation', destination: '/erp/accounting/payments', permanent: false },
       { source: '/settings/tax', destination: '/erp/settings', permanent: false },
       { source: '/settings/encryption', destination: '/settings', permanent: false },
-      // Modules with no tables in the live database (price lists, schemes, BOM,
-      // production, quality, assets, documents). They are not in any menu; a typed or
-      // old URL lands on the working screen instead of a page that only errors.
-      { source: '/pricing/:path+', destination: '/erp/inventory/products', permanent: false },
+      // Old pricing URLs: price lists live at /erp/sales/price-lists.
+      { source: '/pricing/:path+', destination: '/erp/sales/price-lists', permanent: false },
+      // Modules with no tables in the live database (schemes, BOM, production,
+      // quality, assets, documents). They are not in any menu; a typed or old URL
+      // lands on the working screen instead of a page that only errors.
       { source: '/manufacturing/:path*', destination: '/erp', permanent: false },
       { source: '/erp/manufacturing/:path*', destination: '/erp', permanent: false },
       { source: '/erp/quality/:path*', destination: '/erp', permanent: false },

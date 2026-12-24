@@ -106,6 +106,10 @@ export interface POSCartItem {
   taxInclusive: boolean;
   /** Stock on hand when the product was added, for an at-a-glance warning. */
   stockAvailable?: number | null;
+  /** The product's catalogue price; `rate` is the price-list rate for this customer and quantity. */
+  catalogueRate?: number;
+  /** Where `rate` came from: 'catalogue' or a price list ('customer' | 'group' | 'everyone'). */
+  rateSource?: string;
   /** Line total including tax. Derived, never set by hand. */
   amount: number;
 }
@@ -336,6 +340,8 @@ export class POSInterfaceService {
               unit: product.unit ?? null,
               quantity,
               rate: Number(product.price ?? 0),
+              catalogueRate: Number(product.price ?? 0),
+              rateSource: 'catalogue',
               discount: 0,
               taxRate: Number(product.tax_rate ?? 0),
               taxInclusive: Boolean(product.tax_inclusive),
@@ -385,6 +391,25 @@ export class POSInterfaceService {
       ),
       tax
     );
+  }
+
+  /**
+   * Set each line's rate from the customer's price lists (quantity slabs included).
+   * Returns the SAME cart when nothing changes, so it is safe to call from an effect.
+   */
+  applyPrices(
+    cart: POSCart,
+    priceFor: (productId: string, quantity: number, cataloguePrice: number) => { price: number; source: string },
+    tax: POSTaxContext = {}
+  ): POSCart {
+    let changed = false;
+    const items = cart.items.map((item) => {
+      const r = priceFor(item.productId, item.quantity, item.catalogueRate ?? item.rate);
+      if (r.price === item.rate && r.source === item.rateSource) return item;
+      changed = true;
+      return { ...item, rate: r.price, rateSource: r.source };
+    });
+    return changed ? this.recalculateCart(items, tax) : cart;
   }
 
   /**

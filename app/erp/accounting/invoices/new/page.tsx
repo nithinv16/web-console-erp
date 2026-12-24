@@ -50,6 +50,8 @@ import { createInvoice } from '@/lib/repositories/invoices-repository'
 import { fetchProductsOnline, getCachedProducts } from '@/lib/repositories/products-repository'
 import { localDate } from '@/lib/services/print-document'
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst'
+import { useCustomerPrices } from '@/hooks/useCustomerPrices'
+import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve'
 import {
   computeInvoiceTotals,
   isInterstateSupply,
@@ -80,6 +82,8 @@ interface InvoiceItem {
    * Each line can be changed on its own, so one bill can mix both.
    */
   taxInclusive?: boolean
+  /** The price was filled in (catalogue / price list): it follows customer and quantity until edited. */
+  autoPrice?: boolean
 }
 
 /** The fields of the seller's products that a sales line needs. */
@@ -263,6 +267,27 @@ export default function NewInvoicePage() {
   /** Whether this line's price contains GST (the line's own setting, else the bill default). */
   const inclusiveOf = (item: InvoiceItem) => item.taxInclusive ?? pricesIncludeGst
 
+  // Price lists: the selected customer's rates (no customer = lists for everyone).
+  const rates = useCustomerPrices(user?.id || '', selectedCustomer?.id ?? null)
+  const catalogue = (productId: string) => Number(products.find((p) => p.id === productId)?.price) || 0
+  const lineRate = (item: InvoiceItem, qty = item.quantity) =>
+    rates.priceFor(item.productId as string, Number(qty) || 1, catalogue(item.productId as string))
+  useEffect(() => {
+    if (!rates.enabled) return
+    setItems((current) => {
+      let changed = false
+      const next = current.map((item) => {
+        if (!item.autoPrice || !item.productId) return item
+        const price = lineRate(item).price
+        if (price === item.unitPrice) return item
+        changed = true
+        return { ...item, unitPrice: price, total: item.quantity * price * (1 + item.taxRate / 100) }
+      })
+      return changed ? next : current
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rates.version, products.length])
+
   const selectProduct = (id: string, product: ProductOption | string | null) => {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item
@@ -278,7 +303,8 @@ export default function NewInvoicePage() {
         ...item,
         productId: product.id,
         description: product.name,
-        unitPrice: product.price,
+        unitPrice: rates.priceFor(product.id, Number(item.quantity) || 1, Number(product.price) || 0).price,
+        autoPrice: true,
         hsnCode: product.hsn_code,
         unit: product.unit,
         taxRate: rate,
@@ -312,7 +338,12 @@ export default function NewInvoicePage() {
     setItems(items.map(item => {
       if (item.id === id) {
         const updatedItem = { ...item, [field]: value }
-        
+        // A typed price stays; a filled-in one follows quantity slabs.
+        if (field === 'unitPrice') updatedItem.autoPrice = false
+        if (field === 'quantity' && updatedItem.autoPrice && updatedItem.productId) {
+          updatedItem.unitPrice = lineRate(updatedItem, value).price
+        }
+
         // Update tax rates when tax rate changes
         if (field === 'taxRate') {
           updatedItem.cgst = value / 2
@@ -998,6 +1029,16 @@ export default function NewInvoicePage() {
                             onChange={(e) => updateItem(item.id, 'unitPrice', Number(e.target.value))}
                             sx={{ width: 90 }}
                           />
+                          {item.autoPrice && item.productId && (() => {
+                            const r = lineRate(item)
+                            if (r.source === 'catalogue' && !r.nextSlab) return null
+                            return (
+                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'right', lineHeight: 1.3 }}>
+                                {r.source !== 'catalogue' ? SOURCE_LABEL[r.source] : ''}
+                                {r.nextSlab ? `${r.source !== 'catalogue' ? ' · ' : ''}₹${r.nextSlab.price} from ${r.nextSlab.minQuantity}` : ''}
+                              </Typography>
+                            )
+                          })()}
                           <FormControlLabel
                             sx={{ display: 'flex', justifyContent: 'flex-end', mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
                             control={

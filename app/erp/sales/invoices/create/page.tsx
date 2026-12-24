@@ -67,6 +67,8 @@ import { toast } from 'react-hot-toast';
 import PageShell from '@/components/erp/PageShell';
 import { amountInWords } from '@/lib/services/pdf/amount-in-words';
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst';
+import { useCustomerPrices } from '@/hooks/useCustomerPrices';
+import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 import { fetchAllRows } from '@/lib/utils/fetch-all';
 import { localDate } from '@/lib/services/print-document';
 
@@ -112,6 +114,8 @@ interface InvoiceItem {
     total_amount: number;
     /** Price contains GST. Products: the product's setting; typed lines: the bill switch. */
     tax_inclusive?: boolean;
+    /** The price was filled in (catalogue / price list): it follows customer and quantity until edited. */
+    auto_price?: boolean;
 }
 
 interface InvoiceData {
@@ -533,12 +537,35 @@ function CreateInvoicePageContent() {
         }));
     };
 
+    // Price lists: the selected customer's rates (no customer = lists for everyone).
+    const rates = useCustomerPrices(user?.id || '', selectedCustomer?.id ?? null);
+    const catalogue = (productId: string) => Number(products.find((p) => p.id === productId)?.price) || 0;
+    const lineRate = (item: InvoiceItem, qty = item.quantity) =>
+        rates.priceFor(item.product_id as string, Number(qty) || 1, catalogue(item.product_id as string));
+    useEffect(() => {
+        if (!rates.enabled) return;
+        setInvoice(prev => {
+            let changed = false;
+            const items = prev.items.map(item => {
+                if (!item.auto_price || !item.product_id) return item;
+                const price = lineRate(item).price;
+                if (price === item.unit_price) return item;
+                changed = true;
+                return priceLine({ ...item, unit_price: price }, item.tax_inclusive ?? pricesIncludeGst);
+            });
+            return changed ? { ...prev, items } : prev;
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [rates.version, products.length]);
     const updateItem = (itemId: string, field: keyof InvoiceItem, value: any) => {
         setInvoice(prev => ({
             ...prev,
             items: prev.items.map(item => {
                 if (item.id !== itemId) return item;
                 const next = { ...item, [field]: value };
+                // A typed price stays; a filled-in one follows quantity slabs.
+                if (field === 'unit_price') next.auto_price = false;
+                if (field === 'quantity' && next.auto_price && next.product_id) next.unit_price = lineRate(next, value).price;
                 return priceLine(next, next.tax_inclusive ?? pricesIncludeGst);
             }),
         }));
@@ -556,7 +583,8 @@ function CreateInvoicePageContent() {
                     description: product.name,
                     hsn_code: product.hsn_code || '',
                     unit: product.unit || 'Nos',
-                    unit_price: product.price,
+                    unit_price: rates.priceFor(product.id, Number(item.quantity) || 1, Number(product.price) || 0).price,
+                    auto_price: true,
                     tax_rate: product.tax_rate ?? 18,
                     tax_inclusive: product.tax_inclusive,
                 };
@@ -1130,6 +1158,16 @@ function CreateInvoicePageContent() {
                                             </TableCell>
                                             <TableCell align="right">
                                                 <TextField type="number" value={item.unit_price} onChange={(e) => updateItem(item.id, 'unit_price', Number(e.target.value))} variant="standard" fullWidth inputProps={{ style: { textAlign: 'right' } }} InputProps={{ disableUnderline: true }} />
+                                                {item.auto_price && item.product_id && (() => {
+                                                    const r = lineRate(item);
+                                                    if (r.source === 'catalogue' && !r.nextSlab) return null;
+                                                    return (
+                                                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'right', lineHeight: 1.3 }}>
+                                                            {r.source !== 'catalogue' ? SOURCE_LABEL[r.source] : ''}
+                                                            {r.nextSlab ? `${r.source !== 'catalogue' ? ' · ' : ''}₹${r.nextSlab.price} from ${r.nextSlab.minQuantity}` : ''}
+                                                        </Typography>
+                                                    );
+                                                })()}
                                                 <FormControlLabel
                                                     sx={{ display: 'flex', justifyContent: 'flex-end', mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
                                                     control={<Checkbox size="small" checked={item.tax_inclusive ?? pricesIncludeGst} onChange={(e) => updateItem(item.id, 'tax_inclusive', e.target.checked)} />}

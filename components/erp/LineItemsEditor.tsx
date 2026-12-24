@@ -8,7 +8,7 @@
  * when the document is saved (erp_resolve_lines), so what is stored never depends on
  * this arithmetic.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Autocomplete,
   Box,
@@ -26,6 +26,8 @@ import {
 } from '@mui/material';
 import { Add, Delete } from '@mui/icons-material';
 import { fetchProductsOnline } from '@/lib/repositories/products-repository';
+import { useCustomerPrices } from '@/hooks/useCustomerPrices';
+import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 
 export interface EditableLine {
   key: string;
@@ -41,6 +43,12 @@ export interface EditableLine {
    * picked; undefined on a typed line, which then follows the document's switch.
    */
   tax_inclusive?: boolean;
+  /**
+   * The rate was filled in from the catalogue / price lists (not typed), so it follows
+   * the customer and quantity until someone edits it. Saved lines load as FALSE: a
+   * document keeps the price it was made with.
+   */
+  auto_price?: boolean;
 }
 
 export const emptyLine = (): EditableLine => ({
@@ -117,6 +125,7 @@ export default function LineItemsEditor({
   readOnly = false,
   priceLabel,
   pricesIncludeTax,
+  customerId,
 }: {
   sellerId: string;
   lines: EditableLine[];
@@ -129,8 +138,35 @@ export default function LineItemsEditor({
    * changed). Undefined for purchase orders, whose prices are before GST.
    */
   pricesIncludeTax?: boolean;
+  /**
+   * Selling documents: the customer whose price-list rates fill product lines (null =
+   * no customer: lists for everyone). Undefined turns price lists off (purchases).
+   */
+  customerId?: string | null;
 }) {
   const [products, setProducts] = useState<any[]>([]);
+  const rates = useCustomerPrices(sellerId, customerId);
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const rateOf = (productId: string, qty: string) => {
+    const p = productById.get(productId);
+    return rates.priceFor(productId, Number(qty) || 1, Number(p?.price) || 0);
+  };
+  // New rates (customer changed, lists loaded): refresh every line whose price was filled in.
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  useEffect(() => {
+    if (!rates.enabled || readOnly || products.length === 0) return;
+    let changed = false;
+    const next = linesRef.current.map((l) => {
+      if (!l.auto_price || !l.product_id || !productById.has(l.product_id)) return l;
+      const price = String(rateOf(l.product_id, l.quantity).price);
+      if (price === l.unit_price) return l;
+      changed = true;
+      return { ...l, unit_price: price };
+    });
+    if (changed) onChange(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rates.version, products.length]);
   useEffect(() => {
     if (!sellerId) return;
     fetchProductsOnline(sellerId).then(setProducts).catch(() => setProducts([]));
@@ -189,11 +225,13 @@ export default function LineItemsEditor({
                     value={l.product_id ? products.find((p) => p.id === l.product_id) || l.description : l.description}
                     onChange={(_, v: any) => {
                       if (v && typeof v === 'object') {
+                        const rate = rates.enabled ? rates.priceFor(v.id, Number(l.quantity) || 1, Number(v.price) || 0) : null;
                         update(l.key, {
                           product_id: v.id,
                           description: v.name,
                           unit: v.unit || '',
-                          unit_price: v.price != null ? String(v.price) : '',
+                          unit_price: rate ? String(rate.price) : v.price != null ? String(v.price) : '',
+                          auto_price: true,
                           tax_rate: v.tax_rate != null ? String(v.tax_rate) : '',
                           tax_inclusive: v.tax_inclusive !== false,
                         });
@@ -210,7 +248,12 @@ export default function LineItemsEditor({
               </TableCell>
               <TableCell>
                 <TextField size="small" type="number" value={l.quantity} disabled={readOnly}
-                  inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, { quantity: e.target.value })} />
+                  inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, {
+                    quantity: e.target.value,
+                    // A filled-in rate follows quantity slabs.
+                    ...(l.auto_price && l.product_id && rates.enabled && productById.has(l.product_id)
+                      ? { unit_price: String(rateOf(l.product_id, e.target.value).price) } : {}),
+                  })} />
               </TableCell>
               <TableCell>
                 <TextField size="small" value={l.unit} disabled={readOnly} onChange={(e) => update(l.key, { unit: e.target.value })} />
@@ -219,7 +262,17 @@ export default function LineItemsEditor({
                 <>
                   <TableCell>
                     <TextField size="small" type="number" value={l.unit_price} disabled={readOnly}
-                      inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, { unit_price: e.target.value })} />
+                      inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, { unit_price: e.target.value, auto_price: false })} />
+                    {rates.enabled && l.auto_price && l.product_id && productById.has(l.product_id) && (() => {
+                      const r = rateOf(l.product_id, l.quantity);
+                      if (r.source === 'catalogue' && !r.nextSlab) return null;
+                      return (
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.3 }}>
+                          {r.source !== 'catalogue' ? SOURCE_LABEL[r.source] : ''}
+                          {r.nextSlab ? `${r.source !== 'catalogue' ? ' · ' : ''}₹${r.nextSlab.price} from ${r.nextSlab.minQuantity}` : ''}
+                        </Typography>
+                      );
+                    })()}
                     {perLine && (
                       <FormControlLabel
                         sx={{ mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}

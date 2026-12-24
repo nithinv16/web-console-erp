@@ -75,6 +75,8 @@ import type {
 } from '@/lib/repositories/invoices-repository';
 import { InvoicePrintFormat, printInvoice } from '@/lib/services/invoice-print';
 import { newRequestId } from '@/lib/services/erp-rpc';
+import { useCustomerPrices } from '@/hooks/useCustomerPrices';
+import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 
 /** Units sold by measure, where a fractional quantity (1.25 kg) is normal. */
 const MEASURED_UNITS = new Set(['kg', 'kgs', 'g', 'gm', 'gms', 'gram', 'grams', 'l', 'ltr', 'litre', 'liter', 'ml', 'm', 'meter', 'metre', 'cm', 'ft']);
@@ -187,6 +189,17 @@ export default function POSPage() {
     loadCustomers();
   }, [loadCustomers]);
 
+  // Price lists: the chosen customer's rates (walk-in = lists for everyone), per quantity.
+  const rates = useCustomerPrices(sellerId || '', customer?.id ?? null);
+  useEffect(() => {
+    if (!rates.enabled) return;
+    setCart((current) =>
+      current.items.length === 0 ? current : posInterfaceService.applyPrices(current, rates.priceFor, taxContext)
+    );
+    // Reprice when the rates, a quantity or the lines change. applyPrices returns the same
+    // cart when nothing changes, so this does not loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rates.version, rates.priceFor, cart.items.map((i) => `${i.productId}:${i.quantity}`).join('|')]);
   // Keep totals in step with the tax context without rebuilding the cart.
   useEffect(() => {
     setCart((current) =>
@@ -658,7 +671,14 @@ export default function POSPage() {
                               </IconButton>
                             </Box>
                           </TableCell>
-                          <TableCell align="right">{money(item.rate)}</TableCell>
+                          <TableCell align="right">
+                            {money(item.rate)}
+                            {item.rateSource && item.rateSource !== 'catalogue' && (
+                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                {SOURCE_LABEL[item.rateSource as keyof typeof SOURCE_LABEL] ?? 'Price list'}
+                              </Typography>
+                            )}
+                          </TableCell>
                           <TableCell align="right">{money(item.amount)}</TableCell>
                           <TableCell align="center">
                             <IconButton

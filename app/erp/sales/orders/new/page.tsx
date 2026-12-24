@@ -49,6 +49,8 @@ import toast from 'react-hot-toast'
 import { newRequestId } from '@/lib/services/erp-rpc'
 import { localDate } from '@/lib/services/print-document'
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst'
+import { useCustomerPrices } from '@/hooks/useCustomerPrices'
+import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve'
 
 /** GST slabs offered for a line. Empty string = not set. */
 const GST_RATES = [0, 0.25, 3, 5, 12, 18, 28, 40]
@@ -69,6 +71,8 @@ interface OrderItem {
   taxRate: number | null
   /** Price contains GST: the product's own setting; typed lines follow the order switch. */
   taxInclusive?: boolean
+  /** The price was filled in (catalogue / price list), so it follows customer and quantity until edited. */
+  autoPrice?: boolean
 }
 
 function lineGross(item: OrderItem): number {
@@ -192,6 +196,26 @@ export default function NewSalesOrderPage() {
   const updateItem = (id: string, patch: Partial<OrderItem>) => {
     setItems(items.map(item => (item.id === id ? { ...item, ...patch } : item)))
   }
+  // Price lists: the customer's rates (walk-in = lists for everyone) fill product lines.
+  const rates = useCustomerPrices(user?.id || '', walkIn ? null : customerId)
+  const productPrice = (productId: string) => Number(products.find((p) => p.id === productId)?.price) || 0
+  const rateOf = (item: OrderItem, qty = item.quantity) =>
+    rates.priceFor(item.productId as string, parseFloat(qty) || 1, productPrice(item.productId as string))
+  useEffect(() => {
+    if (!rates.enabled) return
+    setItems((current) => {
+      let changed = false
+      const next = current.map((item) => {
+        if (!item.autoPrice || !item.productId) return item
+        const price = String(rateOf(item).price)
+        if (price === item.unitPrice) return item
+        changed = true
+        return { ...item, unitPrice: price }
+      })
+      return changed ? next : current
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rates.version, products.length])
 
   // Choosing a product fills the name and, when the line has no price yet, the product's
   // price. A price the user already typed is left alone. Clearing the field or typing a
@@ -202,11 +226,14 @@ export default function NewSalesOrderPage() {
       return
     }
     const item = items.find((i) => i.id === id)
-    const price = product.price != null ? String(product.price) : ''
+    const keepTyped = !!item && item.unitPrice.trim() !== '' && !item.autoPrice
+    const rate = rates.priceFor(product.id, parseFloat(item?.quantity || '1') || 1, Number(product.price) || 0)
+    const price = product.price != null || rate.source !== 'catalogue' ? String(rate.price) : ''
     updateItem(id, {
       productId: product.id,
       productName: product.name,
-      unitPrice: item && item.unitPrice.trim() !== '' ? item.unitPrice : price,
+      unitPrice: keepTyped ? item!.unitPrice : price,
+      autoPrice: !keepTyped,
       taxRate: (product as any).tax_rate != null ? Number((product as any).tax_rate) : null,
       taxInclusive: (product as any).tax_inclusive !== false,
     })
@@ -521,7 +548,10 @@ export default function NewSalesOrderPage() {
                             type="number"
                             inputProps={{ min: 0, step: 'any' }}
                             value={item.quantity}
-                            onChange={(e) => updateItem(item.id, { quantity: e.target.value })}
+                            onChange={(e) => updateItem(item.id, {
+                              quantity: e.target.value,
+                              ...(item.autoPrice && item.productId ? { unitPrice: String(rateOf(item, e.target.value).price) } : {}),
+                            })}
                             placeholder="0"
                             sx={{ width: 90 }}
                           />
@@ -532,10 +562,20 @@ export default function NewSalesOrderPage() {
                             type="number"
                             inputProps={{ min: 0, step: 'any' }}
                             value={item.unitPrice}
-                            onChange={(e) => updateItem(item.id, { unitPrice: e.target.value })}
+                            onChange={(e) => updateItem(item.id, { unitPrice: e.target.value, autoPrice: false })}
                             placeholder="0.00"
                             sx={{ width: 110 }}
                           />
+                          {item.autoPrice && item.productId && (() => {
+                            const r = rateOf(item)
+                            if (r.source === 'catalogue' && !r.nextSlab) return null
+                            return (
+                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textAlign: 'right', lineHeight: 1.3 }}>
+                                {r.source !== 'catalogue' ? SOURCE_LABEL[r.source] : ''}
+                                {r.nextSlab ? `${r.source !== 'catalogue' ? ' · ' : ''}₹${r.nextSlab.price} from ${r.nextSlab.minQuantity}` : ''}
+                              </Typography>
+                            )
+                          })()}
                           <FormControlLabel
                             sx={{ display: 'flex', justifyContent: 'flex-end', mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
                             control={

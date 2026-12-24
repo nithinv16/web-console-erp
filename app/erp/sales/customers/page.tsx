@@ -36,7 +36,8 @@ import {
   Divider,
   Avatar,
   LinearProgress,
-  Tooltip
+  Tooltip,
+  Autocomplete
 } from '@mui/material'
 import {
   Add,
@@ -67,6 +68,7 @@ import { useRouter } from 'next/navigation'
 import { useAuth } from '@/contexts/AuthContext'
 import { UnifiedERPDataService } from '@/lib/services/erp/unified-erp-data'
 import MobileTableWrapper from '@/components/common/MobileResponsive'
+import { listCustomerGroups, setCustomerGroups } from '@/lib/repositories/price-lists'
 
 // Customer interface - using real data from profiles who've placed orders
 interface Customer {
@@ -84,6 +86,8 @@ interface Customer {
   total_orders: number
   total_spent: number
   last_order_date?: string
+  /** Customer groups (customers.tags): price lists can target a group. */
+  tags: string[]
 }
 
 interface CustomerFilters {
@@ -105,6 +109,10 @@ export default function CustomersPage() {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null)
   const [actionMenuAnchor, setActionMenuAnchor] = useState<null | HTMLElement>(null)
   const [viewDialogOpen, setViewDialogOpen] = useState(false)
+  const [allGroups, setAllGroups] = useState<string[]>([])
+  const [groupDraft, setGroupDraft] = useState<string[]>([])
+  const [groupSaving, setGroupSaving] = useState(false)
+  const [groupError, setGroupError] = useState<string | null>(null)
 
   const supabase = createClient()
   const router = useRouter()
@@ -139,7 +147,7 @@ export default function CustomersPage() {
 
       let query = supabase
         .from('customers')
-        .select('id, business_name, owner_name, phone_number, email, address, location_address, customer_type, status, retailer_profile_id, gst_number, created_at', { count: 'exact' })
+        .select('id, business_name, owner_name, phone_number, email, address, location_address, customer_type, status, retailer_profile_id, gst_number, tags, created_at', { count: 'exact' })
         .eq('seller_id', sellerId)
       if (filters.search) {
         const safeSearch = sanitizePostgRestFilterValue(filters.search)
@@ -213,6 +221,7 @@ export default function CustomersPage() {
           total_orders: st.total_orders,
           total_spent: st.total_spent,
           last_order_date: st.last_order_date,
+          tags: Array.isArray(r.tags) ? r.tags : [],
         }
       }))
     } catch (err) {
@@ -261,8 +270,27 @@ export default function CustomersPage() {
 
   const handleViewCustomer = (customer: Customer) => {
     setSelectedCustomer(customer)
+    setGroupDraft(customer.tags)
+    setGroupError(null)
+    if (user?.id) listCustomerGroups(user.id).then(setAllGroups).catch(() => setAllGroups([]))
     setViewDialogOpen(true)
     setActionMenuAnchor(null)
+  }
+
+  const saveGroups = async () => {
+    if (!user?.id || !selectedCustomer) return
+    setGroupSaving(true)
+    setGroupError(null)
+    try {
+      const tags = await setCustomerGroups(user.id, selectedCustomer.id, groupDraft)
+      setSelectedCustomer({ ...selectedCustomer, tags })
+      setGroupDraft(tags)
+      setCustomers((cs) => cs.map((c) => (c.id === selectedCustomer.id ? { ...c, tags } : c)))
+    } catch (e: any) {
+      setGroupError(e?.message || 'Could not save the groups')
+    } finally {
+      setGroupSaving(false)
+    }
   }
 
   const handleMenuOpen = (event: React.MouseEvent<HTMLElement>, customer: Customer) => {
@@ -458,6 +486,11 @@ export default function CustomersPage() {
                                 {customer.owner_name}
                               </Typography>
                             )}
+                            {customer.tags.length > 0 && (
+                              <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }}>
+                                {customer.tags.map((t) => <Chip key={t} label={t} size="small" variant="outlined" />)}
+                              </Box>
+                            )}
                           </Box>
                         </Box>
                       </TableCell>
@@ -637,6 +670,32 @@ export default function CustomersPage() {
                   <Typography variant="body1">{selectedCustomer.address}</Typography>
                 </Grid>
               )}
+
+              <Grid item xs={12}>
+                <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
+                  Groups (price lists can give a group its own rates, e.g. an area)
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                  <Autocomplete
+                    multiple
+                    freeSolo
+                    fullWidth
+                    size="small"
+                    options={allGroups}
+                    value={groupDraft}
+                    onChange={(_, v) => setGroupDraft(Array.from(new Set(v.map((g) => String(g).trim()).filter(Boolean))))}
+                    renderInput={(params) => <TextField {...params} placeholder="Type a group and press Enter" />}
+                  />
+                  <Button
+                    variant="outlined"
+                    disabled={groupSaving || JSON.stringify(groupDraft) === JSON.stringify(selectedCustomer.tags)}
+                    onClick={saveGroups}
+                  >
+                    {groupSaving ? 'Saving…' : 'Save groups'}
+                  </Button>
+                </Box>
+                {groupError && <Alert severity="error" sx={{ mt: 1 }}>{groupError}</Alert>}
+              </Grid>
 
               <Grid item xs={12}>
                 <Divider sx={{ my: 1 }} />

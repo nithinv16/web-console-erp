@@ -199,7 +199,7 @@ export default function QuotationForm({ id }: { id?: string }) {
             control={<Switch checked={pricesIncludeGst} disabled={!editable} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
             label={pricesIncludeGst ? 'Typed lines: prices include GST' : 'Typed lines: GST added on top'}
           />
-          <LineItemsEditor sellerId={sellerId} lines={lines} onChange={setLines} readOnly={!editable} pricesIncludeTax={pricesIncludeGst} />
+          <LineItemsEditor sellerId={sellerId} lines={lines} onChange={setLines} readOnly={!editable} pricesIncludeTax={pricesIncludeGst} customerId={customerId} />
         </CardContent>
       </Card>
       <Card sx={{ mb: 2 }}>
