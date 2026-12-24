@@ -5,9 +5,9 @@
  *
  * Sources: sales invoices and credit notes (credit notes carry negative amounts),
  * delivered DukaaOn app orders that were not invoiced, expenses, payroll, received
- * purchase orders and customer payments. Cost of goods sold is estimated at each
- * product's current average stock cost, because cost at the moment of each sale is not
- * recorded; the page says so.
+ * purchase orders and customer payments. Cost of goods sold uses the cost recorded on
+ * each sale's stock movement at the time of the sale (from 24 Dec 2026); older sales
+ * without one fall back to the product's current average stock cost; the page says so.
  */
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -19,7 +19,8 @@ import { Download } from '@mui/icons-material'
 import PageShell from '@/components/erp/PageShell'
 import { useAuth } from '@/contexts/AuthContext'
 import { createClient } from '@/lib/supabase'
-import { weightedAverageCosts } from '@/lib/services/inventory-cost'
+import { recordedUnitCosts, weightedAverageCosts } from '@/lib/services/inventory-cost'
+import { fetchAllRows } from '@/lib/utils/fetch-all'
 
 const money = (n: number) => `${Number(n) < 0 ? '−' : ''}₹${Math.abs(Number(n || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -59,20 +60,37 @@ export default function FinancialReportsPage() {
       setError(null)
       try {
         const db = createClient() as any
+        // Every read is paged: one PostgREST response stops at 1,000 rows.
+        const all = (build: () => any) => fetchAllRows(build)
         const [inv, invAll, orders, exp, pay, payroll, pos, stock] = await Promise.all([
-          db.from('invoices').select('id, invoice_type, status, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, source_order_id, reverses_invoice_id, items:invoice_items(product_id, quantity)')
-            .eq('seller_id', sellerId).not('status', 'in', '(draft,cancelled)').gte('invoice_date', from).lte('invoice_date', to),
-          db.from('invoices').select('id, invoice_number, invoice_date, due_date, balance_amount, reverses_invoice_id, customer:customers(business_name)')
-            .eq('seller_id', sellerId).eq('invoice_type', 'sales').not('status', 'in', '(draft,cancelled)').is('reverses_invoice_id', null).gt('balance_amount', 0),
-          db.from('orders').select('id, status, total_amount, items, actual_delivery_date, updated_at, created_at').eq('seller_id', sellerId).eq('status', 'delivered'),
-          db.from('expenses').select('amount, tax_amount, category').eq('seller_id', sellerId).gte('expense_date', from).lte('expense_date', to),
-          db.from('payments').select('amount, payment_method, payment_type').eq('seller_id', sellerId).neq('status', 'cancelled').gte('payment_date', from).lte('payment_date', to),
-          db.from('payroll_records').select('gross_pay, status, period_month').eq('seller_id', sellerId).in('status', ['approved', 'paid']).gte('period_month', from.slice(0, 8) + '01').lte('period_month', to),
-          db.from('purchase_orders').select('subtotal, tax_amount, total_amount, status, received_at').eq('seller_id', sellerId).in('status', ['received', 'partially_received']),
-          db.from('inventory_stock').select('product_id, average_cost, quantity').eq('seller_id', sellerId),
+          all(() => db.from('invoices').select('id, invoice_type, status, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_amount, source_order_id, reverses_invoice_id, items:invoice_items(product_id, quantity)')
+            .eq('seller_id', sellerId).not('status', 'in', '(draft,cancelled)').gte('invoice_date', from).lte('invoice_date', to).order('id')),
+          all(() => db.from('invoices').select('id, invoice_number, invoice_date, due_date, balance_amount, reverses_invoice_id, customer:customers(business_name)')
+            .eq('seller_id', sellerId).eq('invoice_type', 'sales').not('status', 'in', '(draft,cancelled)').is('reverses_invoice_id', null).gt('balance_amount', 0).order('id')),
+          all(() => db.from('orders').select('id, status, total_amount, items, actual_delivery_date, updated_at, created_at').eq('seller_id', sellerId).eq('status', 'delivered').order('id')),
+          all(() => db.from('expenses').select('amount, tax_amount, category').eq('seller_id', sellerId).gte('expense_date', from).lte('expense_date', to).order('id')),
+          all(() => db.from('payments').select('amount, payment_method, payment_type').eq('seller_id', sellerId).neq('status', 'cancelled').gte('payment_date', from).lte('payment_date', to).order('id')),
+          all(() => db.from('payroll_records').select('gross_pay, status, period_month').eq('seller_id', sellerId).in('status', ['approved', 'paid']).gte('period_month', from.slice(0, 8) + '01').lte('period_month', to).order('id')),
+          all(() => db.from('purchase_orders').select('subtotal, tax_amount, total_amount, status, received_at').eq('seller_id', sellerId).in('status', ['received', 'partially_received']).order('id')),
+          all(() => db.from('inventory_stock').select('product_id, average_cost, quantity').eq('seller_id', sellerId).order('id')),
         ])
-        for (const r of [inv, invAll, orders, exp, pay, payroll, pos, stock]) if (r.error) throw r.error
-        if (!cancelled) setData({ inv: inv.data, invAll: invAll.data, orders: orders.data, exp: exp.data, pay: pay.data, payroll: payroll.data, pos: pos.data, stock: stock.data })
+        // Cost recorded on each sale's own stock movements (invoice lines, delivered app
+        // orders, and the invoices that credit notes reverse), so a past sale keeps its
+        // profit when the average cost later changes.
+        const refIds = Array.from(new Set([
+          ...inv.map((i: any) => i.source_order_id || i.id),
+          ...inv.map((i: any) => i.reverses_invoice_id).filter(Boolean),
+          ...orders.map((o: any) => o.id),
+        ]))
+        const moves: any[] = []
+        for (let i = 0; i < refIds.length; i += 150) {
+          const chunk = refIds.slice(i, i + 150)
+          moves.push(...await all(() => db.from('inventory_transactions')
+            .select('reference_id, product_id, quantity, unit_cost')
+            .eq('seller_id', sellerId).eq('transaction_type', 'out').in('reference_type', ['invoice', 'order'])
+            .in('reference_id', chunk).order('id')))
+        }
+        if (!cancelled) setData({ inv, invAll, orders, exp, pay, payroll, pos, stock, moves })
       } catch (e: any) {
         if (!cancelled) setError(e.message || 'Could not load the reports')
       } finally {
@@ -91,16 +109,21 @@ export default function FinancialReportsPage() {
     const appOrders = (data.orders || [])
       .filter((o: any) => !invoicedOrders.has(o.id) && inRange(o.actual_delivery_date || o.updated_at || o.created_at))
     const appSales = appOrders.reduce((s: number, o: any) => s + Number(o.total_amount || 0), 0)
-    // COGS estimate: net quantity sold on invoices x current average cost. A product can
-    // sit in several warehouses at different costs, so its cost is the quantity-weighted
-    // average over its warehouse rows (a plain mean when none has stock left). Taking the
-    // last row read made profit depend on the order the rows arrived in.
+    // Fallback for sales with no recorded cost: current average cost, quantity-weighted
+    // over the product's warehouse rows (a plain mean when none has stock left).
     const avgCost = weightedAverageCosts(data.stock || [])
+    // Unit cost at sale, per (sale reference, product), from the recorded movements.
+    const saleCost = recordedUnitCosts(data.moves || [])
+    const costOf = (ref: string | null | undefined, productId: string): number | undefined =>
+      (ref ? saleCost.get(`${ref}|${productId}`) : undefined) ?? avgCost.get(productId)
     let cogs = 0
     let cogsUnpriced = 0
     for (const i of sales) for (const it of i.items || []) {
       if (!it.product_id) continue
-      const c = avgCost.get(it.product_id)
+      // A credit note is costed like the invoice it reverses; an invoice made from an app
+      // order like the order's delivery movement.
+      const ref = i.reverses_invoice_id || i.source_order_id || i.id
+      const c = costOf(ref, it.product_id)
       if (c == null) { cogsUnpriced++; continue }
       cogs += Number(it.quantity) * c // credit-note lines carry negative quantities
     }
@@ -108,7 +131,7 @@ export default function FinancialReportsPage() {
     // in by the retailer, product_id null) have no cost, so gross profit on them is overstated.
     let appUncosted = 0
     for (const o of appOrders) for (const it of (Array.isArray(o.items) ? o.items : [])) {
-      const c = it?.product_id ? avgCost.get(it.product_id) : undefined
+      const c = it?.product_id ? costOf(o.id, it.product_id) : undefined
       if (c == null) { appUncosted += Number(it?.price || 0) * Number(it?.quantity || 0); continue }
       cogs += Number(it.quantity || 0) * c
     }
@@ -154,7 +177,7 @@ export default function FinancialReportsPage() {
     if (!r) return
     const rows: Array<[string, number]> = [
       ['Sales (taxable value, net of credit notes)', r.salesTaxable], ['DukaaOn app sales not invoiced', r.appSales],
-      ['Revenue', r.revenue], ['Cost of goods sold (estimated)', r.cogs], ['Gross profit', r.grossProfit],
+      ['Revenue', r.revenue], ['Cost of goods sold', r.cogs], ['Gross profit', r.grossProfit],
       ...r.byCategory.map(([k, v]) => [`Expense: ${k}`, v] as [string, number]), ['Payroll (gross)', r.payroll], ['Net profit', r.netProfit],
       ['Output GST', r.outputGst], ['Input GST (purchases + expenses)', r.inputGst], ['Net GST (indicative)', r.outputGst - r.inputGst],
     ]
@@ -207,7 +230,7 @@ export default function FinancialReportsPage() {
                     {line('Sales (taxable value, net of returns)', r.salesTaxable)}
                     {r.appSales > 0 && line('DukaaOn app orders delivered, not invoiced', r.appSales)}
                     {line('Revenue', r.revenue, { bold: true })}
-                    {line('Cost of goods sold (estimated)', r.cogs, { neg: true })}
+                    {line('Cost of goods sold', r.cogs, { neg: true })}
                     {line('Gross profit', r.grossProfit, { bold: true })}
                     {r.byCategory.map(([k, v]) => <TableRow key={k}><TableCell sx={{ pl: 4, color: 'text.secondary' }}>{k}</TableCell><TableCell align="right">({money(v)})</TableCell></TableRow>)}
                     {line('Expenses (excl. GST)', r.expenses, { neg: true })}
@@ -216,7 +239,7 @@ export default function FinancialReportsPage() {
                   </TableBody>
                 </Table>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-                  Cost of goods sold uses each product&apos;s current average stock cost{r.cogsUnpriced ? `; ${r.cogsUnpriced} line(s) had no cost yet and count as zero` : ''}. Purchases received in this period: {money(r.purchases)}.
+                  Cost of goods sold uses the cost at the time of each sale; sales recorded before costs were kept use the product&apos;s current average cost{r.cogsUnpriced ? `; ${r.cogsUnpriced} line(s) had no cost and count as zero` : ''}. Purchases received in this period: {money(r.purchases)}.
                 </Typography>
                 {r.appSales > 0 && (
                   <Alert severity="info" sx={{ mt: 1 }}>

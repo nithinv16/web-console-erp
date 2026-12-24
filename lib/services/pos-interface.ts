@@ -441,9 +441,11 @@ export class POSInterfaceService {
   /**
    * Cart lines for the RPC.
    *
-   * `tax_inclusive` is sent as null unless the operator explicitly overrode it for the
-   * bill, so the server inherits products.tax_inclusive from the authoritative row
-   * instead of whatever (possibly stale, offline-cached) flag the cart holds.
+   * `tax_inclusive` is sent explicitly for every line: the bill-level override when the
+   * operator set one, else the flag the cart was priced with. The customer is charged
+   * the total they were shown, and the offline copy, the queued command and the saved
+   * invoice all agree even when the product is missing from the offline cache (sending
+   * null made the offline bill fall back to "GST on top": ₹118 became ₹139).
    */
   private toLines(cart: POSCart, tax: POSTaxContext = {}): InvoiceLineInput[] {
     return this.linesFrom(cart.items, tax, true);
@@ -452,7 +454,7 @@ export class POSInterfaceService {
   private linesFrom(
     items: POSCartItem[],
     tax: POSTaxContext = {},
-    forServer = false
+    _forServer = false
   ): InvoiceLineInput[] {
     // A bill-level override beats the per-product flag; with no override each line keeps
     // whatever the catalogue says, so a mixed cart stays correct.
@@ -468,7 +470,7 @@ export class POSInterfaceService {
       tax_rate: item.taxRate,
       hsn_code: item.hsnCode,
       unit: item.unit,
-      tax_inclusive: forced ?? (forServer ? null : item.taxInclusive),
+      tax_inclusive: forced ?? Boolean(item.taxInclusive),
       // The rate came off the product row, whether that row was read online or from the
       // offline cache. Recorded so a rate applied from a stale cache is auditable.
       tax_rate_source: 'product',

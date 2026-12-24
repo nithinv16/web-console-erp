@@ -13,6 +13,8 @@ import {
   Autocomplete,
   Box,
   Button,
+  Checkbox,
+  FormControlLabel,
   IconButton,
   Table,
   TableBody,
@@ -34,6 +36,11 @@ export interface EditableLine {
   unit_price: string;
   discount_percentage: string;
   tax_rate: string;
+  /**
+   * Quotations only: the line's price contains GST. Set from the product when one is
+   * picked; undefined on a typed line, which then follows the document's switch.
+   */
+  tax_inclusive?: boolean;
 }
 
 export const emptyLine = (): EditableLine => ({
@@ -57,12 +64,14 @@ export function lineFromRow(row: any): EditableLine {
     unit_price: row.unit_price != null ? String(row.unit_price) : '',
     discount_percentage: String(row.discount_percentage ?? 0),
     tax_rate: row.tax_rate != null ? String(row.tax_rate) : '',
+    tax_inclusive: typeof row.price_includes_tax === 'boolean' ? row.price_includes_tax : undefined,
   };
 }
 
 /**
  * Lines ready for the server: blank rows dropped, numbers parsed. `taxInclusive`, when
- * given, is sent on every line (quotations); omitted for purchase orders.
+ * given (quotations), is the default for lines without their own setting; omitted for
+ * purchase orders.
  */
 export function toDocLines(lines: EditableLine[], withPrices = true, taxInclusive?: boolean) {
   return lines
@@ -77,7 +86,7 @@ export function toDocLines(lines: EditableLine[], withPrices = true, taxInclusiv
             unit_price: l.unit_price === '' ? null : Number(l.unit_price),
             discount_percentage: Number(l.discount_percentage) || 0,
             tax_rate: l.tax_rate === '' ? null : Number(l.tax_rate),
-            ...(taxInclusive === undefined ? {} : { tax_inclusive: taxInclusive }),
+            ...(taxInclusive === undefined ? {} : { tax_inclusive: l.tax_inclusive ?? taxInclusive }),
           }
         : {}),
     }));
@@ -107,7 +116,7 @@ export default function LineItemsEditor({
   showPrices = true,
   readOnly = false,
   priceLabel,
-  pricesIncludeTax = false,
+  pricesIncludeTax,
 }: {
   sellerId: string;
   lines: EditableLine[];
@@ -115,7 +124,10 @@ export default function LineItemsEditor({
   showPrices?: boolean;
   readOnly?: boolean;
   priceLabel?: string;
-  /** Prices contain GST (quotations). Purchase orders leave this off. */
+  /**
+   * Quotations: default for typed lines (products use their own setting, each line can be
+   * changed). Undefined for purchase orders, whose prices are before GST.
+   */
   pricesIncludeTax?: boolean;
 }) {
   const [products, setProducts] = useState<any[]>([]);
@@ -126,19 +138,21 @@ export default function LineItemsEditor({
 
   const update = (key: string, patch: Partial<EditableLine>) =>
     onChange(lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
-
+  /** Whether a line's rate contains GST (quotations); always FALSE for purchase orders. */
+  const inclusiveOf = (l: EditableLine) => (pricesIncludeTax === undefined ? false : l.tax_inclusive ?? pricesIncludeTax);
   const totals = useMemo(
     () =>
       lines.reduce(
         (acc, l) => {
-          const p = preview(l, pricesIncludeTax);
+          const p = preview(l, inclusiveOf(l));
           return { taxable: acc.taxable + p.taxable, tax: acc.tax + p.tax, total: acc.total + p.total };
         },
         { taxable: 0, tax: 0, total: 0 }
       ),
     [lines, pricesIncludeTax]
   );
-  const label = priceLabel ?? (pricesIncludeTax ? 'Rate (incl. GST)' : 'Rate (excl. GST)');
+  const perLine = pricesIncludeTax !== undefined;
+  const label = priceLabel ?? (perLine ? 'Rate' : 'Rate (excl. GST)');
 
   return (
     <Box>
@@ -181,13 +195,14 @@ export default function LineItemsEditor({
                           unit: v.unit || '',
                           unit_price: v.price != null ? String(v.price) : '',
                           tax_rate: v.tax_rate != null ? String(v.tax_rate) : '',
+                          tax_inclusive: v.tax_inclusive !== false,
                         });
                       } else {
-                        update(l.key, { product_id: null, description: v || '' });
+                        update(l.key, { product_id: null, description: v || '', tax_inclusive: undefined });
                       }
                     }}
                     onInputChange={(_, v, reason) => {
-                      if (reason === 'input') update(l.key, { product_id: null, description: v });
+                      if (reason === 'input') update(l.key, { product_id: null, description: v, tax_inclusive: undefined });
                     }}
                     renderInput={(params) => <TextField {...params} placeholder="Product or description" />}
                   />
@@ -205,6 +220,13 @@ export default function LineItemsEditor({
                   <TableCell>
                     <TextField size="small" type="number" value={l.unit_price} disabled={readOnly}
                       inputProps={{ min: 0, step: 'any' }} onChange={(e) => update(l.key, { unit_price: e.target.value })} />
+                    {perLine && (
+                      <FormControlLabel
+                        sx={{ mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
+                        control={<Checkbox size="small" disabled={readOnly} checked={inclusiveOf(l)} onChange={(e) => update(l.key, { tax_inclusive: e.target.checked })} />}
+                        label="incl. GST"
+                      />
+                    )}
                   </TableCell>
                   <TableCell>
                     <TextField size="small" type="number" value={l.discount_percentage} disabled={readOnly}
@@ -214,8 +236,8 @@ export default function LineItemsEditor({
                     <TextField size="small" type="number" value={l.tax_rate} disabled={readOnly} placeholder="auto"
                       inputProps={{ min: 0, max: 40 }} onChange={(e) => update(l.key, { tax_rate: e.target.value })} />
                   </TableCell>
-                  <TableCell align="right">{money(preview(l, pricesIncludeTax).tax)}</TableCell>
-                  <TableCell align="right">{money(preview(l, pricesIncludeTax).total)}</TableCell>
+                  <TableCell align="right">{money(preview(l, inclusiveOf(l)).tax)}</TableCell>
+                  <TableCell align="right">{money(preview(l, inclusiveOf(l)).total)}</TableCell>
                 </>
               )}
               {!readOnly && (

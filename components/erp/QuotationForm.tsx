@@ -56,8 +56,8 @@ export default function QuotationForm({ id }: { id?: string }) {
       setNotes(q.notes || '');
       setTerms(q.terms_conditions || '');
       setLines((q.items || []).map(lineFromRow));
-      // Quotations saved before inclusive pricing have price_includes_tax FALSE.
-      setPricesIncludeGst((q.items || []).length === 0 || (q.items || []).every((i: any) => i.price_includes_tax === true));
+      // Each saved line carries its own price_includes_tax (lineFromRow); the switch is only
+      // the default for lines typed from now on.
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -139,7 +139,7 @@ export default function QuotationForm({ id }: { id?: string }) {
   return (
     <PageShell
       title={quotation ? `Quotation ${quotation.quotation_number}` : 'New quotation'}
-      subtitle={quotation ? undefined : pricesIncludeGst ? 'Prices include GST; the GST in each line is shown separately.' : 'Prices are before GST; GST is added per line.'}
+      subtitle={quotation ? undefined : 'Products use their own GST setting; tick "incl. GST" on a line to change it.'}
       backPath="/erp/sales/quotations"
       actions={
         quotation && (
@@ -197,7 +197,7 @@ export default function QuotationForm({ id }: { id?: string }) {
           <FormControlLabel
             sx={{ mb: 1 }}
             control={<Switch checked={pricesIncludeGst} disabled={!editable} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
-            label={pricesIncludeGst ? 'Prices include GST' : 'GST added on top of the price'}
+            label={pricesIncludeGst ? 'Typed lines: prices include GST' : 'Typed lines: GST added on top'}
           />
           <LineItemsEditor sellerId={sellerId} lines={lines} onChange={setLines} readOnly={!editable} pricesIncludeTax={pricesIncludeGst} />
         </CardContent>

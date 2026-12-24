@@ -22,6 +22,7 @@ import { createClient } from '@/lib/supabase';
 import { offlineStorage, STORES } from '@/lib/services/offline-storage';
 import { requestBackgroundSync } from '@/lib/services/background-sync';
 import { stateCodeFromGstin } from '@/lib/services/invoice-totals';
+import { fetchAllRows } from '@/lib/utils/fetch-all';
 
 const ENTITY = 'customers';
 const RPC = 'erp_upsert_customer';
@@ -126,14 +127,19 @@ function isOfflineLikeFailure(error: unknown): boolean {
 
 export async function fetchCustomersOnline(sellerId: string): Promise<CustomerRow[]> {
   const supabase = createClient();
-  const { data, error } = await supabase
-    .from('customers')
-    .select('*')
-    .eq('seller_id', sellerId)
-    .order('business_name', { ascending: true });
-
-  if (error) throw new CustomerCommandError(error);
-  return (data || []) as CustomerRow[];
+  // Paged: PostgREST caps one response at 1,000 rows.
+  try {
+    return await fetchAllRows<CustomerRow>(() =>
+      supabase
+        .from('customers')
+        .select('*')
+        .eq('seller_id', sellerId)
+        .order('business_name', { ascending: true })
+        .order('id', { ascending: true })
+    );
+  } catch (error) {
+    throw new CustomerCommandError(error);
+  }
 }
 
 /**

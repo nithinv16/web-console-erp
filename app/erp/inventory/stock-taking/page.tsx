@@ -28,6 +28,7 @@ import BarcodeScanner from '@/components/barcode/BarcodeScanner'
 import { useAuth } from '@/contexts/AuthContext'
 import { createClient } from '@/lib/supabase'
 import { setProductStock } from '@/lib/services/stock-ledger'
+import { fetchAllRows } from '@/lib/utils/fetch-all'
 
 interface CountProduct {
   id: string
@@ -72,12 +73,12 @@ export default function StockTakingPage() {
     setError(null)
     try {
       const supabase = createClient()
-      const [{ data: prods, error: pErr }, { data: stock, error: sErr }] = await Promise.all([
-        supabase.from('products').select('id, name, unit, barcode').eq('seller_id', sellerId).order('name').limit(2000),
-        supabase.from('inventory_stock').select('product_id, quantity, reserved_quantity').eq('seller_id', sellerId),
+      // Every product and stock row, 1,000 per request (one response is capped at
+      // 1,000 rows; the page used to stop at the first 2,000 products).
+      const [prods, stock] = await Promise.all([
+        fetchAllRows(() => supabase.from('products').select('id, name, unit, barcode').eq('seller_id', sellerId).order('name').order('id')),
+        fetchAllRows(() => supabase.from('inventory_stock').select('product_id, quantity, reserved_quantity').eq('seller_id', sellerId).order('id')),
       ])
-      if (pErr) throw pErr
-      if (sErr) throw sErr
       // A count is compared with PHYSICAL stock (quantity), reserved units included:
       // they are still on the shelf. Comparing with available stock (quantity - reserved)
       // posted the reserved units again as a gain.

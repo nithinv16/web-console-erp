@@ -193,3 +193,56 @@ describe('setProductStock basis', () => {
     expect(res.delta).toBe(3)
   })
 })
+
+/* ------------------------------------------------------------------ *
+ * Second audit (24 Dec 2026)
+ * ------------------------------------------------------------------ */
+import { computeInvoiceTotals } from '../invoice-totals'
+import { recordedUnitCosts } from '../inventory-cost'
+
+jest.mock('@/lib/supabase', () => ({ createClient: jest.fn() }))
+
+describe('mixed GST-inclusive bill (tea ₹118 incl. + coffee ₹100 excl. at 18%)', () => {
+  const lines = [
+    { product_id: 'tea', description: 'Tea', quantity: 1, unit_price: 118, tax_rate: 18, tax_inclusive: true },
+    { product_id: 'coffee', description: 'Coffee', quantity: 1, unit_price: 100, tax_rate: 18, tax_inclusive: false },
+  ]
+  it('totals ₹236 when each line keeps its own setting', () => {
+    const t = computeInvoiceTotals(lines, false)
+    expect(t.total_amount).toBe(236)
+    expect(t.taxable_amount).toBe(200)
+    expect(t.tax_amount).toBe(36)
+  })
+  it('a single bill-wide setting gives the wrong ₹218 (the bug)', () => {
+    const t = computeInvoiceTotals(lines.map((l) => ({ ...l, tax_inclusive: true })), false)
+    expect(t.total_amount).toBe(218)
+  })
+})
+
+describe('POS sends the price setting the cart was shown with', () => {
+  it('every line carries an explicit tax_inclusive (no null for the server or the offline copy)', async () => {
+    const { POSInterfaceService } = await import('../pos-interface')
+    const svc: any = new POSInterfaceService()
+    const cart = { items: [
+      { productId: 'tea', productName: 'Tea', quantity: 1, rate: 118, discount: 0, taxRate: 18, taxInclusive: true },
+      { productId: 'coffee', productName: 'Coffee', quantity: 1, rate: 100, discount: 0, taxRate: 18, taxInclusive: false },
+    ] }
+    const lines = svc.toLines(cart, {})
+    expect(lines.map((l: any) => l.tax_inclusive)).toEqual([true, false])
+    expect(computeInvoiceTotals(lines, false).total_amount).toBe(236)
+    // An explicit bill override still wins.
+    expect(svc.toLines(cart, { priceMode: 'exclusive' }).map((l: any) => l.tax_inclusive)).toEqual([false, false])
+  })
+})
+
+describe('recordedUnitCosts', () => {
+  it('keys cost at sale by sale reference and product, quantity-weighted', () => {
+    const m = recordedUnitCosts([
+      { reference_id: 'inv1', product_id: 'p', quantity: 2, unit_cost: 60 },
+      { reference_id: 'inv1', product_id: 'p', quantity: 2, unit_cost: 80 },
+      { reference_id: 'inv2', product_id: 'p', quantity: 1, unit_cost: null },
+    ])
+    expect(m.get('inv1|p')).toBe(70)
+    expect(m.has('inv2|p')).toBe(false)
+  })
+})

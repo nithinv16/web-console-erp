@@ -40,6 +40,7 @@ import {
     ListItemIcon,
     ListItemText,
     Switch,
+    Checkbox,
     FormControlLabel,
 } from '@mui/material';
 import {
@@ -66,6 +67,7 @@ import { toast } from 'react-hot-toast';
 import PageShell from '@/components/erp/PageShell';
 import { amountInWords } from '@/lib/services/pdf/amount-in-words';
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst';
+import { fetchAllRows } from '@/lib/utils/fetch-all';
 import { localDate } from '@/lib/services/print-document';
 
 // Types
@@ -87,6 +89,7 @@ interface Product {
     hsn_code?: string;
     price: number;
     tax_rate: number;
+    tax_inclusive: boolean;
     unit?: string;
     stock_available?: number;
 }
@@ -107,6 +110,8 @@ interface InvoiceItem {
     sgst_amount: number;
     igst_amount: number;
     total_amount: number;
+    /** Price contains GST. Products: the product's setting; typed lines: the bill switch. */
+    tax_inclusive?: boolean;
 }
 
 interface InvoiceData {
@@ -316,12 +321,13 @@ function CreateInvoicePageContent() {
             }
 
             // Fetch products
-            const { data: productsData } = await supabase
+            // All of the seller's products (it used to load only the first 100).
+            const productsData = await fetchAllRows(() => supabase
                 .from('products')
                 .select('*')
                 .eq('seller_id', user.id)
                 .order('name')
-                .limit(100);
+                .order('id'));
 
             setProducts((productsData || []).map((p: any) => ({
                 id: p.id,
@@ -332,6 +338,7 @@ function CreateInvoicePageContent() {
                 // ?? not ||: a 0% GST product (salt, rice) must stay 0, not become 18.
                 tax_rate: p.tax_rate ?? p.gst_percentage ?? 18,
                 unit: p.unit || 'Nos',
+                tax_inclusive: p.tax_inclusive !== false,
                 stock_available: p.stock_available || 0,
             })));
 
@@ -470,7 +477,7 @@ function CreateInvoicePageContent() {
 
     // Re-price every line when the seller switches between inclusive and exclusive prices.
     useEffect(() => {
-        setInvoice(prev => ({ ...prev, items: prev.items.map(item => priceLine(item, pricesIncludeGst)) }));
+        setInvoice(prev => ({ ...prev, items: prev.items.map(item => priceLine(item, item.tax_inclusive ?? pricesIncludeGst)) }));
     }, [pricesIncludeGst]);
 
     const calculateTotals = () => {
@@ -531,7 +538,8 @@ function CreateInvoicePageContent() {
             ...prev,
             items: prev.items.map(item => {
                 if (item.id !== itemId) return item;
-                return priceLine({ ...item, [field]: value }, pricesIncludeGst);
+                const next = { ...item, [field]: value };
+                return priceLine(next, next.tax_inclusive ?? pricesIncludeGst);
             }),
         }));
     };
@@ -550,8 +558,9 @@ function CreateInvoicePageContent() {
                     unit: product.unit || 'Nos',
                     unit_price: product.price,
                     tax_rate: product.tax_rate ?? 18,
+                    tax_inclusive: product.tax_inclusive,
                 };
-                return priceLine(updatedItem, pricesIncludeGst);
+                return priceLine(updatedItem, product.tax_inclusive);
             }),
         }));
         if (product.stock_available !== undefined && product.stock_available < 10) {
@@ -597,7 +606,8 @@ function CreateInvoicePageContent() {
                     unit_price: item.unit_price,
                     discount_percent: item.discount_percent,
                     tax_rate: item.tax_rate,
-                    tax_inclusive: pricesIncludeGst,
+                    // Per line, the same choice the preview used (and the POS makes).
+                    tax_inclusive: item.tax_inclusive ?? pricesIncludeGst,
                 })),
             };
 
@@ -1059,7 +1069,7 @@ function CreateInvoicePageContent() {
                         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
                             <FormControlLabel
                                 control={<Switch checked={pricesIncludeGst} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
-                                label={pricesIncludeGst ? 'Prices include GST' : 'GST added on top'}
+                                label={pricesIncludeGst ? 'Typed lines: prices include GST' : 'Typed lines: GST added on top'}
                             />
                             <Button variant="contained" startIcon={<Add />} onClick={addItem} className="erp-btn-primary">
                                 Add Line Item
@@ -1073,7 +1083,7 @@ function CreateInvoicePageContent() {
                                     <TableCell width="30%">Description</TableCell>
                                     <TableCell width="10%">HSN/SAC</TableCell>
                                     <TableCell width="10%" align="right">Qty</TableCell>
-                                    <TableCell width="12%" align="right">{pricesIncludeGst ? 'Price (incl. GST)' : 'Price (excl. GST)'}</TableCell>
+                                    <TableCell width="12%" align="right">Price</TableCell>
                                     <TableCell width="8%" align="right">Disc %</TableCell>
                                     <TableCell width="9%" align="right">GST bracket</TableCell>
                                     <TableCell width="10%" align="right">Taxable</TableCell>
@@ -1120,6 +1130,11 @@ function CreateInvoicePageContent() {
                                             </TableCell>
                                             <TableCell align="right">
                                                 <TextField type="number" value={item.unit_price} onChange={(e) => updateItem(item.id, 'unit_price', Number(e.target.value))} variant="standard" fullWidth inputProps={{ style: { textAlign: 'right' } }} InputProps={{ disableUnderline: true }} />
+                                                <FormControlLabel
+                                                    sx={{ display: 'flex', justifyContent: 'flex-end', mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
+                                                    control={<Checkbox size="small" checked={item.tax_inclusive ?? pricesIncludeGst} onChange={(e) => updateItem(item.id, 'tax_inclusive', e.target.checked)} />}
+                                                    label="incl. GST"
+                                                />
                                             </TableCell>
                                             <TableCell align="right">
                                                 <TextField type="number" value={item.discount_percent} onChange={(e) => updateItem(item.id, 'discount_percent', Number(e.target.value))} variant="standard" fullWidth inputProps={{ style: { textAlign: 'right' } }} InputProps={{ disableUnderline: true }} />

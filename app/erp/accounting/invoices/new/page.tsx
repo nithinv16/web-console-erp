@@ -23,6 +23,7 @@ import {
   TableRow,
   Switch,
   FormControlLabel,
+  Checkbox,
   Divider,
   Autocomplete,
   Dialog,
@@ -73,6 +74,12 @@ interface InvoiceItem {
   unit?: string | null
   /** The product's own GST rate, so a deliberate override is recorded as 'manual'. */
   productTaxRate?: number | null
+  /**
+   * TRUE when this line's price already contains GST. A product line takes it from the
+   * product (as the POS does); a typed line from the bill's "Prices include GST" switch.
+   * Each line can be changed on its own, so one bill can mix both.
+   */
+  taxInclusive?: boolean
 }
 
 /** The fields of the seller's products that a sales line needs. */
@@ -83,6 +90,7 @@ interface ProductOption {
   unit: string | null
   hsn_code: string | null
   tax_rate: number | null
+  tax_inclusive: boolean
   stock_available: number | null
 }
 
@@ -223,6 +231,7 @@ export default function NewInvoicePage() {
       unit: p.unit ?? null,
       hsn_code: p.hsn_code ?? null,
       tax_rate: p.tax_rate == null ? null : Number(p.tax_rate),
+      tax_inclusive: p.tax_inclusive !== false,
       stock_available: p.stock_available == null ? null : Number(p.stock_available),
     })
     const sellable = (p: any) =>
@@ -251,16 +260,18 @@ export default function NewInvoicePage() {
    */
   const rateOf = (item: InvoiceItem) =>
     item.productId || taxMode === 'line' ? item.taxRate : globalTaxRate
+  /** Whether this line's price contains GST (the line's own setting, else the bill default). */
+  const inclusiveOf = (item: InvoiceItem) => item.taxInclusive ?? pricesIncludeGst
 
   const selectProduct = (id: string, product: ProductOption | string | null) => {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item
       if (product === null) {
-        return { ...item, productId: null, hsnCode: null, unit: null, productTaxRate: null }
+        return { ...item, productId: null, hsnCode: null, unit: null, productTaxRate: null, taxInclusive: undefined }
       }
       if (typeof product === 'string') {
         // Typed text that is not a catalogue product: a free-text service line.
-        return { ...item, description: product, productId: null, hsnCode: null, unit: null, productTaxRate: null }
+        return { ...item, description: product, productId: null, hsnCode: null, unit: null, productTaxRate: null, taxInclusive: undefined }
       }
       const rate = product.tax_rate ?? (taxMode === 'line' ? item.taxRate : globalTaxRate)
       return {
@@ -272,6 +283,7 @@ export default function NewInvoicePage() {
         unit: product.unit,
         taxRate: rate,
         productTaxRate: product.tax_rate,
+        taxInclusive: product.tax_inclusive,
         cgst: rate / 2,
         sgst: rate / 2,
       }
@@ -481,7 +493,7 @@ export default function NewInvoicePage() {
           quantity: item.quantity,
           unit_price: item.unitPrice || 0,
           tax_rate: rateOf(item),
-          tax_inclusive: pricesIncludeGst,
+          tax_inclusive: inclusiveOf(item),
         })),
         interstate
       )
@@ -592,9 +604,9 @@ export default function NewInvoicePage() {
             quantity: item.quantity,
             unit_price: item.unitPrice,
             tax_rate: rate,
-            // Sent explicitly so the saved invoice, the offline copy and this preview
-            // all make the same inclusive/exclusive choice.
-            tax_inclusive: pricesIncludeGst,
+            // Per line, sent explicitly so the saved invoice, the offline copy and this
+            // preview all make the same inclusive/exclusive choice as the POS.
+            tax_inclusive: inclusiveOf(item),
             hsn_code: item.hsnCode ?? null,
             unit: item.unit ?? null,
             tax_rate_source: (item.productId && item.productTaxRate != null && rate === item.productTaxRate
@@ -666,8 +678,9 @@ export default function NewInvoicePage() {
               </Box>
               <Typography variant="body2" color="text.secondary" sx={{ mb: taxMode === 'bill' ? 2 : 0 }}>
                 {pricesIncludeGst
-                  ? 'The customer pays the price shown. The GST in it is worked out from the bracket you choose and shown separately (e.g. ₹118 at 18% = ₹100 + ₹18 GST).'
-                  : 'GST at the chosen bracket is added to the price (e.g. ₹100 at 18% = ₹118).'}
+                  ? 'Lines you type: the customer pays the price shown and the GST in it is shown separately (₹118 at 18% = ₹100 + ₹18 GST).'
+                  : 'Lines you type: GST is added to the price (₹100 at 18% = ₹118).'}
+                {' '}Products follow their own setting. Tick or untick &ldquo;incl. GST&rdquo; on any line to change it.
               </Typography>
               
               {taxMode === 'bill' && (
@@ -907,7 +920,7 @@ export default function NewInvoicePage() {
                     <TableRow>
                       <TableCell>Description</TableCell>
                       <TableCell align="right">Qty</TableCell>
-                      <TableCell align="right">{pricesIncludeGst ? 'Price (incl. GST)' : 'Price (excl. GST)'}</TableCell>
+                      <TableCell align="right">Price</TableCell>
                       {taxMode === 'line' && (
                         <>
                           <TableCell align="right">GST bracket</TableCell>
@@ -984,6 +997,17 @@ export default function NewInvoicePage() {
                             value={item.unitPrice}
                             onChange={(e) => updateItem(item.id, 'unitPrice', Number(e.target.value))}
                             sx={{ width: 90 }}
+                          />
+                          <FormControlLabel
+                            sx={{ display: 'flex', justifyContent: 'flex-end', mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
+                            control={
+                              <Checkbox
+                                size="small"
+                                checked={inclusiveOf(item)}
+                                onChange={(e) => updateItem(item.id, 'taxInclusive', e.target.checked)}
+                              />
+                            }
+                            label="incl. GST"
                           />
                         </TableCell>
                         {taxMode === 'line' && (
@@ -1067,7 +1091,11 @@ export default function NewInvoicePage() {
                     : items.some((i) => i.productId)
                       ? 'Products use their own GST rate; the bracket below applies to the other lines.'
                       : 'One GST bracket for every line.'}
-                  {pricesIncludeGst ? ' Prices include GST.' : ' GST added on top of the prices.'}
+                  {(() => {
+                    const lines = items.filter((i) => i.description.trim())
+                    const incl = lines.filter((i) => inclusiveOf(i)).length
+                    return incl === 0 ? ' GST added on top of the prices.' : incl === lines.length ? ' Prices include GST.' : ' Some prices include GST, some have GST added.'
+                  })()}
                 </Typography>
                 {taxMode === 'bill' ? (
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>

@@ -115,6 +115,18 @@ ok('purchase order unchanged: ₹100 + 18% = ₹118', n(r.rows?.[0]?.total_amoun
 r = await pg(`SELECT has_function_privilege('authenticated', 'erp_resolve_lines(uuid, jsonb)', 'EXECUTE') AS a, has_function_privilege('anon', 'erp_resolve_lines(uuid, jsonb)', 'EXECUTE') AS b`)
 ok('erp_resolve_lines still not callable by clients', r.rows?.[0]?.a === false && r.rows?.[0]?.b === false, JSON.stringify(r))
 
+// Mixed bill: tea ₹118 GST included + coffee ₹100 with 18% added = ₹236 (second audit).
+r = await pg(`INSERT INTO products (id, seller_id, name, price, tax_rate, unit, tax_inclusive) VALUES ('10000000-0000-0000-0000-0000000000c0','${A}','Coffee',100,18,'pcs',FALSE)`)
+await as(A, `SELECT erp_apply_stock_movement('${A}', '10000000-0000-0000-0000-0000000000c0', erp_ensure_default_warehouse('${A}'), 'in', 10, 50)`)
+r = await as(A, `SELECT erp_create_invoice(p_seller_id => '${A}', p_customer_id => '${CUST}',
+  p_lines => '[{"product_id":"${P}","quantity":1,"tax_inclusive":true},{"product_id":"10000000-0000-0000-0000-0000000000c0","quantity":1,"tax_inclusive":false}]', p_request_id => 'mixed-1') AS r`)
+ok('mixed invoice (explicit per-line flags) totals ₹236', n(r.rows?.[0]?.r?.total_amount) === 236, JSON.stringify(r))
+r = await as(A, `SELECT erp_create_invoice(p_seller_id => '${A}', p_customer_id => '${CUST}',
+  p_lines => '[{"product_id":"${P}","quantity":1},{"product_id":"10000000-0000-0000-0000-0000000000c0","quantity":1}]', p_request_id => 'mixed-2') AS r`)
+ok('mixed invoice (flags inherited from products) totals ₹236', n(r.rows?.[0]?.r?.total_amount) === 236, JSON.stringify(r))
+r = await as(A, `SELECT erp_create_sales_order(p_seller_id => '${A}', p_lines => '[{"product_id":"${P}","quantity":1},{"product_id":"10000000-0000-0000-0000-0000000000c0","quantity":1}]') AS r`)
+ok('mixed sales order totals ₹236', n(r.rows?.[0]?.r?.total_amount) === 236, JSON.stringify(r))
+
 // Seller default setting.
 r = await as(A, `INSERT INTO company_settings (seller_id) VALUES ('${A}') RETURNING prices_include_gst`)
 ok('seller setting defaults to prices include GST', r.rows?.[0]?.prices_include_gst === true, JSON.stringify(r))

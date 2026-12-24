@@ -67,6 +67,8 @@ interface OrderItem {
   unitPrice: string
   /** GST % for the line: the product's rate when one was picked, or chosen by hand. */
   taxRate: number | null
+  /** Price contains GST: the product's own setting; typed lines follow the order switch. */
+  taxInclusive?: boolean
 }
 
 function lineGross(item: OrderItem): number {
@@ -196,7 +198,7 @@ export default function NewSalesOrderPage() {
   // name that is not in the catalogue makes it a free-text line (productId null).
   const selectProduct = (id: string, product: ProductRow | null, typedName: string) => {
     if (!product) {
-      updateItem(id, { productId: null, productName: typedName })
+      updateItem(id, { productId: null, productName: typedName, taxInclusive: undefined })
       return
     }
     const item = items.find((i) => i.id === id)
@@ -206,12 +208,13 @@ export default function NewSalesOrderPage() {
       productName: product.name,
       unitPrice: item && item.unitPrice.trim() !== '' ? item.unitPrice : price,
       taxRate: (product as any).tax_rate != null ? Number((product as any).tax_rate) : null,
+      taxInclusive: (product as any).tax_inclusive !== false,
     })
   }
 
   // Indicative only: the tax invoice is the GST document. Uses each line's own rate (the
   // product's, or the one chosen on the line) instead of a flat 18%.
-  const amounts = items.map((item) => lineAmounts(item, pricesIncludeGst))
+  const amounts = items.map((item) => lineAmounts(item, item.taxInclusive ?? pricesIncludeGst))
   const subtotal = amounts.reduce((sum, a) => sum + a.taxable, 0)
   const tax = amounts.reduce((sum, a) => sum + a.tax, 0)
   const total = amounts.reduce((sum, a) => sum + a.total, 0)
@@ -274,7 +277,7 @@ export default function NewSalesOrderPage() {
           unit_price: item.unitPrice.trim() === '' ? null : parseFloat(item.unitPrice) || 0,
           tax_rate: item.taxRate,
           // Explicit, so the order, its preview and the invoice made from it agree.
-          tax_inclusive: pricesIncludeGst,
+          tax_inclusive: item.taxInclusive ?? pricesIncludeGst,
         })),
       })
 
@@ -430,7 +433,7 @@ export default function NewSalesOrderPage() {
                 <FormControlLabel
                   sx={{ ml: 'auto', mr: 2 }}
                   control={<Switch checked={pricesIncludeGst} onChange={(e) => setPricesIncludeGst(e.target.checked)} />}
-                  label={pricesIncludeGst ? 'Prices include GST' : 'GST added on top'}
+                  label={pricesIncludeGst ? 'Typed lines: prices include GST' : 'Typed lines: GST added on top'}
                 />
                 <Button
                   variant="outlined"
@@ -447,7 +450,7 @@ export default function NewSalesOrderPage() {
                     <TableRow>
                       <TableCell>Product Name</TableCell>
                       <TableCell align="right">Quantity</TableCell>
-                      <TableCell align="right">{pricesIncludeGst ? 'Price (incl. GST)' : 'Price (excl. GST)'}</TableCell>
+                      <TableCell align="right">Price</TableCell>
                       <TableCell align="right">GST bracket</TableCell>
                       <TableCell align="right">Taxable</TableCell>
                       <TableCell align="right">GST</TableCell>
@@ -533,6 +536,17 @@ export default function NewSalesOrderPage() {
                             placeholder="0.00"
                             sx={{ width: 110 }}
                           />
+                          <FormControlLabel
+                            sx={{ display: 'flex', justifyContent: 'flex-end', mr: 0, '& .MuiFormControlLabel-label': { fontSize: 12 } }}
+                            control={
+                              <Checkbox
+                                size="small"
+                                checked={item.taxInclusive ?? pricesIncludeGst}
+                                onChange={(e) => updateItem(item.id, { taxInclusive: e.target.checked })}
+                              />
+                            }
+                            label="incl. GST"
+                          />
                         </TableCell>
                         <TableCell align="right">
                           <Select
@@ -557,13 +571,13 @@ export default function NewSalesOrderPage() {
                           </Select>
                         </TableCell>
                         <TableCell align="right">
-                          ₹{lineAmounts(item, pricesIncludeGst).taxable.toFixed(2)}
+                          ₹{lineAmounts(item, item.taxInclusive ?? pricesIncludeGst).taxable.toFixed(2)}
                         </TableCell>
                         <TableCell align="right">
-                          ₹{lineAmounts(item, pricesIncludeGst).tax.toFixed(2)}
+                          ₹{lineAmounts(item, item.taxInclusive ?? pricesIncludeGst).tax.toFixed(2)}
                         </TableCell>
                         <TableCell align="right">
-                          ₹{lineAmounts(item, pricesIncludeGst).total.toFixed(2)}
+                          ₹{lineAmounts(item, item.taxInclusive ?? pricesIncludeGst).total.toFixed(2)}
                         </TableCell>
                         <TableCell align="center">
                           <IconButton

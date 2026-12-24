@@ -22,6 +22,7 @@ import { createClient } from '@/lib/supabase';
 import { offlineStorage, STORES, PendingAction } from '@/lib/services/offline-storage';
 import { requestBackgroundSync } from '@/lib/services/background-sync';
 import { offlineSync } from '@/lib/services/offline-sync';
+import { fetchAllRows } from '@/lib/utils/fetch-all';
 
 /** Table this repository owns. Also the entity name the sync engine writes back to. */
 const ENTITY = 'products';
@@ -200,14 +201,19 @@ async function enqueue(type: PendingKind, data: any): Promise<void> {
  */
 export async function fetchProductsOnline(sellerId: string): Promise<ProductRow[]> {
   const supabase = createClient();
-  const { data, error } = await supabase
-    .from('products')
-    .select('*')
-    .eq('seller_id', sellerId)
-    .order('created_at', { ascending: false });
-
-  if (error) throw new DatabaseError(error);
-  return (data || []) as ProductRow[];
+  // Paged: PostgREST caps one response at 1,000 rows.
+  try {
+    return await fetchAllRows<ProductRow>(() =>
+      supabase
+        .from('products')
+        .select('*')
+        .eq('seller_id', sellerId)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+    );
+  } catch (error) {
+    throw new DatabaseError(error);
+  }
 }
 
 /**
