@@ -69,6 +69,8 @@ import { useAuth } from '@/contexts/AuthContext'
 import { UnifiedERPDataService } from '@/lib/services/erp/unified-erp-data'
 import MobileTableWrapper from '@/components/common/MobileResponsive'
 import { listCustomerGroups, setCustomerGroups } from '@/lib/repositories/price-lists'
+import CustomerCreditPanel from '@/components/erp/CustomerCreditPanel'
+import RecordCollectionDialog from '@/components/erp/RecordCollectionDialog'
 
 // Customer interface - using real data from profiles who've placed orders
 interface Customer {
@@ -113,6 +115,8 @@ export default function CustomersPage() {
   const [groupDraft, setGroupDraft] = useState<string[]>([])
   const [groupSaving, setGroupSaving] = useState(false)
   const [groupError, setGroupError] = useState<string | null>(null)
+  const [collectFor, setCollectFor] = useState<Customer | null>(null)
+  const [creditKey, setCreditKey] = useState(0)
 
   const supabase = createClient()
   const router = useRouter()
@@ -699,6 +703,15 @@ export default function CustomersPage() {
 
               <Grid item xs={12}>
                 <Divider sx={{ my: 1 }} />
+                <Typography variant="h6" sx={{ mb: 1 }}>Credit</Typography>
+                {user?.id && (
+                  <CustomerCreditPanel key={`${selectedCustomer.id}:${creditKey}`} sellerId={user.id} customerId={selectedCustomer.id}
+                    onCollect={() => setCollectFor(selectedCustomer)} />
+                )}
+              </Grid>
+
+              <Grid item xs={12}>
+                <Divider sx={{ my: 1 }} />
                 <Typography variant="h6" sx={{ mb: 2 }}>Order Statistics</Typography>
               </Grid>
 
@@ -758,6 +771,13 @@ export default function CustomersPage() {
           )}
         </DialogActions>
       </Dialog>
+      <RecordCollectionDialog
+        open={!!collectFor}
+        customerId={collectFor?.id}
+        customerName={collectFor ? getCustomerName(collectFor) : null}
+        onClose={() => setCollectFor(null)}
+        onSaved={() => setCreditKey((k) => k + 1)}
+      />
       <Dialog open={addOpen} onClose={() => !saving && setAddOpen(false)} maxWidth="sm" fullWidth>
         <DialogTitle>Add customer</DialogTitle>
         <DialogContent>

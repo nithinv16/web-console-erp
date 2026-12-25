@@ -51,6 +51,8 @@ import { localDate } from '@/lib/services/print-document'
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst'
 import { useCustomerPrices } from '@/hooks/useCustomerPrices'
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve'
+import CreditBlockDialog from '@/components/erp/CreditBlockDialog'
+import { parseCreditError } from '@/lib/repositories/credit'
 
 /** GST slabs offered for a line. Empty string = not set. */
 const GST_RATES = [0, 0.25, 3, 5, 12, 18, 28, 40]
@@ -198,6 +200,7 @@ export default function NewSalesOrderPage() {
   }
   // Price lists: the customer's rates (walk-in = lists for everyone) fill product lines.
   const rates = useCustomerPrices(user?.id || '', walkIn ? null : customerId)
+  const [creditError, setCreditError] = useState<string | null>(null)
   const productPrice = (productId: string) => Number(products.find((p) => p.id === productId)?.price) || 0
   const rateOf = (item: OrderItem, qty = item.quantity) =>
     rates.priceFor(item.productId as string, parseFloat(qty) || 1, productPrice(item.productId as string))
@@ -318,7 +321,8 @@ export default function NewSalesOrderPage() {
       router.push('/erp/sales/orders')
     } catch (error: any) {
       console.error('Error saving sales order:', error)
-      toast.error(error?.message || 'Failed to save the sales order')
+      if (parseCreditError(String(error?.message || ''))) setCreditError(String(error.message))
+      else toast.error(error?.message || 'Failed to save the sales order')
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -327,6 +331,7 @@ export default function NewSalesOrderPage() {
 
   return (
     <Box sx={{ p: 3 }}>
+      <CreditBlockDialog message={creditError} sellerId={user?.id || ''} customerId={walkIn ? null : customerId} onClose={() => setCreditError(null)} />
       {/* Header */}
       <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
         <IconButton onClick={() => router.back()} sx={{ mr: 2 }}>

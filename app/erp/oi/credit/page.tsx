@@ -1,10 +1,11 @@
 'use client'
 
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
-  Box, Card, CardContent, Grid, Typography, Chip, Table, TableHead, TableRow,
+  Box, Button, Card, CardContent, Grid, Typography, Chip, Table, TableHead, TableRow,
   TableCell, TableBody, TableContainer
 } from '@mui/material'
+import RecordCollectionDialog from '@/components/erp/RecordCollectionDialog'
 import { useRouter } from 'next/navigation'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts'
 import PageShell from '@/components/erp/PageShell'
@@ -15,6 +16,7 @@ import { localDate } from '@/lib/services/print-document'
 export default function CreditDeskPage() {
   const { data, error, reload } = useOiData()
   const router = useRouter()
+  const [collect, setCollect] = useState<{ id: string; name: string } | null>(null)
 
   const view = useMemo(() => {
     if (!data) return null
@@ -39,6 +41,8 @@ export default function CreditDeskPage() {
   return (
     <PageShell title="Credit & Collections"
       subtitle="Unpaid balances on your issued sales invoices, when they are likely to come in, and who to chase first.">
+      <RecordCollectionDialog open={!!collect} customerId={collect?.id} customerName={collect?.name}
+        onClose={() => setCollect(null)} onSaved={() => reload(true)} />
       <Box data-testid="oi-credit-page">
         <Grid container spacing={2} sx={{ mb: 3 }}>
           <Grid item xs={6} md={3}><KpiCard testId="credit-kpi-outstanding" label="Total outstanding" value={fmtINR(totalOutstanding)} color="#EF4444" sub={`${openBills} open invoice${openBills === 1 ? '' : 's'}`} /></Grid>
@@ -92,14 +96,14 @@ export default function CreditDeskPage() {
             <Card>
               <CardContent>
                 <Typography variant="h6">Who to chase</Typography>
-                <Typography variant="caption" color="text.secondary">Sorted by overdue amount. Record payments on the invoice (Accounting → Invoices).</Typography>
+                <Typography variant="caption" color="text.secondary">Sorted by overdue amount. Collect records one payment across the customer&apos;s bills, oldest first.</Typography>
                 <TableContainer sx={{ overflowX: 'auto' }}>
                   <Table size="small" data-testid="collection-priority-table" sx={{ mt: 1 }}>
                     <TableHead>
                       <TableRow>
                         <TableCell>Customer</TableCell><TableCell>Trust</TableCell>
                         <TableCell align="right">Overdue</TableCell><TableCell align="right">Outstanding</TableCell>
-                        <TableCell align="right">Avg days late</TableCell><TableCell>Last visit</TableCell><TableCell>Suggested action</TableCell>
+                        <TableCell align="right">Avg days late</TableCell><TableCell>Last visit</TableCell><TableCell>Suggested action</TableCell><TableCell />
                       </TableRow>
                     </TableHead>
                     <TableBody>
@@ -123,6 +127,9 @@ export default function CreditDeskPage() {
                             <TableCell>
                               <Chip size="small" label={action} variant="outlined"
                                 color={action === 'Hold supply until paid' ? 'error' : action === 'Visit and collect' ? 'warning' : 'default'} />
+                            </TableCell>
+                            <TableCell onClick={(ev) => ev.stopPropagation()}>
+                              <Button size="small" variant="outlined" onClick={() => setCollect({ id: o.retailer_id, name: o.retailer.name })}>Collect</Button>
                             </TableCell>
                           </TableRow>
                         )

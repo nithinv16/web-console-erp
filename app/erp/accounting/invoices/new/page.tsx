@@ -54,6 +54,8 @@ import { useCustomerPrices } from '@/hooks/useCustomerPrices'
 import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes'
 import { rewardLines, schemeLineTags } from '@/lib/services/schemes/evaluate'
 import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel'
+import CreditBlockDialog from '@/components/erp/CreditBlockDialog'
+import { parseCreditError } from '@/lib/repositories/credit'
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve'
 import {
   computeInvoiceTotals,
@@ -293,6 +295,7 @@ export default function NewInvoicePage() {
 
   // Trade offers for this customer (walk-in = offers for everyone) on the current lines.
   const offers = useCustomerSchemes(user?.id || '', selectedCustomer?.id ?? null)
+  const [creditError, setCreditError] = useState<string | null>(null)
   const productName = (productId: string) => products.find((p) => p.id === productId)?.name || 'Item'
   const schemeResult = useMemo(
     () => offers.evaluate(
@@ -686,7 +689,8 @@ export default function NewInvoicePage() {
       // are actionable — unlike a generic failure message.
       const offerMessage = schemeErrorMessage(String(error?.message || ''))
       if (offerMessage) offers.refresh()
-      toast.error(offerMessage || error?.message || 'Failed to save invoice')
+      if (parseCreditError(String(error?.message || ''))) setCreditError(String(error.message))
+      else toast.error(offerMessage || error?.message || 'Failed to save invoice')
     } finally {
       savingRef.current = false
       setLoading(false)
@@ -695,6 +699,7 @@ export default function NewInvoicePage() {
 
   return (
     <Box sx={{ p: 3 }}>
+      <CreditBlockDialog message={creditError} sellerId={user?.id || ''} customerId={selectedCustomer?.id} onClose={() => setCreditError(null)} />
       {/* Header */}
       <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
         <IconButton onClick={() => router.back()} sx={{ mr: 2 }}>

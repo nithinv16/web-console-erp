@@ -71,6 +71,8 @@ import { useCustomerPrices } from '@/hooks/useCustomerPrices';
 import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes';
 import { rewardLines, schemeLineTags } from '@/lib/services/schemes/evaluate';
 import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel';
+import CreditBlockDialog from '@/components/erp/CreditBlockDialog';
+import { parseCreditError } from '@/lib/repositories/credit';
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 import { fetchAllRows } from '@/lib/utils/fetch-all';
 import { localDate } from '@/lib/services/print-document';
@@ -563,6 +565,7 @@ function CreateInvoicePageContent() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rates.version, products.length]);
     // Trade offers. A line with a typed discount takes no offer.
+    const [creditError, setCreditError] = useState<string | null>(null);
     const offers = useCustomerSchemes(user?.id || '', invoice.invoice_type === 'sales' ? (selectedCustomer?.id ?? null) : undefined);
     const productName = (productId: string) => products.find((p) => p.id === productId)?.name || 'Item';
     const schemeResult = React.useMemo(() => offers.evaluate(
@@ -702,7 +705,8 @@ function CreateInvoicePageContent() {
             const message = error instanceof Error ? error.message : 'Failed to save invoice';
             const offerMessage = schemeErrorMessage(message);
             if (offerMessage) offers.refresh();
-            toast.error(offerMessage || message);
+            if (parseCreditError(message)) setCreditError(message);
+            else toast.error(offerMessage || message);
         } finally {
             setSaving(false);
         }
@@ -995,6 +999,7 @@ function CreateInvoicePageContent() {
                     }
                 }
             `}</style>
+            <CreditBlockDialog message={creditError} sellerId={user?.id || ''} customerId={selectedCustomer?.id} onClose={() => setCreditError(null)} />
             <Stepper
                 activeStep={activeStep}
                 sx={{

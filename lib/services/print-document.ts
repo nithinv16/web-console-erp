@@ -77,7 +77,15 @@ export function printReceipt(r: {
   number: string; date: string; amount: number; method: string; reference?: string | null;
   invoiceNumber?: string | null; partyName?: string | null;
   seller: { name?: string | null; gstin?: string | null; address?: string | null; phone?: string | null };
+  /** One receipt across several bills: what went to each and what is still due on it. */
+  allocations?: { invoiceNumber: string; amount: number; balanceAfter?: number | null }[];
+  /** Printed when the receipt was reversed (e.g. a bounced cheque). */
+  reversed?: string | null;
 }): boolean {
+  const parts = r.allocations && r.allocations.length
+    ? `<h3 style="margin-top:20px">Applied to</h3><table><tr><td><b>Invoice</b></td><td class="r">Paid</td><td class="r">Still due</td></tr>${
+        r.allocations.map((a) => `<tr><td>${esc(a.invoiceNumber)}</td><td class="r">${money(a.amount)}</td><td class="r">${a.balanceAfter == null ? '' : money(a.balanceAfter)}</td></tr>`).join('')}</table>`
+    : '';
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Receipt ${esc(r.number)}</title>
 <style>body{font-family:system-ui,sans-serif;margin:32px;color:#111;max-width:640px}h1{margin:0 0 4px;font-size:22px}
 .muted{color:#555;font-size:13px}table{width:100%;border-collapse:collapse;margin-top:20px;font-size:14px}
@@ -95,6 +103,8 @@ ${r.invoiceNumber ? `<tr><td>Against invoice</td><td class="r">${esc(r.invoiceNu
 <tr><td>Mode</td><td class="r">${esc(r.method)}${r.reference ? ` · ${esc(r.reference)}` : ''}</td></tr>
 <tr><td>Amount received</td><td class="r amt">${money(r.amount)}</td></tr>
 </table>
+${parts}
+${r.reversed ? `<p style="color:#b00;font-weight:700;margin-top:16px">REVERSED: ${esc(r.reversed)}</p>` : ''}
 <p class="muted" style="margin-top:32px">This is a computer-generated receipt.</p>
 <button onclick="window.print()">Print</button></body></html>`;
   const w = window.open('', '_blank');

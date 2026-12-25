@@ -36,6 +36,9 @@ import { createClient } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { toast } from 'react-hot-toast'
 import { printReceipt, sellerBlock } from '@/lib/services/print-document'
+import RecordCollectionDialog from '@/components/erp/RecordCollectionDialog'
+import { listReceipts, reverseReceipt, type ReceiptRow } from '@/lib/repositories/credit'
+import { Undo } from '@mui/icons-material'
 
 interface PaymentRecord {
   id: string
@@ -78,10 +81,33 @@ export default function PaymentsPage() {
   const [loading, setLoading] = useState(true)
   const router = useRouter()
   const supabase = createClient()
+  const [collectOpen, setCollectOpen] = useState(false)
+  const [receipts, setReceipts] = useState<ReceiptRow[]>([])
+
+  const fetchReceipts = async () => {
+    if (!user?.id) return
+    try {
+      setReceipts(await listReceipts(user.id))
+    } catch (e: any) {
+      console.error('Error fetching receipts:', e)
+    }
+  }
 
   useEffect(() => {
-    if (user) fetchPayments()
-  }, [user])
+    if (user) { fetchPayments(); fetchReceipts() }
+  }, [user]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleReverse = async (r: ReceiptRow) => {
+    const reason = window.prompt(`Reverse receipt ${r.receipt_number} (${r.customer_name}, ₹${r.amount})? Its bills become due again. Reason:`)
+    if (!reason || !user?.id) return
+    try {
+      await reverseReceipt(user.id, r.id, reason)
+      toast.success(`Receipt ${r.receipt_number} reversed`)
+      fetchPayments(); fetchReceipts()
+    } catch (e: any) {
+      toast.error(e.message)
+    }
+  }
 
   const fetchPayments = async () => {
     try {
@@ -127,11 +153,8 @@ export default function PaymentsPage() {
     return matchesSearch && matchesStatus
   })
 
-  // There is no standalone payment form: a payment is recorded against an invoice
-  // (erp_record_payment), so send the user to the invoice list.
-  const handleCreatePayment = () => {
-    router.push('/erp/accounting/invoices')
-  }
+  // One collection from a customer, split across their open bills (erp_record_receipt).
+  const handleCreatePayment = () => setCollectOpen(true)
 
   return (
     <Box sx={{ p: 3 }}>
@@ -144,9 +167,73 @@ export default function PaymentsPage() {
           startIcon={<Add />}
           onClick={handleCreatePayment}
         >
-          Record Payment
+          Record collection
         </Button>
       </Box>
+      <RecordCollectionDialog
+        open={collectOpen}
+        onClose={() => setCollectOpen(false)}
+        onSaved={() => { fetchPayments(); fetchReceipts() }}
+      />
+
+      {receipts.length > 0 && (
+        <Card sx={{ mb: 3 }}>
+          <CardContent>
+            <Typography variant="h6" sx={{ mb: 1 }}>Receipts</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+              One collection split across several bills. Each part also appears in the payments list below.
+            </Typography>
+            <TableContainer component={Paper}>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Receipt #</TableCell><TableCell>Customer</TableCell><TableCell>Date</TableCell>
+                    <TableCell align="right">Amount</TableCell><TableCell>Applied to</TableCell><TableCell>Status</TableCell><TableCell>Actions</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {receipts.slice(0, 50).map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell>{r.receipt_number}</TableCell>
+                      <TableCell>{r.customer_name}</TableCell>
+                      <TableCell>{new Date(r.payment_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</TableCell>
+                      <TableCell align="right">₹{r.amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                      <TableCell>{r.parts.map((p) => `${p.invoice_number} ₹${p.amount.toLocaleString('en-IN')}`).join(', ')}</TableCell>
+                      <TableCell>
+                        <Chip size="small" label={r.status === 'reversed' ? 'REVERSED' : 'COMPLETED'} color={r.status === 'reversed' ? 'default' : 'success'}
+                          title={r.reversal_reason || undefined} />
+                      </TableCell>
+                      <TableCell>
+                        <IconButton size="small" title="Print receipt" aria-label="Print receipt" onClick={() => {
+                          const ok = printReceipt({
+                            number: r.receipt_number,
+                            date: new Date(r.payment_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
+                            amount: r.amount,
+                            method: getPaymentMethodLabel(String(r.payment_method || '').toLowerCase()),
+                            reference: r.reference_number,
+                            partyName: r.customer_name,
+                            seller: sellerBlock(sellerDetails),
+                            allocations: r.parts.map((p) => ({ invoiceNumber: p.invoice_number, amount: p.amount })),
+                            reversed: r.status === 'reversed' ? r.reversal_reason || 'reversed' : null,
+                          })
+                          if (!ok) toast.error('Allow pop-ups to print the receipt')
+                        }}>
+                          <ReceiptLong />
+                        </IconButton>
+                        {r.status === 'completed' && (
+                          <IconButton size="small" title="Reverse receipt" aria-label="Reverse receipt" onClick={() => handleReverse(r)}>
+                            <Undo />
+                          </IconButton>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </CardContent>
+        </Card>
+      )}
 
       <Grid container spacing={3} sx={{ mb: 3 }}>
         <Grid item xs={12} md={6}>

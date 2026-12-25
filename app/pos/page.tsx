@@ -78,6 +78,8 @@ import { newRequestId } from '@/lib/services/erp-rpc';
 import { useCustomerPrices } from '@/hooks/useCustomerPrices';
 import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes';
 import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel';
+import CreditBlockDialog from '@/components/erp/CreditBlockDialog';
+import { parseCreditError } from '@/lib/repositories/credit';
 import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
 
 /** Units sold by measure, where a fractional quantity (1.25 kg) is normal. */
@@ -204,6 +206,7 @@ export default function POSPage() {
   }, [rates.version, rates.priceFor, cart.items.map((i) => `${i.productId}:${i.quantity}`).join('|')]);
   // Trade offers: free goods become ₹0 lines, discount offers set the line discount.
   const offers = useCustomerSchemes(sellerId || '', customer?.id ?? null);
+  const [creditError, setCreditError] = useState<string | null>(null);
   const [rewardInfo, setRewardInfo] = useState<Map<string, POSProduct>>(new Map());
   const paidKey = cart.items
     .filter((i) => i.schemeRole !== 'reward')
@@ -403,7 +406,13 @@ export default function POSPage() {
       const message = err instanceof Error ? err.message : 'Failed to complete the sale';
       const offerMessage = schemeErrorMessage(message);
       if (offerMessage) offers.refresh();
-      setError(offerMessage || message);
+      if (parseCreditError(message)) {
+        // Not enough credit: explain, offer an exception or full payment.
+        setCreditError(message);
+        setPaymentDialogOpen(false);
+      } else {
+        setError(offerMessage || message);
+      }
     } finally {
       billingRef.current = false;
       setBilling(false);
@@ -460,6 +469,7 @@ export default function POSPage() {
 
   return (
     <Box sx={{ p: 3, maxWidth: 1400, mx: 'auto' }}>
+      <CreditBlockDialog message={creditError} sellerId={sellerId || ''} customerId={customer?.id} onClose={() => setCreditError(null)} />
       <Stack direction="row" alignItems="center" spacing={2} sx={{ mb: 3 }}>
         <Typography variant="h4" sx={{ fontWeight: 'bold', flexGrow: 1 }}>
           Quick Billing POS
