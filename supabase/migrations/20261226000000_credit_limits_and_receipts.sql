@@ -1,7 +1,9 @@
 -- Customer credit limits and one receipt across several invoices.
 --
 -- CREDIT (per customer, all optional; nothing changes for a customer without them)
---   credit_limit        most the customer may owe (NULL = no limit, 0 = cash only)
+--   credit_limit        most the customer may owe. NULL or 0 = no limit: 0 is the live
+--                       column default and what the retailer app writes for a new
+--                       customer, so it cannot mean "cash only". Use credit_hold for that.
 --   credit_days         days to pay; a new sales bill without a due date gets
 --                       invoice date + credit_days
 --   credit_hold         TRUE = no new credit at all until lifted
@@ -137,7 +139,7 @@ DECLARE
     v_extra NUMERIC := 0;
     v_exposure NUMERIC;
 BEGIN
-    SELECT id, seller_id, credit_limit, credit_days, credit_hold, overdue_block_days
+    SELECT id, seller_id, NULLIF(credit_limit, 0) AS credit_limit, credit_days, credit_hold, overdue_block_days
       INTO c FROM customers WHERE id = p_customer_id;
     IF NOT FOUND THEN RETURN NULL; END IF;
 

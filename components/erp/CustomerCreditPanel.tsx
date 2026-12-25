@@ -80,7 +80,7 @@ export default function CustomerCreditPanel({
           <Grid container spacing={1.5}>
             <Grid item xs={6} md={3}>
               <TextField size="small" fullWidth type="number" label="Credit limit (₹)" value={limit} onChange={(x) => setLimit(x.target.value)}
-                helperText="Empty = no limit, 0 = cash only" />
+                helperText="Empty or 0 = no limit" />
             </Grid>
             <Grid item xs={6} md={3}>
               <TextField size="small" fullWidth type="number" label="Credit days" value={days} onChange={(x) => setDays(x.target.value)}
@@ -92,7 +92,7 @@ export default function CustomerCreditPanel({
             </Grid>
             <Grid item xs={6} md={3}>
               <FormControlLabel control={<Switch checked={hold} onChange={(x) => setHold(x.target.checked)} />} label="Credit hold" />
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>Only fully paid bills</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>Cash only: no new credit</Typography>
             </Grid>
           </Grid>
           <Box sx={{ mt: 1, display: 'flex', justifyContent: 'flex-end' }}>

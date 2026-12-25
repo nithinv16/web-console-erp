@@ -63,6 +63,12 @@ r = await as(S2, `SELECT erp_apply_stock_movement('${S2}', '${P_S2}', erp_ensure
 r = await bill(5000)
 ok('a customer without a limit can owe anything (as before)', !r.error, r.error)
 r = await as(S, `SELECT erp_cancel_invoice('${S}', '${r.rows?.[0]?.r?.invoice_id}', 'test') AS r`)
+await pg(`UPDATE customers SET credit_limit = 0 WHERE id = '${CB}'`)
+r = await bill(5000, CB)
+ok('a limit of 0 (the live default and what the retailer app writes) means no limit', !r.error, r.error)
+r = await as(S, `SELECT erp_cancel_invoice('${S}', '${r.rows?.[0]?.r?.invoice_id}', 'test') AS r`)
+r = await as(S, `SELECT erp_customer_exposure('${S}', '${CB}') AS r`)
+ok('...and is shown as no limit', r.rows?.[0]?.r?.credit_limit === null && r.rows[0].r.blocked_reason === null, JSON.stringify(r))
 
 // ---------------------------------------------------------------------------
 // F07.1: limit 1,000, owes 700, 200 committed on a sales order; 150 more is refused
