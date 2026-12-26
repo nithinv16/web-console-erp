@@ -89,6 +89,7 @@ const navigationItems: NavigationItem[] = [
     children: [
       { id: 'invoices', title: 'Invoices', icon: ic(Receipt), path: '/erp/accounting/invoices' },
       { id: 'payments', title: 'Payments', icon: ic(Bank), path: '/erp/accounting/payments' },
+      { id: 'collections', title: 'Collections', icon: ic(HandCoins), path: '/erp/accounting/collections' },
       { id: 'expenses', title: 'Expenses', icon: ic(Wallet), path: '/erp/accounting/expenses' },
       { id: 'reports', title: 'Financial Reports', icon: ic(ChartBar), path: '/erp/accounting/reports' },
       { id: 'gst-reconciliation', title: 'GST Reconciliation', icon: ic(ListChecks), path: '/erp/accounting/gst-reconciliation' }
