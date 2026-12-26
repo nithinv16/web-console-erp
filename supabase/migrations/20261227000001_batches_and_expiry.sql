@@ -1627,7 +1627,8 @@ BEGIN
                    (e->>'product') || ' batch ' || (e->>'lot_number') || ': '
                    || CASE WHEN e->>'stage' = 'expired' THEN 'expired ' || to_char((e->>'expiry_date')::DATE, 'DD Mon')
                            ELSE (e->>'days_left') || ' days left' END
-                   || ' (' || trim_scale((e->>'qty')::NUMERIC)::TEXT || ' units)', '; ') AS text
+                   || ' (' || trim_scale((e->>'qty')::NUMERIC)::TEXT
+                   || CASE WHEN (e->>'qty')::NUMERIC = 1 THEN ' unit)' ELSE ' units)' END, '; ') AS text
           FROM jsonb_array_elements(v_new) e
          GROUP BY e->>'seller_id'
     LOOP
