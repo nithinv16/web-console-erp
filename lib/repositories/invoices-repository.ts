@@ -163,7 +163,8 @@ export class InvoiceCommandError extends Error {
   hint?: string;
 
   constructor(error: any) {
-    super(error?.message || 'Invoice command failed');
+    // Batch errors (LOT_UNSALEABLE, LOT_SHORT, ...) read as plain sentences without the code.
+    super(String(error?.message || 'Invoice command failed').replace(/^LOT_[A-Z_]+:\s*/, ''));
     this.name = 'InvoiceCommandError';
     this.code = error?.code;
     this.details = error?.details;
@@ -278,6 +279,7 @@ function buildArgs(input: CreateInvoiceInput, requestId: string): Record<string,
       tax_inclusive: line.tax_inclusive ?? null,
       tax_rate_source: line.tax_rate_source ?? null,
       ...(line.scheme_id ? { scheme_id: line.scheme_id, scheme_role: line.scheme_role ?? 'qualifying' } : {}),
+      ...(line.batch_number ? { batch_number: line.batch_number } : {}),
     })),
     p_customer_id: input.customer_id ?? null,
     p_supplier_id: input.supplier_id ?? null,

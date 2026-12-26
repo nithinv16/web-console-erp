@@ -13,10 +13,10 @@ import { newRequestId } from '@/lib/services/erp-rpc';
 
 const db = () => createClient() as any;
 
-/** Postgres raises carry a CONTEXT block; keep the human part. */
+/** Postgres raises carry a CONTEXT block; keep the human part. Batch errors (LOT_*) drop their code. */
 export function commandError(error: any): Error {
   const msg = String(error?.message || error || 'The operation could not be completed');
-  return new Error(msg.split('\nCONTEXT:')[0].replace(/^ERROR:\s*/, ''));
+  return new Error(msg.split('\nCONTEXT:')[0].replace(/^ERROR:\s*/, '').replace(/^LOT_[A-Z_]+:\s*/, ''));
 }
 
 async function rpc<T = any>(fn: string, args: Record<string, unknown>): Promise<T> {
@@ -169,7 +169,8 @@ export async function setPurchaseOrderStatus(sellerId: string, id: string, statu
 export async function receivePurchaseOrder(
   sellerId: string,
   id: string,
-  lines: { item_id: string; quantity: number }[],
+  /** batch_number / expiry_date / mfg_date / mrp: the supplier's batch, for products that track batches. */
+  lines: { item_id: string; quantity: number; batch_number?: string; expiry_date?: string; mfg_date?: string; mrp?: number }[],
   requestId: string
 ) {
   return rpc<{ status: string }>('erp_receive_purchase_order', {

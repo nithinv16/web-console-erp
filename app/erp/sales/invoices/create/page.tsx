@@ -64,6 +64,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { createClient } from '@/lib/supabase';
 import { toast } from 'react-hot-toast';
+import BatchPicker from '@/components/erp/BatchPicker';
+import { useSaleableLots } from '@/hooks/useSaleableLots';
 import PageShell from '@/components/erp/PageShell';
 import { amountInWords } from '@/lib/services/pdf/amount-in-words';
 import { usePricesIncludeGst } from '@/hooks/usePricesIncludeGst';
@@ -123,6 +125,8 @@ interface InvoiceItem {
     auto_price?: boolean;
     /** discount_percent was set by a trade offer (and is cleared when the offer stops applying). */
     scheme_discount?: boolean;
+    /** Batch chosen for a product that tracks batches; empty = earliest expiry first. */
+    batch_number?: string | null;
 }
 
 interface InvoiceData {
@@ -576,6 +580,7 @@ function CreateInvoicePageContent() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [invoice.items, offers.evaluate, products]);
     const schemeTags = React.useMemo(() => schemeLineTags(schemeResult), [schemeResult]);
+    const lotsByProduct = useSaleableLots(user?.id || '', invoice.items.map((i) => i.product_id));
     // Put each discount offer's percent on its lines (and take it off when it stops applying).
     useEffect(() => {
         setInvoice(prev => {
@@ -628,6 +633,7 @@ function CreateInvoicePageContent() {
                     auto_price: true,
                     tax_rate: product.tax_rate ?? 18,
                     tax_inclusive: product.tax_inclusive,
+                    batch_number: null,
                 };
                 return priceLine(updatedItem, product.tax_inclusive);
             }),
@@ -678,6 +684,7 @@ function CreateInvoicePageContent() {
                     // Per line, the same choice the preview used (and the POS makes).
                     tax_inclusive: item.tax_inclusive ?? pricesIncludeGst,
                     ...(schemeTags.get(item.id) ? { scheme_id: schemeTags.get(item.id)!.scheme_id, scheme_role: 'qualifying' } : {}),
+                    ...(invoice.invoice_type === 'sales' && item.product_id && item.batch_number ? { batch_number: item.batch_number } : {}),
                 })),
                 // Free goods from offers: ₹0 lines that still leave stock.
                 ...(invoice.invoice_type === 'sales' ? rewardLines(schemeResult, productName).map((r) => ({
@@ -1201,6 +1208,10 @@ function CreateInvoicePageContent() {
                                                     }}
                                                     renderInput={(params) => <TextField {...params} placeholder="Item Name" variant="standard" fullWidth InputProps={{ ...params.InputProps, disableUnderline: true }} />}
                                                 />
+                                                {item.product_id && invoice.invoice_type === 'sales' && (
+                                                    <BatchPicker lots={lotsByProduct[item.product_id]} value={item.batch_number} quantity={Number(item.quantity) || 0}
+                                                        onChange={(b) => setInvoice((prev) => ({ ...prev, items: prev.items.map((x) => (x.id === item.id ? { ...x, batch_number: b } : x)) }))} />
+                                                )}
                                             </TableCell>
                                             <TableCell>
                                                 <TextField value={item.hsn_code} onChange={(e) => updateItem(item.id, 'hsn_code', e.target.value)} variant="standard" fullWidth InputProps={{ disableUnderline: true }} />

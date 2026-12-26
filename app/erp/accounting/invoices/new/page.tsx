@@ -65,6 +65,8 @@ import {
 } from '@/lib/services/invoice-totals'
 import { newRequestId } from '@/lib/services/erp-rpc'
 import toast from 'react-hot-toast'
+import BatchPicker from '@/components/erp/BatchPicker'
+import { useSaleableLots } from '@/hooks/useSaleableLots'
 
 interface InvoiceItem {
   id: string
@@ -89,6 +91,8 @@ interface InvoiceItem {
   taxInclusive?: boolean
   /** The price was filled in (catalogue / price list): it follows customer and quantity until edited. */
   autoPrice?: boolean
+  /** Batch chosen for a product that tracks batches; empty = earliest expiry first. */
+  batchNumber?: string | null
 }
 
 /** The fields of the seller's products that a sales line needs. */
@@ -309,11 +313,11 @@ export default function NewInvoicePage() {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item
       if (product === null) {
-        return { ...item, productId: null, hsnCode: null, unit: null, productTaxRate: null, taxInclusive: undefined }
+        return { ...item, productId: null, hsnCode: null, unit: null, productTaxRate: null, taxInclusive: undefined, batchNumber: null }
       }
       if (typeof product === 'string') {
         // Typed text that is not a catalogue product: a free-text service line.
-        return { ...item, description: product, productId: null, hsnCode: null, unit: null, productTaxRate: null, taxInclusive: undefined }
+        return { ...item, description: product, productId: null, hsnCode: null, unit: null, productTaxRate: null, taxInclusive: undefined, batchNumber: null }
       }
       const rate = product.tax_rate ?? (taxMode === 'line' ? item.taxRate : globalTaxRate)
       return {
@@ -327,11 +331,13 @@ export default function NewInvoicePage() {
         taxRate: rate,
         productTaxRate: product.tax_rate,
         taxInclusive: product.tax_inclusive,
+        batchNumber: null,
         cgst: rate / 2,
         sgst: rate / 2,
       }
     }))
   }
+  const lotsByProduct = useSaleableLots(user?.id || '', items.map((i) => i.productId))
 
   const addItem = () => {
     const newItem: InvoiceItem = {
@@ -655,6 +661,7 @@ export default function NewInvoicePage() {
             unit_price: item.unitPrice,
             // Trade offer: the paid line it qualified, and its discount if it is a discount offer.
             ...(tag ? { scheme_id: tag.scheme_id, scheme_role: 'qualifying' as const, discount_percentage: tag.discount_percentage ?? 0 } : {}),
+            ...(item.productId && item.batchNumber ? { batch_number: item.batchNumber } : {}),
             tax_rate: rate,
             // Per line, sent explicitly so the saved invoice, the offline copy and this
             // preview all make the same inclusive/exclusive choice as the POS.
@@ -1037,6 +1044,10 @@ export default function NewInvoicePage() {
                             <Typography variant="caption" color="text.secondary">
                               {[item.hsnCode && `HSN ${item.hsnCode}`, item.productTaxRate != null && `product GST ${item.productTaxRate}%`, 'stock will be reduced'].filter(Boolean).join(' · ')}
                             </Typography>
+                          )}
+                          {item.productId && (
+                            <BatchPicker lots={lotsByProduct[item.productId]} value={item.batchNumber} quantity={Number(item.quantity) || 0}
+                              onChange={(b) => setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, batchNumber: b } : x)))} />
                           )}
                         </TableCell>
                         <TableCell align="right">

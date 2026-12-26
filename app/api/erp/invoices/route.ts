@@ -129,6 +129,11 @@ export async function POST(request: NextRequest) {
                 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((item as any).scheme_id)
                 ? { scheme_id: (item as any).scheme_id, scheme_role: (item as any).scheme_role === 'reward' ? 'reward' : 'qualifying' }
                 : {}),
+            // Batch to sell from (20261227000001); the database checks it can be sold.
+            ...(typeof (item as any).batch_number === 'string' && (item as any).batch_number.trim()
+                && (item as any).batch_number.trim().length <= 60
+                ? { batch_number: (item as any).batch_number.trim() }
+                : {}),
         }));
 
         const { data, error } = await supabase.rpc('erp_create_invoice', {

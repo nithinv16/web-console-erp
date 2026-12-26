@@ -41,7 +41,8 @@ export interface InvoiceCreditNotes {
 }
 
 export interface CreateCreditNoteInput {
-  lines: Array<{ invoice_item_id: string; quantity: number }>;
+  /** batch_number: the batch the units go back to (only one the bill sold). */
+  lines: Array<{ invoice_item_id: string; quantity: number; batch_number?: string }>;
   reason: string;
   restock?: boolean;
   credit_date?: string | null;

@@ -1,8 +1,9 @@
 'use client';
 /**
  * Purchase order: create / edit a draft, send it, cancel it, receive goods into stock
- * (erp_receive_purchase_order posts each line to the stock ledger at the PO rate) and
- * print.
+ * (erp_receive_purchase_order posts each line to the stock ledger at the PO rate; products
+ * that track batches are received with the supplier's batch number, expiry, MFG and MRP)
+ * and print.
  */
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -19,6 +20,10 @@ import {
   getPurchaseOrder, newRequestId, receivePurchaseOrder, savePurchaseOrder, setPurchaseOrderStatus,
 } from '@/lib/repositories/erp-modules';
 import { printDocument, sellerBlock, localDate } from '@/lib/services/print-document';
+import { trackedProductIds } from '@/lib/repositories/batches';
+
+interface ReceiveBatch { batch_number: string; expiry_date: string; mfg_date: string; mrp: string }
+const emptyBatch: ReceiveBatch = { batch_number: '', expiry_date: '', mfg_date: '', mrp: '' };
 
 const STATUS_COLOR: Record<string, any> = {
   draft: 'default', sent: 'info', partially_received: 'warning', received: 'success', cancelled: 'error',
@@ -42,6 +47,8 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
   const [lines, setLines] = useState<EditableLine[]>([emptyLine()]);
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [receiveQty, setReceiveQty] = useState<Record<string, string>>({});
+  const [receiveBatch, setReceiveBatch] = useState<Record<string, ReceiveBatch>>({});
+  const [trackedIds, setTrackedIds] = useState<Set<string>>(new Set());
   const saveKey = useRef(newRequestId('save_purchase_order'));
   const receiveKey = useRef(newRequestId('receive_purchase_order'));
 
@@ -111,17 +118,43 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
     }
   };
 
-  const openReceive = () => {
+  const openReceive = async () => {
     receiveKey.current = newRequestId('receive_purchase_order');
     setReceiveQty(Object.fromEntries((po.items || []).map((i: any) => [i.id, String(Math.max(0, Number(i.quantity) - Number(i.received_quantity || 0)))])));
+    setReceiveBatch({});
+    try {
+      setTrackedIds(await trackedProductIds(sellerId, (po.items || []).map((i: any) => i.product_id)));
+    } catch {
+      setTrackedIds(new Set());
+    }
     setReceiveOpen(true);
   };
+  const setBatchField = (itemId: string, k: keyof ReceiveBatch, v: string) =>
+    setReceiveBatch((p) => ({ ...p, [itemId]: { ...(p[itemId] || emptyBatch), [k]: v } }));
 
   const handleReceive = async () => {
+    const productOf = (itemId: string) => (po.items || []).find((i: any) => i.id === itemId)?.product_id;
     const payload = Object.entries(receiveQty)
-      .map(([item_id, q]) => ({ item_id, quantity: Number(q) || 0 }))
+      .map(([item_id, q]) => {
+        const line: Record<string, unknown> = { item_id, quantity: Number(q) || 0 };
+        const b = receiveBatch[item_id];
+        if (trackedIds.has(productOf(item_id)) && b) {
+          if (b.batch_number.trim()) line.batch_number = b.batch_number.trim();
+          if (b.expiry_date) line.expiry_date = b.expiry_date;
+          if (b.mfg_date) line.mfg_date = b.mfg_date;
+          if (b.mrp) line.mrp = Number(b.mrp);
+        }
+        return line as { item_id: string; quantity: number };
+      })
       .filter((l) => l.quantity > 0);
     if (payload.length === 0) return toast.error('Enter a received quantity');
+    const missing = payload.filter((l: any) => trackedIds.has(productOf(l.item_id)) && !l.batch_number);
+    if (missing.length > 0) {
+      const names = missing.map((l) => (po.items || []).find((i: any) => i.id === l.item_id)?.description).join(', ');
+      return toast.error(`Enter the batch number for ${names}`);
+    }
+    const badDates = payload.find((l: any) => l.mfg_date && l.expiry_date && l.mfg_date > l.expiry_date);
+    if (badDates) return toast.error('A manufacturing date is after its expiry date');
     setSaving(true);
     try {
       const res = await receivePurchaseOrder(sellerId, po.id, payload, receiveKey.current);
@@ -241,11 +274,12 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
         </Box>
       )}
 
-      <Dialog open={receiveOpen} onClose={() => !saving && setReceiveOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog open={receiveOpen} onClose={() => !saving && setReceiveOpen(false)} maxWidth={trackedIds.size > 0 ? 'md' : 'sm'} fullWidth>
         <DialogTitle>Receive goods</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
             Received quantities are added to stock at the PO rate.
+            {trackedIds.size > 0 && ' Products that track batches need the batch number from the supplier\'s bill; add the expiry date where it has one.'}
           </Typography>
           <Table size="small">
             <TableHead><TableRow><TableCell>Item</TableCell><TableCell align="right">Open</TableCell><TableCell align="right" sx={{ width: 130 }}>Received now</TableCell></TableRow></TableHead>
@@ -254,7 +288,21 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
                 const open = Number(i.quantity) - Number(i.received_quantity || 0);
                 return (
                   <TableRow key={i.id}>
-                    <TableCell>{i.description}{!i.product_id && <Typography variant="caption" display="block" color="text.secondary">Not a stock item</Typography>}</TableCell>
+                    <TableCell>
+                      {i.description}{!i.product_id && <Typography variant="caption" display="block" color="text.secondary">Not a stock item</Typography>}
+                      {trackedIds.has(i.product_id) && open > 0 && (
+                        <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
+                          <TextField size="small" label="Batch no." required value={receiveBatch[i.id]?.batch_number ?? ''} sx={{ width: 130 }}
+                            onChange={(e) => setBatchField(i.id, 'batch_number', e.target.value)} />
+                          <TextField size="small" type="date" label="Expiry" InputLabelProps={{ shrink: true }} value={receiveBatch[i.id]?.expiry_date ?? ''} sx={{ width: 150 }}
+                            onChange={(e) => setBatchField(i.id, 'expiry_date', e.target.value)} />
+                          <TextField size="small" type="date" label="MFG" InputLabelProps={{ shrink: true }} value={receiveBatch[i.id]?.mfg_date ?? ''} sx={{ width: 150 }}
+                            onChange={(e) => setBatchField(i.id, 'mfg_date', e.target.value)} />
+                          <TextField size="small" type="number" label="MRP" value={receiveBatch[i.id]?.mrp ?? ''} sx={{ width: 100 }}
+                            onChange={(e) => setBatchField(i.id, 'mrp', e.target.value)} />
+                        </Box>
+                      )}
+                    </TableCell>
                     <TableCell align="right">{open} {i.unit || ''}</TableCell>
                     <TableCell align="right">
                       <TextField size="small" type="number" disabled={open <= 0} value={receiveQty[i.id] ?? ''} inputProps={{ min: 0, max: open, step: 'any' }}

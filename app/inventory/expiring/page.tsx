@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
-// Read batch_tracking / erp_products, which do not exist; stock is not tracked by batch or expiry date yet, so there is nothing to list.
+// The old page read batch_tracking / erp_products, which do not exist. Batches and expiry
+// now live in the ERP (20261227000001_batches_and_expiry.sql).
 export default function LegacyInventoryExpiringPage() {
-  redirect('/inventory')
+  redirect('/erp/inventory/batches')
 }

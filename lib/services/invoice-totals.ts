@@ -72,6 +72,8 @@ export interface InvoiceLineInput {
   /** Trade offer this line belongs to (20261225000001): a paid 'qualifying' line or a free 'reward' line. */
   scheme_id?: string | null;
   scheme_role?: 'qualifying' | 'reward' | null;
+  /** The batch to sell from (products that track batches, 20261227000001). Omit for earliest expiry first. */
+  batch_number?: string | null;
 }
 /** A line with every derived amount filled in. */
 export interface ComputedInvoiceLine extends InvoiceLineInput {

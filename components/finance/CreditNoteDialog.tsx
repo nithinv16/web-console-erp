@@ -8,6 +8,9 @@
  * erp_create_credit_note will compute it (prorated from what the line was charged), and
  * submits once through POST /api/erp/invoices/[id]/credit-notes. One idempotency key per
  * dialog session: resubmitting after an error replays rather than duplicates.
+ *
+ * Products that track batches: returned units go back to a batch this bill sold
+ * (automatic: the latest sold first), or to the one the user picks from that list.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +25,7 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  MenuItem,
   Paper,
   Table,
   TableBody,
@@ -43,6 +47,8 @@ import {
   createCreditNote,
   fetchInvoiceCreditNotes,
 } from '@/lib/repositories/invoice-commands';
+import { invoiceLots, type InvoiceLot } from '@/lib/repositories/batches';
+import { useAuth } from '@/contexts/AuthContext';
 
 export interface CreditNoteDialogProps {
   open: boolean;
@@ -79,7 +85,11 @@ function parseQty(raw: string, line: CreditableInvoiceLine): number | null {
 }
 
 export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: CreditNoteDialogProps) {
+  const { user } = useAuth();
+  const sellerId = user?.id || '';
   const [data, setData] = useState<InvoiceCreditNotes | null>(null);
+  const [lotsByProduct, setLotsByProduct] = useState<Record<string, InvoiceLot[]>>({});
+  const [batches, setBatches] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [quantities, setQuantities] = useState<Record<string, string>>({});
@@ -119,10 +129,23 @@ export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: 
     setSubmitError(null);
     setCreated(null);
     setSubmitting(false);
+    setLotsByProduct({});
+    setBatches({});
     const controller = new AbortController();
     void load(invoiceId, controller.signal);
+    // Batches this bill sold (only for products that track batches; empty otherwise).
+    if (sellerId) {
+      invoiceLots(sellerId, invoiceId)
+        .then((rows) => {
+          if (controller.signal.aborted) return;
+          const by: Record<string, InvoiceLot[]> = {};
+          for (const r of rows) (by[r.product_id] ||= []).push(r);
+          setLotsByProduct(by);
+        })
+        .catch(() => { /* batches not available: returns go back automatically */ });
+    }
     return () => controller.abort();
-  }, [open, invoiceId, load]);
+  }, [open, invoiceId, load, sellerId]);
 
   const lines = useMemo(() => data?.lines ?? [], [data]);
 
@@ -131,7 +154,17 @@ export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: 
     [lines, quantities]
   );
 
-  const hasInvalid = parsed.some(({ qty }) => qty !== null && Number.isNaN(qty));
+  /** The chosen batch for a line, and whether the quantity fits what the bill sold from it. */
+  const batchFor = (line: CreditableInvoiceLine) => {
+    const name = batches[line.invoice_item_id] || '';
+    const lot = name ? (lotsByProduct[line.product_id || ''] || []).find((l) => l.lot_number === name) : undefined;
+    return { name, lot };
+  };
+  const batchTooMany = (line: CreditableInvoiceLine, qty: number | null) => {
+    const { lot } = batchFor(line);
+    return !!lot && restock && qty !== null && !Number.isNaN(qty) && qty > lot.returnable + 1e-9;
+  };
+  const hasInvalid = parsed.some(({ line, qty }) => (qty !== null && Number.isNaN(qty)) || batchTooMany(line, qty));
   const selected = parsed.filter(
     (entry): entry is { line: CreditableInvoiceLine; qty: number } =>
       entry.qty !== null && !Number.isNaN(entry.qty)
@@ -187,7 +220,12 @@ export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: 
       const result = await createCreditNote(
         invoiceId,
         {
-          lines: selected.map(({ line, qty }) => ({ invoice_item_id: line.invoice_item_id, quantity: qty })),
+          lines: selected.map(({ line, qty }) => {
+            const { name } = batchFor(line);
+            return restock && name
+              ? { invoice_item_id: line.invoice_item_id, quantity: qty, batch_number: name }
+              : { invoice_item_id: line.invoice_item_id, quantity: qty };
+          }),
           reason: reason.trim(),
           restock,
           credit_date: creditDate || null,
@@ -278,6 +316,30 @@ export default function CreditNoteDialog({ open, invoice, onClose, onCreated }: 
                             {formatCurrency(line.total_amount)} charged
                             {line.unit ? ` · ${line.unit}` : ''}
                           </Typography>
+                          {restock && !exhausted && (lotsByProduct[line.product_id || ''] || []).length > 0 && (
+                            <TextField
+                              select
+                              size="small"
+                              label="Back to batch"
+                              value={batches[line.invoice_item_id] ?? ''}
+                              onChange={(e) => setBatches((prev) => ({ ...prev, [line.invoice_item_id]: e.target.value }))}
+                              disabled={!!blockedReason || submitting}
+                              error={batchTooMany(line, qty)}
+                              helperText={batchTooMany(line, qty) ? `Only ${formatQty(batchFor(line).lot!.returnable)} of this batch can come back` : undefined}
+                              sx={{ mt: 1, minWidth: 220, display: 'flex' }}
+                              SelectProps={{ displayEmpty: true }}
+                              InputLabelProps={{ shrink: true }}
+                            >
+                              <MenuItem value="">Automatic (the batch sold last)</MenuItem>
+                              {(lotsByProduct[line.product_id || ''] || []).map((l) => (
+                                <MenuItem key={l.lot_id} value={l.lot_number} disabled={l.returnable <= 0}>
+                                  {l.lot_number}
+                                  {l.expiry_date ? ` · exp ${new Date(`${l.expiry_date}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' })}` : ''}
+                                  {` · ${formatQty(l.returnable)} of ${formatQty(l.sold)} returnable`}
+                                </MenuItem>
+                              ))}
+                            </TextField>
+                          )}
                         </TableCell>
                         <TableCell align="right">{formatQty(line.quantity)}</TableCell>
                         <TableCell align="right">{formatQty(line.credited_quantity)}</TableCell>

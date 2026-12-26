@@ -75,6 +75,8 @@ export function rpcErrorResponse(error: PgError, fallbackMessage: string, logLab
     console.error(`[${logLabel}]`, error)
     return NextResponse.json({ error: fallbackMessage, code: 'INTERNAL_ERROR' }, { status })
   }
-  const message = String(error.message || fallbackMessage).split('\nCONTEXT:')[0].trim().slice(0, 300)
+  // Batch errors (LOT_*) read as plain sentences; credit errors keep their code (the UI parses it).
+  const message = String(error.message || fallbackMessage).split('\nCONTEXT:')[0].trim()
+    .replace(/^LOT_[A-Z_]+:\s*/, '').slice(0, 300)
   return NextResponse.json({ error: message, code: error.code }, { status })
 }

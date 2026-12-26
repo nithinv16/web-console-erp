@@ -84,7 +84,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             return badRequest(`A credit note can have at most ${MAX_LINES} lines`);
         }
 
-        const lines: Array<{ invoice_item_id: string; quantity: number }> = [];
+        const lines: Array<{ invoice_item_id: string; quantity: number; batch_number?: string }> = [];
         const seen = new Set<string>();
         for (let i = 0; i < body.lines.length; i += 1) {
             const raw = body.lines[i] as Record<string, unknown> | null;
@@ -101,7 +101,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             if (quantity === null) {
                 return badRequest(`Line ${i + 1}: quantity must be a number greater than 0 with at most 3 decimals`);
             }
-            lines.push({ invoice_item_id: itemId, quantity });
+            // Optional: the batch the units go back to (products that track batches). The
+            // database refuses a batch this bill did not sell.
+            const batch = raw.batch_number;
+            if (batch !== undefined && batch !== null && (typeof batch !== 'string' || batch.trim().length > 60)) {
+                return badRequest(`Line ${i + 1}: batch_number must be text of at most 60 characters`);
+            }
+            lines.push(typeof batch === 'string' && batch.trim()
+                ? { invoice_item_id: itemId, quantity, batch_number: batch.trim() }
+                : { invoice_item_id: itemId, quantity });
         }
 
         const reason = typeof body.reason === 'string' ? body.reason.trim() : '';

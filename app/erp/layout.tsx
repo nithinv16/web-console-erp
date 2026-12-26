@@ -13,7 +13,7 @@ import {
   SlidersHorizontal, ListChecks, CurrencyCircleDollar, Bank, Wallet, ChartBar,
   IdentificationBadge, UserPlus, Money, ChartLineUp, GearSix,
   Bell, UserCircle, List as ListIcon, SignOut, Question,
-  CaretDown, CaretUp, Storefront, Sun, MoonStars, Tag, Gift
+  CaretDown, CaretUp, Storefront, Sun, MoonStars, Tag, Gift, CalendarX
 } from '@phosphor-icons/react'
 import { useRouter, usePathname } from 'next/navigation'
 import { useColorMode } from '@/contexts/ColorModeContext'
@@ -76,6 +76,7 @@ const navigationItems: NavigationItem[] = [
     icon: ic(Package),
     children: [
       { id: 'products', title: 'Products', icon: ic(Cube), path: '/erp/inventory/products' },
+      { id: 'batches', title: 'Batches & Expiry', icon: ic(CalendarX), path: '/erp/inventory/batches' },
       { id: 'warehouses', title: 'Warehouses', icon: ic(Warehouse), path: '/erp/inventory/warehouses' },
       { id: 'stock-movements', title: 'Stock Movements', icon: ic(ArrowsLeftRight), path: '/erp/inventory/movements' },
       { id: 'stock-adjustments', title: 'Stock Adjustments', icon: ic(SlidersHorizontal), path: '/erp/inventory/adjustments' },
