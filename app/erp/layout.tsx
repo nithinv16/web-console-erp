@@ -67,6 +67,7 @@ const navigationItems: NavigationItem[] = [
     children: [
       { id: 'purchase-orders', title: 'Purchase Orders', icon: ic(ClipboardText), path: '/erp/purchase/orders' },
       { id: 'suppliers', title: 'Suppliers', icon: ic(Buildings), path: '/erp/purchase/suppliers' },
+      { id: 'supplier-claims', title: 'Supplier Claims', icon: ic(Receipt), path: '/erp/purchase/claims' },
       { id: 'rfq', title: 'RFQ', icon: ic(FileText), path: '/erp/purchase/rfq' }
     ]
   },

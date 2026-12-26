@@ -456,6 +456,7 @@ export default function SuppliersPage() {
                       <IconButton size="small" title="Edit" onClick={() => handleEditSupplier(supplier)}>
                         <Edit />
                       </IconButton>
+                      <Button size="small" onClick={() => router.push(`/erp/purchase/claims?supplier=${supplier.id}`)}>Claims</Button>
                       <IconButton size="small" title="Delete" onClick={() => handleDelete(supplier.id)}>
                         <Delete />
                       </IconButton>
