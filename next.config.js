@@ -301,7 +301,7 @@ const nextConfig = {
       { source: '/assistant', destination: '/erp/oi', permanent: false },
       { source: '/reports', destination: '/erp/accounting/reports', permanent: false },
       { source: '/reports/:path*', destination: '/erp/accounting/reports', permanent: false },
-      { source: '/finance/bank-reconciliation', destination: '/erp/accounting/payments', permanent: false },
+      { source: '/finance/bank-reconciliation', destination: '/erp/accounting/bank', permanent: false },
       { source: '/settings/tax', destination: '/erp/settings', permanent: false },
       { source: '/settings/encryption', destination: '/settings', permanent: false },
       // Old pricing URLs: schemes and price lists live under /erp/sales.

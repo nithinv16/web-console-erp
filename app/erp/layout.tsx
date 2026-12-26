@@ -92,6 +92,7 @@ const navigationItems: NavigationItem[] = [
       { id: 'invoices', title: 'Invoices', icon: ic(Receipt), path: '/erp/accounting/invoices' },
       { id: 'payments', title: 'Payments', icon: ic(Bank), path: '/erp/accounting/payments' },
       { id: 'collections', title: 'Collections', icon: ic(HandCoins), path: '/erp/accounting/collections' },
+      { id: 'bank-reconciliation', title: 'Bank Reconciliation', icon: ic(Bank), path: '/erp/accounting/bank' },
       { id: 'expenses', title: 'Expenses', icon: ic(Wallet), path: '/erp/accounting/expenses' },
       { id: 'reports', title: 'Financial Reports', icon: ic(ChartBar), path: '/erp/accounting/reports' },
       { id: 'gst-reconciliation', title: 'GST Reconciliation', icon: ic(ListChecks), path: '/erp/accounting/gst-reconciliation' }
