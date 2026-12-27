@@ -114,8 +114,12 @@ export default function FinancialReportsPage() {
     const avgCost = weightedAverageCosts(data.stock || [])
     // Unit cost at sale, per (sale reference, product), from the recorded movements.
     const saleCost = recordedUnitCosts(data.moves || [])
+    // Recorded cost first; today's average cost only as a labelled estimate (counted in
+    // cogsEstimated so the report says how much of the cost is not recorded).
+    let cogsEstimated = 0
     const costOf = (ref: string | null | undefined, productId: string): number | undefined =>
       (ref ? saleCost.get(`${ref}|${productId}`) : undefined) ?? avgCost.get(productId)
+    const isEstimate = (ref: string | null | undefined, productId: string) => !(ref && saleCost.has(`${ref}|${productId}`))
     let cogs = 0
     let cogsUnpriced = 0
     for (const i of sales) for (const it of i.items || []) {
@@ -126,6 +130,7 @@ export default function FinancialReportsPage() {
       const c = costOf(ref, it.product_id)
       if (c == null) { cogsUnpriced++; continue }
       cogs += Number(it.quantity) * c // credit-note lines carry negative quantities
+      if (isEstimate(ref, it.product_id)) cogsEstimated += Number(it.quantity) * c
     }
     // App orders: lines linked to a product are costed the same way. Custom lines (typed
     // in by the retailer, product_id null) have no cost, so gross profit on them is overstated.
@@ -134,6 +139,7 @@ export default function FinancialReportsPage() {
       const c = it?.product_id ? costOf(o.id, it.product_id) : undefined
       if (c == null) { appUncosted += Number(it?.price || 0) * Number(it?.quantity || 0); continue }
       cogs += Number(it.quantity || 0) * c
+      if (isEstimate(o.id, it.product_id)) cogsEstimated += Number(it.quantity || 0) * c
     }
     const expenses = (data.exp || []).reduce((s: number, e: any) => s + Number(e.amount || 0) - Number(e.tax_amount || 0), 0)
     const expenseGst = (data.exp || []).reduce((s: number, e: any) => s + Number(e.tax_amount || 0), 0)
@@ -167,7 +173,7 @@ export default function FinancialReportsPage() {
     for (const p of received) byMethod.set(String(p.payment_method || 'other').toLowerCase(), (byMethod.get(String(p.payment_method || 'other').toLowerCase()) || 0) + Number(p.amount || 0))
 
     return {
-      salesTaxable, appSales, appUncosted, revenue, cogs, cogsUnpriced, grossProfit, expenses, byCategory: Array.from(byCategory.entries()).sort((a, b) => b[1] - a[1]),
+      salesTaxable, appSales, appUncosted, revenue, cogs, cogsUnpriced, cogsEstimated, grossProfit, expenses, byCategory: Array.from(byCategory.entries()).sort((a, b) => b[1] - a[1]),
       payroll, netProfit, cgst, sgst, igst, outputGst, inputGst, purchases, debtors, buckets,
       cashIn: received.reduce((s: number, p: any) => s + Number(p.amount || 0), 0), byMethod: Array.from(byMethod.entries()),
     }
@@ -239,7 +245,7 @@ export default function FinancialReportsPage() {
                   </TableBody>
                 </Table>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-                  Cost of goods sold uses the cost at the time of each sale; sales recorded before costs were kept use the product&apos;s current average cost{r.cogsUnpriced ? `; ${r.cogsUnpriced} line(s) had no cost and count as zero` : ''}. Purchases received in this period: {money(r.purchases)}.
+                  Cost of goods sold uses the cost at the time of each sale{r.cogsEstimated ? `; ${money(r.cogsEstimated)} of it is an estimate at today's average cost, for sales with no recorded cost` : ''}{r.cogsUnpriced ? `; ${r.cogsUnpriced} line(s) had no cost and count as zero` : ''}. Profit by bill and product (which leaves unknown costs out) is under Accounting → Profit by Bill & Product. Purchases received in this period: {money(r.purchases)}.
                 </Typography>
                 {r.appSales > 0 && (
                   <Alert severity="info" sx={{ mt: 1 }}>

@@ -78,6 +78,7 @@ import { toast } from 'react-hot-toast';
 import MobileTableWrapper from '@/components/common/MobileResponsive';
 import PageShell from '@/components/erp/PageShell';
 import CreditNoteDialog from '@/components/finance/CreditNoteDialog';
+import InvoiceProfitDialog from '@/components/erp/InvoiceProfitDialog';
 import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog';
 import { downloadCsv } from '@/lib/utils/csv';
 import { localDate } from '@/lib/services/print-document';
@@ -171,6 +172,7 @@ export default function InvoicesPage() {
     const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
     // Dialog targets outlive the menu, which clears selectedInvoice on close.
     const [creditTarget, setCreditTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
+    const [profitTarget, setProfitTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
     const [cancelTarget, setCancelTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
     const [stats, setStats] = useState<InvoiceStats>({
         totalInvoices: 0,
@@ -876,6 +878,18 @@ export default function InvoicesPage() {
                     <ListItemIcon><Print fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
                     <ListItemText>Print</ListItemText>
                 </MenuItem>
+                {selectedInvoice && (selectedInvoice as any).invoice_type !== 'purchase' && !['draft', 'cancelled'].includes(selectedInvoice.status) && (
+                    <MenuItem
+                        onClick={() => {
+                            setProfitTarget({ id: (selectedInvoice as any).reverses_invoice_id || selectedInvoice.id, invoice_number: selectedInvoice.invoice_number });
+                            handleMenuClose();
+                        }}
+                        sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}
+                    >
+                        <ListItemIcon><TrendingUp fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
+                        <ListItemText>View profit</ListItemText>
+                    </MenuItem>
+                )}
                 <Divider sx={{ borderColor: 'var(--obsidian-border)' }} />
                 {selectedInvoice && !selectedInvoice.reverses_invoice_id &&
                     !['draft', 'cancelled'].includes(selectedInvoice.status) && [
@@ -905,6 +919,12 @@ export default function InvoicesPage() {
                 ]}
             </Menu>
 
+            <InvoiceProfitDialog
+                open={Boolean(profitTarget)}
+                sellerId={user?.id || ''}
+                invoice={profitTarget}
+                onClose={() => setProfitTarget(null)}
+            />
             <CreditNoteDialog
                 open={Boolean(creditTarget)}
                 invoice={creditTarget}

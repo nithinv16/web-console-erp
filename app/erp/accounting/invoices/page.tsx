@@ -58,7 +58,8 @@ import {
   Warning,
   Schedule,
   AssignmentReturn,
-  Block
+  Block,
+  TrendingUp,
 } from '@mui/icons-material'
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs'
 import { sanitizePostgRestFilterValue } from '@/lib/utils/sql-injection-prevention'
@@ -69,6 +70,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { esc } from '@/lib/services/invoice-print'
 import RecordPaymentDialog from '@/components/finance/RecordPaymentDialog'
 import CreditNoteDialog from '@/components/finance/CreditNoteDialog'
+import InvoiceProfitDialog from '@/components/erp/InvoiceProfitDialog'
 import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog'
 import { applyPaymentStatusFilter, paymentStatusOf } from '@/lib/services/invoice-payment-filter'
 import { localDate } from '@/lib/services/print-document'
@@ -113,6 +115,7 @@ export default function InvoicesPage() {
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false)
   const [selectedTemplate, setSelectedTemplate] = useState('modern')
   const [creditNoteOpen, setCreditNoteOpen] = useState(false)
+  const [profitOpen, setProfitOpen] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   
@@ -1350,6 +1353,17 @@ export default function InvoicesPage() {
           <ListItemIcon><Download /></ListItemIcon>
           <ListItemText>Download PDF</ListItemText>
         </MenuItem>
+        {selectedInvoice && (selectedInvoice as any).invoice_type !== 'purchase' && !['draft', 'cancelled'].includes(selectedInvoice.status) && (
+          <MenuItem
+            onClick={() => {
+              setProfitOpen(true)
+              setActionMenuAnchor(null)
+            }}
+          >
+            <ListItemIcon><TrendingUp /></ListItemIcon>
+            <ListItemText>View profit</ListItemText>
+          </MenuItem>
+        )}
         {/* "Email Customer" was a TODO that did nothing; removed until it is wired. */}
         {selectedInvoice && !selectedInvoice.reverses_invoice_id &&
           !['draft', 'cancelled', 'paid'].includes(selectedInvoice.status) && (
@@ -1423,6 +1437,12 @@ export default function InvoicesPage() {
         }
         onClose={() => setPaymentOpen(false)}
         onRecorded={() => fetchInvoices()}
+      />
+      <InvoiceProfitDialog
+        open={profitOpen}
+        sellerId={user?.id || ''}
+        invoice={selectedInvoice ? { id: (selectedInvoice as any).reverses_invoice_id || selectedInvoice.id, invoice_number: selectedInvoice.invoice_number } : null}
+        onClose={() => setProfitOpen(false)}
       />
       <CreditNoteDialog
         open={creditNoteOpen}
