@@ -71,6 +71,7 @@ import { esc } from '@/lib/services/invoice-print'
 import RecordPaymentDialog from '@/components/finance/RecordPaymentDialog'
 import CreditNoteDialog from '@/components/finance/CreditNoteDialog'
 import InvoiceProfitDialog from '@/components/erp/InvoiceProfitDialog'
+import BillActionsDialog from '@/components/erp/BillActionsDialog'
 import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog'
 import { applyPaymentStatusFilter, paymentStatusOf } from '@/lib/services/invoice-payment-filter'
 import { localDate } from '@/lib/services/print-document'
@@ -116,6 +117,7 @@ export default function InvoicesPage() {
   const [selectedTemplate, setSelectedTemplate] = useState('modern')
   const [creditNoteOpen, setCreditNoteOpen] = useState(false)
   const [profitOpen, setProfitOpen] = useState(false)
+  const [billOpen, setBillOpen] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   
@@ -1337,21 +1339,15 @@ export default function InvoicesPage() {
       >
         {/* "View Details" and "Edit Invoice" linked to pages that do not exist (404).
             An issued GST invoice is corrected with a credit note, not edited. */}
+        {/* One renderer for print, PDF and share: the bill as issued, with its design. */}
         <MenuItem
           onClick={() => {
-            handleTemplateSelection('print')
+            setBillOpen(true)
+            setActionMenuAnchor(null)
           }}
         >
           <ListItemIcon><Print /></ListItemIcon>
-          <ListItemText>Print Invoice</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={() => {
-            handleTemplateSelection('pdf')
-          }}
-        >
-          <ListItemIcon><Download /></ListItemIcon>
-          <ListItemText>Download PDF</ListItemText>
+          <ListItemText>Print, PDF or share</ListItemText>
         </MenuItem>
         {selectedInvoice && (selectedInvoice as any).invoice_type !== 'purchase' && !['draft', 'cancelled'].includes(selectedInvoice.status) && (
           <MenuItem
@@ -1437,6 +1433,19 @@ export default function InvoicesPage() {
         }
         onClose={() => setPaymentOpen(false)}
         onRecorded={() => fetchInvoices()}
+      />
+      <BillActionsDialog
+        open={billOpen}
+        sellerId={user?.id || ''}
+        invoice={selectedInvoice ? {
+          id: selectedInvoice.id,
+          invoice_number: selectedInvoice.invoice_number,
+          total_amount: Math.abs(Number(selectedInvoice.total_amount || 0)),
+          customer_name: (selectedInvoice.customer as any)?.business_name ?? null,
+          customer_phone: (selectedInvoice.customer as any)?.phone_number ?? null,
+          seller_name: sellerDetails?.business_name ?? null,
+        } : null}
+        onClose={() => setBillOpen(false)}
       />
       <InvoiceProfitDialog
         open={profitOpen}

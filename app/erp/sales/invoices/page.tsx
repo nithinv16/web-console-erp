@@ -79,6 +79,7 @@ import MobileTableWrapper from '@/components/common/MobileResponsive';
 import PageShell from '@/components/erp/PageShell';
 import CreditNoteDialog from '@/components/finance/CreditNoteDialog';
 import InvoiceProfitDialog from '@/components/erp/InvoiceProfitDialog';
+import BillActionsDialog from '@/components/erp/BillActionsDialog';
 import CancelInvoiceDialog from '@/components/finance/CancelInvoiceDialog';
 import { downloadCsv } from '@/lib/utils/csv';
 import { localDate } from '@/lib/services/print-document';
@@ -173,6 +174,7 @@ export default function InvoicesPage() {
     // Dialog targets outlive the menu, which clears selectedInvoice on close.
     const [creditTarget, setCreditTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
     const [profitTarget, setProfitTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
+    const [billTarget, setBillTarget] = useState<any>(null);
     const [cancelTarget, setCancelTarget] = useState<{ id: string; invoice_number?: string } | null>(null);
     const [stats, setStats] = useState<InvoiceStats>({
         totalInvoices: 0,
@@ -870,13 +872,9 @@ export default function InvoicesPage() {
                     <ListItemIcon><Visibility fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
                     <ListItemText>View Details</ListItemText>
                 </MenuItem>
-                <MenuItem onClick={() => selectedInvoice && handleDownloadPDF(selectedInvoice)} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
-                    <ListItemIcon><Download fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
-                    <ListItemText>Download PDF</ListItemText>
-                </MenuItem>
-                <MenuItem onClick={() => selectedInvoice && handleViewInvoice(selectedInvoice)} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
+                <MenuItem onClick={() => { if (selectedInvoice) setBillTarget(selectedInvoice); handleMenuClose(); }} sx={{ '&:hover': { bgcolor: 'var(--obsidian-surface-hover)' } }}>
                     <ListItemIcon><Print fontSize="small" sx={{ color: 'var(--accent-secondary)' }} /></ListItemIcon>
-                    <ListItemText>Print</ListItemText>
+                    <ListItemText>Print, PDF or share</ListItemText>
                 </MenuItem>
                 {selectedInvoice && (selectedInvoice as any).invoice_type !== 'purchase' && !['draft', 'cancelled'].includes(selectedInvoice.status) && (
                     <MenuItem
@@ -919,6 +917,18 @@ export default function InvoicesPage() {
                 ]}
             </Menu>
 
+            <BillActionsDialog
+                open={Boolean(billTarget)}
+                sellerId={user?.id || ''}
+                invoice={billTarget ? {
+                    id: billTarget.id,
+                    invoice_number: billTarget.invoice_number,
+                    total_amount: Math.abs(Number(billTarget.total_amount || 0)),
+                    customer_name: billTarget.customer?.business_name ?? billTarget.customer_name ?? null,
+                    customer_phone: billTarget.customer?.phone_number ?? billTarget.customer_phone ?? null,
+                } : null}
+                onClose={() => setBillTarget(null)}
+            />
             <InvoiceProfitDialog
                 open={Boolean(profitTarget)}
                 sellerId={user?.id || ''}

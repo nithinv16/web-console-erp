@@ -49,5 +49,16 @@ const customJestConfig = {
   },
 }
 
+// pdfkit >= 0.17 and its font stack (fontkit 3, ...) ship ES modules only: compile them
+// for the PDF tests instead of skipping node_modules.
+const ESM_PACKAGES = ['pdfkit', 'fontkit', 'restructure', 'unicode-properties', 'unicode-trie', 'brotli', 'dfa',
+  '@swc/helpers', 'linebreak', 'png-js', '@noble/hashes', '@noble/ciphers', 'fflate']
 // createJestConfig is exported this way to ensure that next/jest can load the Next.js config which is async
-module.exports = createJestConfig(customJestConfig)
+module.exports = async () => {
+  const config = await createJestConfig(customJestConfig)()
+  config.transformIgnorePatterns = [
+    `/node_modules/(?!(${ESM_PACKAGES.join('|')})/)`,
+    ...(config.transformIgnorePatterns || []).filter((x) => !x.startsWith('/node_modules/')),
+  ]
+  return config
+}

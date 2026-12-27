@@ -73,7 +73,10 @@ import type {
   CachedInvoice,
   PosCustomerInput,
 } from '@/lib/repositories/invoices-repository';
-import { InvoicePrintFormat, printInvoice } from '@/lib/services/invoice-print';
+import type { InvoicePrintFormat } from '@/lib/services/invoice-print';
+import { addressText, buildRenderModel, docFromCached } from '@/lib/services/invoice-render/model';
+import { printRenderModel } from '@/lib/services/invoice-render/html';
+import { defaultDesignsCached } from '@/lib/repositories/invoice-designs';
 import { newRequestId } from '@/lib/services/erp-rpc';
 import { useCustomerPrices } from '@/hooks/useCustomerPrices';
 import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchemes';
@@ -425,28 +428,31 @@ export default function POSPage() {
    * No network and no /api call: the server PDF route is NetworkOnly by design and the
    * invoice may not exist server-side yet, so printing has to be entirely local.
    */
-  const handlePrint = (format: InvoicePrintFormat) => {
+  const handlePrint = async (format: InvoicePrintFormat) => {
     if (!lastBill) return;
-
-    const opened = printInvoice(
-      lastBill.invoice,
-      {
-        business_name: sellerDetails?.business_name ?? null,
-        gst_number: sellerGstin,
-        address: sellerDetails?.address ?? sellerDetails?.location_address ?? null,
+    // Same renderer and design as every other channel; the design is cached on the device
+    // so this also works offline.
+    const designs = await defaultDesignsCached(user?.id || '');
+    const roll = format === 'thermal';
+    const model = buildRenderModel({
+      doc: docFromCached(lastBill.invoice),
+      seller: {
+        name: sellerDetails?.business_name ?? null,
+        gstin: sellerGstin,
+        address: addressText(sellerDetails?.address) ?? addressText(sellerDetails?.location_address),
       },
-      lastBill.customer
+      buyer: lastBill.customer
         ? {
-            business_name: lastBill.customer.business_name,
-            phone_number: lastBill.customer.phone_number,
-            gst_number: lastBill.customer.gst_number ?? null,
-            state_code: lastBill.customer.state_code ?? null,
-            address: lastBill.customer.address ?? null,
+            name: lastBill.customer.business_name ?? null,
+            phone: lastBill.customer.phone_number ?? null,
+            gstin: lastBill.customer.gst_number ?? null,
+            address: addressText(lastBill.customer.address),
           }
         : null,
-      format
-    );
-
+      settings: roll ? designs.roll : designs.page,
+      paper: roll ? (designs.rollPaper || 'thermal80') : (designs.pagePaper || 'a4'),
+    });
+    const opened = printRenderModel(model);
     if (!opened) {
       setError('Could not open the print window. Allow pop-ups for this site and retry.');
     }

@@ -1,4 +1,8 @@
 /**
+ * @jest-environment node
+ * @jest-environment-options {"customExportConditions": ["node", "require", "default"]}
+ */
+/**
  * Smoke test: the generator lays out a discounted GST invoice without throwing.
  */
 jest.mock('@/lib/supabase', () => ({ createClient: jest.fn() }))
