@@ -46,8 +46,12 @@ import {
   Payment as PaymentIcon,
   Person as PersonIcon,
   PersonAdd as PersonAddIcon,
+  PauseCircle as HoldIcon,
+  PlayCircle as ResumeIcon,
+  PointOfSale as RegisterIcon,
   Print as PrintIcon,
   Remove as RemoveIcon,
+  Replay as RepeatIcon,
   ShoppingCart as CartIcon,
 } from '@mui/icons-material';
 import { useAuth } from '@/contexts/AuthContext';
@@ -83,7 +87,57 @@ import { useCustomerSchemes, schemeErrorMessage } from '@/hooks/useCustomerSchem
 import SchemeOffersPanel from '@/components/erp/SchemeOffersPanel';
 import CreditBlockDialog from '@/components/erp/CreditBlockDialog';
 import { parseCreditError } from '@/lib/repositories/credit';
-import { SOURCE_LABEL } from '@/lib/services/price-lists/resolve';
+import { SOURCE_LABEL, pickPrice } from '@/lib/services/price-lists/resolve';
+import { loadCustomerPrices } from '@/hooks/useCustomerPrices';
+import { getDeviceId } from '@/lib/repositories/invoice-numbering';
+import {
+  BarcodeMatch,
+  PosSession,
+  RepeatableBill,
+  billItems,
+  cachedOpenSession,
+  getOpenSession,
+  refreshPackBarcodeCache,
+  resolveBarcode,
+} from '@/lib/repositories/counter';
+import { HeldCart, discardHeldCart, holdCart, listHeldCarts, takeHeldCart } from '@/lib/services/pos-counter/held-carts';
+import {
+  PrintFormat,
+  PrintJob,
+  enqueuePrint,
+  markPrinted,
+  pendingPrintJobs,
+  recordPrintAttempt,
+} from '@/lib/services/pos-counter/print-queue';
+import { createScanGate, looksLikeBarcode, parseCounterInput, unitsForScan } from '@/lib/services/pos-counter/scan';
+import {
+  BasketLine,
+  ComparedLine,
+  RateFor,
+  basketFromInvoiceItems,
+  compareBasket,
+  linesToAdd,
+  needsReview,
+} from '@/lib/services/pos-counter/repeat';
+import { readJson, writeJson } from '@/lib/services/pos-counter/local-store';
+import RegisterDialog from '@/components/pos/RegisterDialog';
+import BasketReviewDialog from '@/components/pos/BasketReviewDialog';
+import RepeatBillDialog from '@/components/pos/RepeatBillDialog';
+
+type PriceMode = 'auto' | 'inclusive' | 'exclusive';
+
+/** A held or repeated basket waiting for the cashier's review. */
+interface PendingReview {
+  title: string;
+  subtitle: string | null;
+  rows: ComparedLine[];
+  products: Map<string, POSProduct>;
+  rateFor: RateFor;
+  customer: CachedCustomer | null;
+  priceMode: PriceMode;
+  repeatOf: string | null;
+  heldId: string | null;
+}
 
 /** Units sold by measure, where a fractional quantity (1.25 kg) is normal. */
 const MEASURED_UNITS = new Set(['kg', 'kgs', 'g', 'gm', 'gms', 'gram', 'grams', 'l', 'ltr', 'litre', 'liter', 'ml', 'm', 'meter', 'metre', 'cm', 'ft']);
@@ -115,7 +169,7 @@ export default function POSPage() {
    * keeps a mixed cart correct. The other two force every line, for the case where an
    * MRP-priced catalogue is being quoted ex-tax to a trade buyer.
    */
-  const [priceMode, setPriceMode] = useState<'auto' | 'inclusive' | 'exclusive'>('auto');
+  const [priceMode, setPriceMode] = useState<PriceMode>('auto');
 
   // Customer
   const [customer, setCustomer] = useState<CachedCustomer | null>(null);
@@ -254,32 +308,308 @@ export default function POSPage() {
     );
   }, [taxContext]);
 
-  const handleSearch = async () => {
-    if (!sellerId) return setError('Not signed in');
-    if (!searchQuery.trim()) return setSearchResults([]);
+  /* ------------------------------------------------------------------ *
+   * Counter (F12): register, scans, held bills, repeat a bill, print jobs
+   * ------------------------------------------------------------------ */
 
+  // The register is this device. Read after mount: the id lives in localStorage.
+  const [deviceId, setDeviceId] = useState('');
+  useEffect(() => {
+    setDeviceId(getDeviceId());
+  }, []);
+  const scope = useMemo(
+    () => (sellerId && deviceId ? { sellerId, deviceId, cashierId: user?.id ?? sellerId } : null),
+    [sellerId, deviceId, user?.id]
+  );
+  const [notice, setNotice] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusSearch = () => setTimeout(() => searchInputRef.current?.focus(), 0);
+  // Latest tax context for functional cart updates (two quick scans must both land).
+  const taxRef = useRef(taxContext);
+  taxRef.current = taxContext;
+
+  // Register session.
+  const [session, setSession] = useState<PosSession | null>(null);
+  const [sessionKnown, setSessionKnown] = useState(false);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  useEffect(() => {
+    if (!sellerId || !deviceId) return;
+    setSession(cachedOpenSession(sellerId, deviceId));
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    getOpenSession(sellerId, deviceId)
+      .then((s) => {
+        setSession(s);
+        setSessionKnown(true);
+      })
+      .catch(() => undefined);
+    // Pack barcodes on the device, so a case still scans offline.
+    refreshPackBarcodeCache(sellerId).catch(() => undefined);
+  }, [sellerId, deviceId]);
+  const onSessionChange = useCallback((s: PosSession | null) => {
+    setSession(s);
+    setSessionKnown(true);
+  }, []);
+
+  // Held bills (device only, per seller, register and cashier).
+  const [held, setHeld] = useState<HeldCart[]>([]);
+  const [heldOpen, setHeldOpen] = useState(false);
+  const refreshHeld = useCallback(() => {
+    if (scope) setHeld(listHeldCarts(scope));
+  }, [scope]);
+  useEffect(() => {
+    refreshHeld();
+  }, [refreshHeld]);
+
+  // Bill this cart repeats, kept on the new bill's notes.
+  const [repeatOf, setRepeatOf] = useState<string | null>(null);
+  const [repeatOpen, setRepeatOpen] = useState(false);
+  const [review, setReview] = useState<PendingReview | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+
+  // Quantity typed before a name search ("3 x rice"), used when a result is picked.
+  const [pendingQty, setPendingQty] = useState<number | null>(null);
+  // A code that means more than one product: the cashier picks.
+  const [choices, setChoices] = useState<{ code: string; qty: number | null; matches: BarcodeMatch[] } | null>(null);
+  const scanGate = useRef(createScanGate());
+  // Bumped whenever the cart starts over for another customer (hold, sale, resume), so a
+  // product still loading for the previous customer is dropped instead of landing here.
+  const saleGenRef = useRef(0);
+  /** Start the next customer: nothing of this sale (customer, payment, repeat) carries over. */
+  const resetSale = () => {
+    saleGenRef.current += 1;
+    setCart(posInterfaceService.createEmptyCart());
+    setCustomer(null);
+    setPaymentAmount('');
+    setPaymentMethod('CASH');
+    setRepeatOf(null);
+    setQtyDrafts({});
+    setPendingQty(null);
+    checkoutKeyRef.current = newRequestId('pos_sale');
+  };
+
+  /** Load the product, check it can be sold, then add it with a functional update. */
+  const addById = async (productId: string, quantity: number) => {
+    if (!sellerId) return setError('Not signed in');
+    const gen = saleGenRef.current;
+    try {
+      const product = await posInterfaceService.findProduct(productId, sellerId);
+      if (!product) throw new Error('Product not found');
+      if (gen !== saleGenRef.current) return; // the cart moved on to another customer
+      posInterfaceService.assertSellable(product);
+      setCart((current) => posInterfaceService.addProductToCart(current, product, quantity, taxRef.current));
+      setError(null);
+    } catch (err) {
+      // The real reason, e.g. no GST rate, which the server would otherwise reject only
+      // at checkout.
+      setError(err instanceof Error ? err.message : 'Failed to add product');
+    }
+  };
+
+  const runNameSearch = async (term: string, quantity: number | null) => {
+    if (!sellerId) return;
     try {
       setError(null);
-      setSearchResults(await posInterfaceService.searchProducts(searchQuery, sellerId));
+      setPendingQty(quantity);
+      const rows = await posInterfaceService.searchProducts(term, sellerId);
+      setSearchResults(rows);
+      if (rows.length === 0) setError(`Nothing found for "${term}"`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to search products');
     }
   };
 
-  const handleAddToCart = async (productId: string) => {
+  /**
+   * Enter in the product field: a scan or a typed search. A barcode-shaped entry is
+   * resolved first (product barcode = 1 unit, pack barcode = its units); the field is
+   * cleared at once so a duplicated scan event cannot glue onto it, and the scan gate
+   * drops that duplicate. No match falls back to a name search.
+   */
+  const handleEnter = async () => {
     if (!sellerId) return setError('Not signed in');
-
-    try {
-      setCart(await posInterfaceService.addToCart(cart, productId, sellerId, 1, taxContext));
+    const raw = searchQuery;
+    const { quantity, term } = parseCounterInput(raw);
+    if (!term) return setSearchResults([]);
+    if (looksLikeBarcode(term)) {
       setSearchQuery('');
-      setSearchResults([]);
-      setError(null);
+      if (!scanGate.current(term)) return;
+      let matches: BarcodeMatch[];
+      try {
+        matches = await resolveBarcode(sellerId, term);
+      } catch (err) {
+        setSearchQuery(raw);
+        return setError(err instanceof Error ? err.message : 'Could not read the barcode');
+      }
+      if (matches.length === 1) {
+        setSearchResults([]);
+        await addById(matches[0].productId, unitsForScan(matches[0].units, quantity));
+        focusSearch();
+        return;
+      }
+      if (matches.length > 1) {
+        setChoices({ code: term, qty: quantity, matches });
+        return;
+      }
+      // Not a code anyone uses: treat it as a name.
+      setSearchQuery((current) => (current === '' ? raw : current));
+    }
+    await runNameSearch(term, quantity);
+  };
+
+  const handlePickResult = async (productId: string) => {
+    await addById(productId, pendingQty ?? 1);
+    setSearchQuery('');
+    setSearchResults([]);
+    setPendingQty(null);
+    focusSearch();
+  };
+
+  /** Park the cart for later. False when it could not be held (nothing changes then). */
+  const handleHold = (): boolean => {
+    if (!scope || cart.items.length === 0) return false;
+    try {
+      const h = holdCart(scope, { customer, priceMode, repeatOf, items: cart.items, total: cart.grandTotal });
+      resetSale();
+      refreshHeld();
+      setNotice(`Held "${h.label}". Resume it from Held bills.`);
+      focusSearch();
+      return true;
     } catch (err) {
-      // Surfaces the real reason, e.g. a product with no GST rate, which the server
-      // would otherwise reject only at checkout.
-      setError(err instanceof Error ? err.message : 'Failed to add product');
+      setError(err instanceof Error ? err.message : 'Could not hold the bill');
+      return false;
     }
   };
+
+  /** Today's rate for a customer (price lists included), the same rule the cart uses. */
+  const rateForCustomer = async (customerId: string | null): Promise<RateFor> => {
+    const rows = sellerId ? await loadCustomerPrices(sellerId, customerId).catch(() => []) : [];
+    return (productId, quantity, cataloguePrice) => pickPrice(rows, productId, quantity, cataloguePrice).price;
+  };
+
+  /**
+   * Put an earlier basket in front of the cashier. A resumed bill with nothing changed
+   * goes straight back into the cart; anything changed (or any repeat) is reviewed first.
+   */
+  const startReview = async (opts: Omit<PendingReview, 'rows' | 'products' | 'rateFor'> & { basket: BasketLine[]; kind: 'resume' | 'repeat' }) => {
+    if (!sellerId) return;
+    setReviewBusy(true);
+    try {
+      const [rateFor, products] = await Promise.all([
+        rateForCustomer(opts.customer?.id ?? null),
+        posInterfaceService.findProducts(opts.basket.map((b) => b.productId).filter((id): id is string => !!id), sellerId),
+      ]);
+      const rows = compareBasket(opts.basket, products, rateFor);
+      const pending: PendingReview = { ...opts, rows, products, rateFor };
+      if (opts.kind === 'resume' && !needsReview(rows)) applyReview(pending, rows);
+      else setReview(pending);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the products');
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const applyReview = (r: PendingReview, rows: ComparedLine[]) => {
+    if (r.heldId) {
+      // Taken only now, so cancelling the review leaves the held bill where it was.
+      if (!scope || !takeHeldCart(scope, r.heldId)) {
+        setReview(null);
+        refreshHeld();
+        return setError('That held bill was already resumed or discarded.');
+      }
+    }
+    const tax: POSTaxContext = {
+      sellerGstin,
+      customerGstin: r.customer?.gst_number ?? null,
+      customerStateCode: r.customer?.state_code ?? null,
+      priceMode: r.priceMode === 'auto' ? undefined : r.priceMode,
+    };
+    saleGenRef.current += 1;
+    let next = posInterfaceService.createEmptyCart();
+    const skipped: string[] = [];
+    for (const line of linesToAdd(rows)) {
+      const product =
+        r.products.get(line.productId) ??
+        (rows.find((row) => row.replacement?.product.id === line.productId)?.replacement?.product as POSProduct | undefined);
+      try {
+        if (!product) throw new Error('missing');
+        next = posInterfaceService.addProductToCart(next, product, line.quantity, tax);
+      } catch {
+        skipped.push(product?.name ?? 'an item');
+      }
+    }
+    setCustomer(r.customer);
+    setPriceMode(r.priceMode);
+    setRepeatOf(r.repeatOf);
+    setCart(next);
+    setPaymentAmount('');
+    setQtyDrafts({});
+    setReview(null);
+    setHeldOpen(false);
+    refreshHeld();
+    setNotice(
+      `${r.heldId ? 'Resumed' : 'Repeated as a new bill'}: ${next.items.length} line${next.items.length === 1 ? '' : 's'}.` +
+        (skipped.length ? ` Not added: ${skipped.join(', ')}.` : '')
+    );
+    focusSearch();
+  };
+
+  const handleResume = async (h: HeldCart) => {
+    // The current cart is held first; if that fails, nothing is replaced.
+    if (cart.items.length > 0 && !handleHold()) return;
+    await startReview({
+      kind: 'resume',
+      title: `Resume "${h.label}"`,
+      subtitle: `Held ${new Date(h.heldAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}. Prices or products changed since.`,
+      basket: h.lines.map((l) => ({ key: l.productId, productId: l.productId, name: l.productName, quantity: l.quantity, originalRate: l.rate, unit: l.unit })),
+      customer: (h.customer as CachedCustomer | null) ?? null,
+      priceMode: h.priceMode,
+      repeatOf: h.repeatOf ?? null,
+      heldId: h.id,
+    });
+  };
+
+  const handleRepeatPick = async (bill: RepeatableBill) => {
+    if (!sellerId) return;
+    setRepeatOpen(false);
+    try {
+      const items = await billItems(sellerId, bill.id);
+      const billCustomer = bill.customer_id
+        ? (customer?.id === bill.customer_id ? customer : customers.find((c) => c.id === bill.customer_id) ?? null)
+        : null;
+      await startReview({
+        kind: 'repeat',
+        title: `Repeat ${bill.invoice_number}`,
+        subtitle:
+          `${new Date(bill.invoice_date).toLocaleDateString('en-IN')} · ${bill.customer_name ?? 'Walk-in'}` +
+          (bill.customer_id && !billCustomer ? ' · this customer is not on this device, the new bill is a walk-in' : ''),
+        basket: basketFromInvoiceItems(items),
+        customer: billCustomer,
+        priceMode,
+        repeatOf: bill.invoice_number,
+        heldId: null,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the bill');
+    }
+  };
+
+  // Print jobs: the sale is saved first, printing is queued after it.
+  const autoPrintKey = sellerId && deviceId ? `dukaaon-pos-autoprint:v1:${sellerId}:${deviceId}` : null;
+  const [autoPrint, setAutoPrintState] = useState<'off' | PrintFormat>('off');
+  useEffect(() => {
+    if (autoPrintKey) setAutoPrintState(readJson<'off' | PrintFormat>(autoPrintKey, 'off'));
+  }, [autoPrintKey]);
+  const setAutoPrint = (v: 'off' | PrintFormat) => {
+    setAutoPrintState(v);
+    if (autoPrintKey) writeJson(autoPrintKey, v);
+  };
+  const [pendingPrints, setPendingPrints] = useState<PrintJob[]>([]);
+  const refreshPrints = useCallback(() => {
+    if (sellerId && deviceId) setPendingPrints(pendingPrintJobs(sellerId, deviceId));
+  }, [sellerId, deviceId]);
+  useEffect(() => {
+    refreshPrints();
+  }, [refreshPrints]);
 
   // A different cart, customer or payment is a different sale.
   useEffect(() => {
@@ -394,17 +724,22 @@ export default function POSPage() {
         // Same override the cart was priced with, so the stored invoice matches the screen.
         priceMode: priceMode === 'auto' ? undefined : priceMode,
         requestId: checkoutKeyRef.current,
+        // The original bill a repeat came from (F12.2); nothing else of it is copied.
+        notes: repeatOf ? `Repeat of ${repeatOf}` : null,
       });
 
       setBillResult(result);
       // Captured before the selection is cleared, so the bill can still be printed for
       // the right customer while the operator starts on the next sale.
-      setLastBill({ invoice: result.invoice, customer });
-      setCart(posInterfaceService.createEmptyCart());
-      setCustomer(null);
+      const billed = { invoice: result.invoice, customer };
+      setLastBill(billed);
+      resetSale();
       setPaymentDialogOpen(false);
       setError(null);
-      checkoutKeyRef.current = newRequestId('pos_sale');
+      setNotice(null);
+      // The sale is saved; printing is a separate job that can fail and be retried.
+      if (autoPrint !== 'off') void printBill(billed, autoPrint);
+      focusSearch();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to complete the sale';
       const offerMessage = schemeErrorMessage(message);
@@ -423,40 +758,91 @@ export default function POSPage() {
   };
 
   /**
-   * Print the last bill from the locally cached copy.
+   * Print a saved bill from its local copy, through a print job.
    *
    * No network and no /api call: the server PDF route is NetworkOnly by design and the
-   * invoice may not exist server-side yet, so printing has to be entirely local.
+   * invoice may not exist server-side yet, so printing has to be entirely local. The job
+   * keeps a copy of the bill, so a retry prints the same bill and never charges again.
+   * The browser cannot see the paper: a job stays "pending" only when the print window
+   * did not open; a bill that printed badly is reprinted from the last-bill bar.
    */
-  const handlePrint = async (format: InvoicePrintFormat) => {
-    if (!lastBill) return;
+  const printBill = async (bill: { invoice: CachedInvoice; customer: CachedCustomer | null }, format: InvoicePrintFormat) => {
+    if (!sellerId || !deviceId) return;
+    const fmt: PrintFormat = format === 'thermal' ? 'thermal' : 'a4';
+    const job = enqueuePrint(sellerId, deviceId, { invoice: bill.invoice, customer: bill.customer, format: fmt });
+    await printJob(job, fmt);
+  };
+
+  const printJob = async (job: PrintJob, format: PrintFormat) => {
+    if (!sellerId || !deviceId) return;
+    const invoice = job.invoice as CachedInvoice;
+    const buyer = job.customer as CachedCustomer | null;
     // Same renderer and design as every other channel; the design is cached on the device
     // so this also works offline.
-    const designs = await defaultDesignsCached(user?.id || '');
-    const roll = format === 'thermal';
-    const model = buildRenderModel({
-      doc: docFromCached(lastBill.invoice),
-      seller: {
-        name: sellerDetails?.business_name ?? null,
-        gstin: sellerGstin,
-        address: addressText(sellerDetails?.address) ?? addressText(sellerDetails?.location_address),
-      },
-      buyer: lastBill.customer
-        ? {
-            name: lastBill.customer.business_name ?? null,
-            phone: lastBill.customer.phone_number ?? null,
-            gstin: lastBill.customer.gst_number ?? null,
-            address: addressText(lastBill.customer.address),
-          }
-        : null,
-      settings: roll ? designs.roll : designs.page,
-      paper: roll ? (designs.rollPaper || 'thermal80') : (designs.pagePaper || 'a4'),
-    });
-    const opened = printRenderModel(model);
-    if (!opened) {
-      setError('Could not open the print window. Allow pop-ups for this site and retry.');
+    let opened = false;
+    try {
+      const designs = await defaultDesignsCached(sellerId);
+      const roll = format === 'thermal';
+      const model = buildRenderModel({
+        doc: docFromCached(invoice),
+        seller: {
+          name: sellerDetails?.business_name ?? null,
+          gstin: sellerGstin,
+          address: addressText(sellerDetails?.address) ?? addressText(sellerDetails?.location_address),
+        },
+        buyer: buyer
+          ? {
+              name: buyer.business_name ?? null,
+              phone: buyer.phone_number ?? null,
+              gstin: buyer.gst_number ?? null,
+              address: addressText(buyer.address),
+            }
+          : null,
+        settings: roll ? designs.roll : designs.page,
+        paper: roll ? (designs.rollPaper || 'thermal80') : (designs.pagePaper || 'a4'),
+      });
+      opened = printRenderModel(model);
+    } catch {
+      opened = false;
     }
+    recordPrintAttempt(sellerId, deviceId, job.id, opened, format);
+    if (opened) markPrinted(sellerId, deviceId, job.id);
+    else setError(`Bill ${job.invoiceNumber} is saved but did not print. Allow pop-ups for this site, then use Reprint.`);
+    refreshPrints();
   };
+
+  const handlePrint = async (format: InvoicePrintFormat) => {
+    if (lastBill) await printBill(lastBill, format);
+  };
+
+  const openPayment = () => {
+    if (cart.items.length === 0) return;
+    setPaymentAmount(cart.grandTotal.toFixed(2));
+    setPaymentDialogOpen(true);
+  };
+
+  // Keyboard: F2 product field, F4 hold, F8 payment. Off while a dialog is open.
+  const anyDialogOpen =
+    customerDialogOpen || paymentDialogOpen || registerOpen || heldOpen || repeatOpen || !!review || !!choices || !!creditError;
+  const hotkeys = useRef({ hold: handleHold, pay: openPayment });
+  hotkeys.current = { hold: handleHold, pay: openPayment };
+  useEffect(() => {
+    if (anyDialogOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        hotkeys.current.hold();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        hotkeys.current.pay();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anyDialogOpen]);
 
   const visibleCustomers = useMemo(
     () => searchCachedCustomers(customers, customerSearch).slice(0, 25),
@@ -480,6 +866,16 @@ export default function POSPage() {
         <Typography variant="h4" sx={{ fontWeight: 'bold', flexGrow: 1 }}>
           Quick Billing POS
         </Typography>
+        {deviceId && (
+          <Chip
+            icon={<RegisterIcon />}
+            color={session ? 'success' : 'default'}
+            variant={session ? 'filled' : 'outlined'}
+            label={session ? `Register ${deviceId} · open` : `Register ${deviceId} · not open`}
+            onClick={() => setRegisterOpen(true)}
+            aria-label="Register, cash and day end"
+          />
+        )}
         {!isOnline && (
           <Chip
             icon={<CloudOffIcon />}
@@ -492,6 +888,43 @@ export default function POSPage() {
       {error && (
         <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>
           {error}
+        </Alert>
+      )}
+
+      {notice && (
+        <Alert severity="info" onClose={() => setNotice(null)} sx={{ mb: 2 }}>
+          {notice}
+        </Alert>
+      )}
+
+      {pendingPrints.length > 0 && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          <Typography variant="body2" fontWeight={600} gutterBottom>
+            Print pending. These bills are saved and paid; printing again does not charge again.
+          </Typography>
+          {pendingPrints.map((job) => (
+            <Stack key={job.id} direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }} flexWrap="wrap" useFlexGap>
+              <Typography variant="body2" sx={{ minWidth: 220 }}>
+                {job.invoiceNumber} · {money(job.total)}
+                {job.attempts > 0 ? ` · tried ${job.attempts}x` : ''}
+              </Typography>
+              <Button size="small" variant="outlined" startIcon={<PrintIcon />} onClick={() => printJob(job, 'thermal')}>
+                Receipt
+              </Button>
+              <Button size="small" variant="outlined" startIcon={<PrintIcon />} onClick={() => printJob(job, 'a4')}>
+                A4
+              </Button>
+              <Button
+                size="small"
+                onClick={() => {
+                  if (sellerId && deviceId) markPrinted(sellerId, deviceId, job.id);
+                  refreshPrints();
+                }}
+              >
+                Printed / not needed
+              </Button>
+            </Stack>
+          ))}
         </Alert>
       )}
 
@@ -583,10 +1016,17 @@ export default function POSPage() {
 
               <TextField
                 fullWidth
-                label="Search by name or scan barcode"
+                label="Scan a barcode or search by name"
+                helperText="12*code or 3 x name adds a quantity · F2 here · F4 hold · F8 payment"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleEnter();
+                  }
+                }}
+                inputRef={searchInputRef}
                 sx={{ mb: 2 }}
                 // A barcode scanner is a keyboard: it types into whatever is focused and
                 // submits with Enter. Without autofocus the operator has to click the
@@ -601,17 +1041,23 @@ export default function POSPage() {
                 fullWidth
                 variant="contained"
                 size="large"
-                onClick={handleSearch}
+                onClick={() => void handleEnter()}
                 sx={{ mb: 2, height: 56 }}
               >
                 Search Products
               </Button>
 
+              {pendingQty && searchResults.length > 0 && (
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                  Pick a product to add {pendingQty}.
+                </Typography>
+              )}
+
               {searchResults.map((product) => (
                 <Card
                   key={product.id}
                   sx={{ mb: 1, cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}
-                  onClick={() => handleAddToCart(product.id)}
+                  onClick={() => void handlePickResult(product.id)}
                 >
                   <CardContent sx={{ py: 1 }}>
                     <Typography variant="body1" fontWeight="bold">
@@ -641,15 +1087,49 @@ export default function POSPage() {
                   <CartIcon sx={{ mr: 1, verticalAlign: 'middle' }} />
                   Cart ({cart.items.length} items)
                 </Typography>
-                <Button
-                  variant="outlined"
-                  color="error"
-                  onClick={() => setCart(posInterfaceService.createEmptyCart())}
-                  disabled={cart.items.length === 0}
-                >
-                  Clear Cart
-                </Button>
+                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap justifyContent="flex-end">
+                  <Button
+                    variant="outlined"
+                    startIcon={<HoldIcon />}
+                    onClick={() => handleHold()}
+                    disabled={cart.items.length === 0 || !scope}
+                  >
+                    Hold
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    startIcon={<ResumeIcon />}
+                    onClick={() => setHeldOpen(true)}
+                    disabled={held.length === 0}
+                  >
+                    Held bills ({held.length})
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    startIcon={<RepeatIcon />}
+                    onClick={() => setRepeatOpen(true)}
+                    disabled={cart.items.length > 0 || reviewBusy}
+                    title={cart.items.length > 0 ? 'Hold or clear the current cart first' : undefined}
+                  >
+                    Repeat a bill
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    color="error"
+                    onClick={() => {
+                      setCart(posInterfaceService.createEmptyCart());
+                      setRepeatOf(null);
+                    }}
+                    disabled={cart.items.length === 0}
+                  >
+                    Clear Cart
+                  </Button>
+                </Stack>
               </Box>
+
+              {repeatOf && (
+                <Chip size="small" color="info" label={`Repeat of ${repeatOf} (today's prices)`} sx={{ mb: 1 }} onDelete={() => setRepeatOf(null)} />
+              )}
 
               {cart.items.length === 0 ? (
                 <Box sx={{ textAlign: 'center', py: 8 }}>
@@ -834,15 +1314,27 @@ export default function POSPage() {
                     variant="contained"
                     size="large"
                     color="success"
-                    onClick={() => {
-                      setPaymentAmount(cart.grandTotal.toFixed(2));
-                      setPaymentDialogOpen(true);
-                    }}
+                    onClick={openPayment}
                     sx={{ mt: 2, height: 60, fontSize: '1.2rem' }}
                     startIcon={<PaymentIcon />}
                   >
                     Proceed to Payment
                   </Button>
+                  <Box sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="body2" color="text.secondary">
+                      Print after payment:
+                    </Typography>
+                    <ToggleButtonGroup
+                      exclusive
+                      size="small"
+                      value={autoPrint}
+                      onChange={(_, value) => value !== null && setAutoPrint(value)}
+                    >
+                      <ToggleButton value="off">Off</ToggleButton>
+                      <ToggleButton value="thermal">Receipt</ToggleButton>
+                      <ToggleButton value="a4">A4</ToggleButton>
+                    </ToggleButtonGroup>
+                  </Box>
                 </>
               )}
             </CardContent>
@@ -948,6 +1440,16 @@ export default function POSPage() {
             <Typography variant="h4" align="center" gutterBottom>
               {money(cart.grandTotal)}
             </Typography>
+            <Typography variant="body2" align="center" color="text.secondary">
+              {customer ? customer.business_name : 'Walk-in customer'}
+              {deviceId ? ` · Register ${deviceId}` : ''}
+              {repeatOf ? ` · repeat of ${repeatOf}` : ''}
+            </Typography>
+            {sessionKnown && !session && (
+              <Alert severity="info" sx={{ mt: 1 }}>
+                The register is not open, so this bill will not be in a day end. Open it from the Register button.
+              </Alert>
+            )}
 
             <Typography variant="subtitle1" gutterBottom sx={{ mt: 3 }}>
               Payment Method
@@ -1016,6 +1518,124 @@ export default function POSPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      {sellerId && deviceId && (
+        <RegisterDialog
+          open={registerOpen}
+          onClose={() => {
+            setRegisterOpen(false);
+            focusSearch();
+          }}
+          sellerId={sellerId}
+          deviceId={deviceId}
+          heldCount={held.length}
+          pendingPrints={pendingPrints.length}
+          onSessionChange={onSessionChange}
+        />
+      )}
+
+      {/* A code that means more than one product: never guess. */}
+      <Dialog open={!!choices} onClose={() => setChoices(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>Which product is {choices?.code}?</DialogTitle>
+        <DialogContent>
+          <Stack spacing={1} sx={{ pt: 1 }}>
+            {choices?.matches.map((m) => (
+              <Button
+                key={`${m.productId}-${m.source}-${m.units}`}
+                variant="outlined"
+                sx={{ justifyContent: 'flex-start', textAlign: 'left' }}
+                onClick={async () => {
+                  const c = choices;
+                  setChoices(null);
+                  await addById(m.productId, unitsForScan(m.units, c?.qty ?? null));
+                  focusSearch();
+                }}
+              >
+                {m.productName}
+                {m.units !== 1 ? ` · ${m.units} per scan` : ''}
+                {m.label ? ` · ${m.label}` : ''}
+              </Button>
+            ))}
+          </Stack>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+            Give the code to one product only (Products, Pack barcodes) to stop this question.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setChoices(null)}>Cancel</Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Held bills on this register */}
+      <Dialog open={heldOpen} onClose={() => setHeldOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Held bills</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            Kept on this device for register {deviceId}. A held bill is not a sale: no number, no stock, no payment.
+            {cart.items.length > 0 ? ' Resuming holds the current cart first.' : ''}
+          </Typography>
+          {held.length === 0 ? (
+            <Typography variant="body2">Nothing on hold.</Typography>
+          ) : (
+            held.map((h) => (
+              <Card key={h.id} variant="outlined" sx={{ mb: 1 }}>
+                <CardContent sx={{ py: 1, '&:last-child': { pb: 1 } }}>
+                  <Stack direction="row" alignItems="center" spacing={1}>
+                    <Box sx={{ flexGrow: 1 }}>
+                      <Typography fontWeight="bold">{h.label}</Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        {h.lines.length} item{h.lines.length === 1 ? '' : 's'} · {money(h.total)} · held{' '}
+                        {new Date(h.heldAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                      </Typography>
+                    </Box>
+                    <Button variant="contained" size="small" disabled={reviewBusy} onClick={() => void handleResume(h)}>
+                      Resume
+                    </Button>
+                    <Button
+                      size="small"
+                      color="error"
+                      onClick={() => {
+                        if (!scope || !confirm(`Discard the held bill "${h.label}"?`)) return;
+                        discardHeldCart(scope, h.id);
+                        refreshHeld();
+                      }}
+                    >
+                      Discard
+                    </Button>
+                  </Stack>
+                </CardContent>
+              </Card>
+            ))
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setHeldOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      {sellerId && (
+        <RepeatBillDialog
+          open={repeatOpen}
+          sellerId={sellerId}
+          customerId={customer?.id ?? null}
+          customerName={customer?.business_name ?? null}
+          onPick={(bill) => void handleRepeatPick(bill)}
+          onClose={() => setRepeatOpen(false)}
+        />
+      )}
+
+      {review && (
+        <BasketReviewDialog
+          open
+          title={review.title}
+          subtitle={review.subtitle}
+          rows={review.rows}
+          rateFor={review.rateFor}
+          searchProducts={(term) => posInterfaceService.searchProducts(term, sellerId || '')}
+          applyLabel={review.heldId ? 'Resume with these lines' : 'Add to cart as a new bill'}
+          onApply={(rows) => applyReview(review, rows)}
+          onCancel={() => setReview(null)}
+        />
+      )}
     </Box>
   );
 }

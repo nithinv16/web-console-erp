@@ -84,6 +84,8 @@ export interface POSProduct {
   hsn_code?: string | null;
   barcode?: string | null;
   stock_available?: number | null;
+  is_active?: boolean | null;
+  status?: string | null;
 }
 
 export interface POSCartItem {
@@ -270,6 +272,36 @@ export class POSInterfaceService {
     }
   }
 
+  /**
+   * Several products by id (repeat a bill, resume a held cart), seller-scoped, with the
+   * offline cache as the fallback. Missing ids are simply absent from the map.
+   */
+  async findProducts(ids: string[], sellerId: string): Promise<Map<string, POSProduct>> {
+    if (!sellerId) throw new Error('sellerId is required to find products');
+    const wanted = Array.from(new Set(ids.filter((id) => /^[0-9a-fA-F-]{36}$/.test(id))));
+    const out = new Map<string, POSProduct>();
+    if (wanted.length === 0) return out;
+    try {
+      for (let i = 0; i < wanted.length; i += 100) {
+        const { data, error } = await this.supabase
+          .from('products')
+          .select(PRODUCT_COLUMNS)
+          .eq('seller_id', sellerId)
+          .in('id', wanted.slice(i, i + 100));
+        if (error) throw error;
+        for (const row of (data || []) as POSProduct[]) out.set(row.id, row);
+      }
+      return out;
+    } catch (error) {
+      console.warn('[POS] Online product lookup failed, using cache:', error);
+      const cached = await getCachedProducts(sellerId);
+      for (const row of cached) {
+        if (wanted.includes(row.id)) out.set(row.id, row as unknown as POSProduct);
+      }
+      return out;
+    }
+  }
+
   /* ---------------------------------------------------------------- *
    * Cart
    * ---------------------------------------------------------------- */
@@ -308,7 +340,17 @@ export class POSInterfaceService {
     if (!product) {
       throw new Error(`No product found for "${productIdentifier}"`);
     }
+    return this.addProductToCart(cart, product, quantity, tax);
+  }
 
+  /**
+   * Refuse a product the counter must not bill (no GST rate, unconfirmed price, inactive).
+   * Called before anything is added, so the cashier hears it while the customer is there.
+   */
+  assertSellable(product: POSProduct): void {
+    if (product.is_active === false) {
+      throw new Error(`${product.name} is inactive. Activate it before selling it.`);
+    }
     if (product.tax_rate === null || product.tax_rate === undefined) {
       throw new Error(
         `${product.name} has no GST rate set. Add a tax rate to the product before billing it.`
@@ -326,6 +368,16 @@ export class POSInterfaceService {
           'Set the real price on the product before selling it.'
       );
     }
+  }
+
+  /**
+   * Add an already-loaded product. Synchronous, so the page can apply it with a functional
+   * state update: two scans in quick succession then both land, instead of the second
+   * overwriting the first with a stale cart.
+   */
+  addProductToCart(cart: POSCart, product: POSProduct, quantity: number = 1, tax: POSTaxContext = {}): POSCart {
+    this.assertSellable(product);
+    if (!(Number(quantity) > 0)) throw new Error('Quantity must be greater than 0');
 
     // A free line of the same product is not the line to add to.
     const existingIndex = cart.items.findIndex((item) => item.productId === product.id && item.schemeRole !== 'reward');
@@ -333,7 +385,9 @@ export class POSInterfaceService {
     const items =
       existingIndex >= 0
         ? cart.items.map((item, index) =>
-            index === existingIndex ? { ...item, quantity: item.quantity + quantity } : item
+            index === existingIndex
+              ? { ...item, quantity: Math.round((item.quantity + quantity) * 1000) / 1000 }
+              : item
           )
         : [
             ...cart.items,

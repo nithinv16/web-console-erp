@@ -52,7 +52,8 @@ import {
   CheckCircle,
   Inventory2,
   CloudOff,
-  CloudQueue
+  CloudQueue,
+  QrCode2
 } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -77,6 +78,7 @@ import {
 import { toast } from 'react-hot-toast';
 import { getPricesIncludeGstDefault } from '@/lib/repositories/erp-modules';
 import { MainLayout } from '../../components/layout';
+import PackBarcodesDialog from '@/components/erp/PackBarcodesDialog';
 
 interface ProductFormData {
   name: string;
@@ -173,6 +175,7 @@ export default function ProductsPage() {
   }, []);
   const [statusFilter, setStatusFilter] = useState('all');
   const [openDialog, setOpenDialog] = useState(false);
+  const [packProduct, setPackProduct] = useState<CachedProduct | null>(null);
   const [editingProduct, setEditingProduct] = useState<CachedProduct | null>(null);
   const [formData, setFormData] = useState<ProductFormData>(initialFormData);
   // The seller's "prices include GST" setting (ERP Settings) is the default for new products.
@@ -779,6 +782,18 @@ export default function ProductsPage() {
             </ListItemIcon>
             <ListItemText>Edit</ListItemText>
           </MenuItem>
+          <MenuItem
+            onClick={() => {
+              if (selectedProduct) setPackProduct(selectedProduct);
+              handleMenuClose();
+            }}
+            disabled={!selectedProduct || Boolean(selectedProduct?.[PENDING_FLAG])}
+          >
+            <ListItemIcon>
+              <QrCode2 fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>Pack barcodes</ListItemText>
+          </MenuItem>
           <MenuItem onClick={() => selectedProduct && handleToggleStatus(selectedProduct)}>
             <ListItemIcon>
               {selectedProduct?.is_active ? <VisibilityOff fontSize="small" /> : <Visibility fontSize="small" />}
@@ -794,6 +809,18 @@ export default function ProductsPage() {
             <ListItemText>Delete</ListItemText>
           </MenuItem>
         </Menu>
+
+        {user?.id && packProduct && (
+          <PackBarcodesDialog
+            open
+            onClose={() => setPackProduct(null)}
+            sellerId={user.id}
+            productId={packProduct.id}
+            productName={packProduct.name}
+            productBarcode={(packProduct as any).barcode ?? null}
+            unit={packProduct.unit ?? null}
+          />
+        )}
 
         {/* Add/Edit Product Dialog */}
         <Dialog open={openDialog} onClose={() => setOpenDialog(false)} maxWidth="md" fullWidth>

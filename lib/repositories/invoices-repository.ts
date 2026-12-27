@@ -591,6 +591,10 @@ export async function createPosSale(
     p_notes: input.notes ?? null,
     p_created_by: input.created_by ?? null,
     p_request_id: requestId,
+    // The register this bill was rung up on, online too, so the register's day end
+    // (erp_pos_session_summary) counts it. Online it is a label only: the offline number
+    // checks run only with p_invoice_number / p_created_offline_at.
+    p_device_id: getDeviceId(),
   };
 
   if (!assumeOffline()) {

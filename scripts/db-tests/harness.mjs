@@ -20,7 +20,8 @@ export async function buildDb({ extra = [], quiet = true } = {}) {
     }
   }
   await run('stub', fs.readFileSync(new URL('./stub_shared_schema.sql', import.meta.url), 'utf8'))
-  const files = fs.readdirSync(MIG).filter(f => /^2026\d+_.*\.sql$/.test(f)).sort()
+  // 2026 onwards (older migrations are covered by the stub schema).
+  const files = fs.readdirSync(MIG).filter(f => /^(202[6-9]|20[3-9]\d)\d+_.*\.sql$/.test(f)).sort()
   for (const f of files) await run(f, fs.readFileSync(path.join(MIG, f), 'utf8'))
   for (const f of extra) await run(path.basename(f), fs.readFileSync(f, 'utf8'))
   return db

@@ -1,5 +1,6 @@
 'use client'
 import React, { useState, useEffect, useRef } from 'react'
+import PackBarcodesDialog from '@/components/erp/PackBarcodesDialog'
 import {
   Box,
   Card,
@@ -96,7 +97,9 @@ export default function EditProduct() {
     status: 'active'
   })
   const [errors, setErrors] = useState<ProductFormErrors>({})
-
+  // Case / outer pack barcodes for the counter (F12).
+  const [packOpen, setPackOpen] = useState(false)
+  const [productBarcode, setProductBarcode] = useState<string | null>(null)
   const supabase = createClient()
 
   useEffect(() => {
@@ -115,6 +118,7 @@ export default function EditProduct() {
       if (error) throw error
       if (data) {
         loadedStockRef.current = Number(data.stock_available ?? 0)
+        setProductBarcode(data.barcode ?? null)
         setFormData({
           name: data.name || '',
           description: data.description || '',
@@ -554,6 +558,9 @@ export default function EditProduct() {
 
         {/* Action Buttons */}
         <Paper sx={{ p: 2, mt: 3, display: 'flex', gap: 2, justifyContent: 'flex-end' }}>
+          <Button sx={{ mr: 'auto' }} onClick={() => setPackOpen(true)} disabled={!user}>
+            Pack barcodes
+          </Button>
           <Button
             variant="outlined"
             onClick={() => router.back()}
@@ -571,6 +578,18 @@ export default function EditProduct() {
           </Button>
         </Paper>
       </form>
+
+      {user && (
+        <PackBarcodesDialog
+          open={packOpen}
+          onClose={() => setPackOpen(false)}
+          sellerId={user.id}
+          productId={productId}
+          productName={formData.name || 'Product'}
+          productBarcode={productBarcode}
+          unit={formData.unit}
+        />
+      )}
 
       {/* Snackbar */}
       <Snackbar
