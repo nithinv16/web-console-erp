@@ -21,6 +21,7 @@ import {
 } from '@/lib/repositories/erp-modules';
 import { printDocument, sellerBlock, localDate } from '@/lib/services/print-document';
 import { trackedProductIds } from '@/lib/repositories/batches';
+import { cancelPoRemainder } from '@/lib/repositories/replenishment';
 
 interface ReceiveBatch { batch_number: string; expiry_date: string; mfg_date: string; mrp: string }
 const emptyBatch: ReceiveBatch = { batch_number: '', expiry_date: '', mfg_date: '', mrp: '' };
@@ -51,6 +52,11 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
   const [trackedIds, setTrackedIds] = useState<Set<string>>(new Set());
   const saveKey = useRef(newRequestId('save_purchase_order'));
   const receiveKey = useRef(newRequestId('receive_purchase_order'));
+  // Cancel what is still due (after a part delivery).
+  const [cancelRest, setCancelRest] = useState<{ reason: string } | null>(null);
+  const cancelKey = useRef(newRequestId('cancel_po_remainder'));
+  /** Still due from the supplier on a line: ordered - received - cancelled. */
+  const openOf = (i: any) => Math.max(0, Number(i.quantity) - Number(i.received_quantity || 0) - Number(i.cancelled_quantity || 0));
 
   const load = async () => {
     if (!sellerId || !id) return;
@@ -120,7 +126,7 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
 
   const openReceive = async () => {
     receiveKey.current = newRequestId('receive_purchase_order');
-    setReceiveQty(Object.fromEntries((po.items || []).map((i: any) => [i.id, String(Math.max(0, Number(i.quantity) - Number(i.received_quantity || 0)))])));
+    setReceiveQty(Object.fromEntries((po.items || []).map((i: any) => [i.id, String(openOf(i))])));
     setReceiveBatch({});
     try {
       setTrackedIds(await trackedProductIds(sellerId, (po.items || []).map((i: any) => i.product_id)));
@@ -168,6 +174,21 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
     }
   };
 
+  const handleCancelRest = async () => {
+    if (!cancelRest || cancelRest.reason.trim().length < 3) return toast.error('Say why the rest is cancelled');
+    setSaving(true);
+    try {
+      const r = await cancelPoRemainder(sellerId, po.id, cancelRest.reason.trim(), cancelKey.current);
+      cancelKey.current = newRequestId('cancel_po_remainder');
+      toast.success(`Cancelled ${r.cancelled_quantity} still due. Received goods stay in stock.`);
+      setCancelRest(null);
+      await load();
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
   const handlePrint = () => {
     const ok = printDocument({
       title: 'Purchase Order',
@@ -196,6 +217,9 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
             {po.status === 'draft' && <Button variant="outlined" onClick={() => changeStatus('sent')}>Mark sent</Button>}
             {['draft', 'sent'].includes(po.status) && (
               <Button variant="outlined" color="error" onClick={() => confirm('Cancel this purchase order?') && changeStatus('cancelled')}>Cancel PO</Button>
+            )}
+            {po.status === 'partially_received' && (
+              <Button variant="outlined" color="error" onClick={() => setCancelRest({ reason: '' })}>Cancel the rest</Button>
             )}
             {['draft', 'sent', 'partially_received'].includes(po.status) && (
               <Button variant="contained" onClick={openReceive}>Receive goods</Button>
@@ -250,10 +274,16 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
           <LineItemsEditor sellerId={sellerId} lines={lines} onChange={setLines} readOnly={!editable} />
           {po && !editable && (
             <Table size="small" sx={{ mt: 2 }}>
-              <TableHead><TableRow><TableCell>Item</TableCell><TableCell align="right">Ordered</TableCell><TableCell align="right">Received</TableCell></TableRow></TableHead>
+              <TableHead><TableRow><TableCell>Item</TableCell><TableCell align="right">Ordered</TableCell><TableCell align="right">Received</TableCell><TableCell align="right">Cancelled</TableCell><TableCell align="right">Still due</TableCell></TableRow></TableHead>
               <TableBody>
                 {(po.items || []).map((i: any) => (
-                  <TableRow key={i.id}><TableCell>{i.description}</TableCell><TableCell align="right">{Number(i.quantity)}</TableCell><TableCell align="right">{Number(i.received_quantity || 0)}</TableCell></TableRow>
+                  <TableRow key={i.id}>
+                    <TableCell>{i.description}</TableCell>
+                    <TableCell align="right">{Number(i.quantity)}</TableCell>
+                    <TableCell align="right">{Number(i.received_quantity || 0)}</TableCell>
+                    <TableCell align="right">{Number(i.cancelled_quantity || 0)}</TableCell>
+                    <TableCell align="right">{po.status === 'cancelled' ? 0 : openOf(i)}</TableCell>
+                  </TableRow>
                 ))}
               </TableBody>
             </Table>
@@ -285,7 +315,7 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
             <TableHead><TableRow><TableCell>Item</TableCell><TableCell align="right">Open</TableCell><TableCell align="right" sx={{ width: 130 }}>Received now</TableCell></TableRow></TableHead>
             <TableBody>
               {(po?.items || []).map((i: any) => {
-                const open = Number(i.quantity) - Number(i.received_quantity || 0);
+                const open = openOf(i);
                 return (
                   <TableRow key={i.id}>
                     <TableCell>
@@ -317,6 +347,21 @@ export default function PurchaseOrderForm({ id }: { id?: string }) {
         <DialogActions>
           <Button onClick={() => setReceiveOpen(false)} disabled={saving}>Cancel</Button>
           <Button variant="contained" onClick={handleReceive} disabled={saving}>{saving ? 'Saving…' : 'Add to stock'}</Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog open={!!cancelRest} onClose={() => !saving && setCancelRest(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>Cancel what is still due</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            Goods already received stay in stock. The rest is no longer expected, so replenishment stops counting it as inbound.
+            Units claimed short from the supplier stay with the claim.
+          </Typography>
+          <TextField fullWidth label="Why (required)" value={cancelRest?.reason ?? ''} inputProps={{ maxLength: 300 }}
+            onChange={(e) => setCancelRest({ reason: e.target.value })} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCancelRest(null)} disabled={saving}>Keep it open</Button>
+          <Button variant="contained" color="error" onClick={handleCancelRest} disabled={saving || (cancelRest?.reason.trim().length ?? 0) < 3}>Cancel the rest</Button>
         </DialogActions>
       </Dialog>
     </PageShell>

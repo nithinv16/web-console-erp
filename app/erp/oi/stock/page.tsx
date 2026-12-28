@@ -44,6 +44,7 @@ export default function StockIntelligencePage() {
 
   return (
     <PageShell title="Stock Intelligence"
+      actions={<Button variant="contained" onClick={() => router.push('/erp/purchase/replenishment')}>Replenishment</Button>}
       subtitle="Stock on hand against what actually sold in the last 30 days (invoices and accepted DukaaOn app orders): days of cover, reorder signals and stock that is not moving.">
       <Box data-testid="oi-stock-page">
         <Grid container spacing={2} sx={{ mb: 3 }}>
