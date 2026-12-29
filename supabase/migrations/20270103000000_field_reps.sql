@@ -168,7 +168,7 @@ END;
 $$;
 
 -- A rep's visit is evidence of who was where: only the rep functions (which set
--- erp.field_actor for their transaction) may write member, stop or location fields, or
+-- erp.field_actor for their own duration, SET on the function) may write member, stop or location fields, or
 -- change or delete a visit a rep recorded. The owner's own visits are unchanged.
 CREATE OR REPLACE FUNCTION erp_guard_rep_visit()
 RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp
@@ -612,6 +612,8 @@ $$;
 -- conflict for a supervisor; the current assignment is never changed by it.
 CREATE OR REPLACE FUNCTION erp_rep_record_visit(p_seller_id UUID, p_visit JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+-- Lets erp_guard_rep_visit through while this function runs, and only then.
+SET erp.field_actor = 'on'
 AS $$
 DECLARE
     m seller_members; v_client TEXT := btrim(COALESCE(p_visit->>'client_visit_id', '')); v_existing field_visits; v_conf rep_visit_conflicts;
@@ -620,7 +622,6 @@ DECLARE
 BEGIN
     m := erp_assert_rep(p_seller_id);
     IF length(v_client) NOT BETWEEN 1 AND 128 THEN RAISE EXCEPTION 'A visit needs its id from the phone' USING ERRCODE = '22023'; END IF;
-    PERFORM set_config('erp.field_actor', 'on', TRUE);
 
     v_in := NULLIF(p_visit->>'check_in_at', '')::TIMESTAMPTZ;
     v_out := NULLIF(p_visit->>'check_out_at', '')::TIMESTAMPTZ;
@@ -778,6 +779,7 @@ $$;
 -- the current assignment are not changed), or reject it. A note is required.
 CREATE OR REPLACE FUNCTION erp_resolve_visit_conflict(p_seller_id UUID, p_conflict_id UUID, p_decision TEXT, p_note TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+SET erp.field_actor = 'on'
 AS $$
 DECLARE k rep_visit_conflicts; v_id UUID; p JSONB; v_lat NUMERIC; v_lng NUMERIC; v_me UUID;
 BEGIN
@@ -791,8 +793,7 @@ BEGIN
     IF p_decision NOT IN ('accept', 'reject') THEN RAISE EXCEPTION 'Accept or reject' USING ERRCODE = '22023'; END IF;
     IF length(btrim(COALESCE(p_note, ''))) < 3 THEN RAISE EXCEPTION 'Say why' USING ERRCODE = '22023'; END IF;
     IF p_decision = 'accept' THEN
-        PERFORM set_config('erp.field_actor', 'on', TRUE);
-        p := k.payload;
+            p := k.payload;
         v_lat := NULLIF(p->>'latitude', '')::NUMERIC; v_lng := NULLIF(p->>'longitude', '')::NUMERIC;
         INSERT INTO field_visits (seller_id, customer_id, client_visit_id, member_id, stop_id, check_in_at, check_out_at,
                                   check_in_lat, check_in_lng, accuracy_m, location_source, manual_location_reason, purpose, notes, outcome)

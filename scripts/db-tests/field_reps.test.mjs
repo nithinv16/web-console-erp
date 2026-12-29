@@ -246,6 +246,18 @@ r = await one(`SELECT erp_team_customers('${S}', 'shop') AS r`, V)
 ok("the supervisor can pick this seller's shops only", r?.length === 5 && !r.some((c) => c.name === 'Other Shop'), JSON.stringify(r))
 
 // Visit evidence guards (owner login cannot forge or edit a rep's visit)
+// The rep functions' permission lasts only while they run, even inside one transaction.
+await db.exec('RESET ROLE')
+await db.exec('BEGIN')
+await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'authenticated', true), set_config('request.jwt.claims', $2, true)`, [P, JSON.stringify({ sub: P, role: 'authenticated' })])
+await db.exec('SET LOCAL ROLE authenticated')
+await db.query(`SELECT erp_rep_record_visit('${S}', '${j({ client_visit_id: 'P-tx', stop_id: stop(day, C5).stop_id, check_in_at: now, latitude: 10, longitude: 76 })}')`).catch(() => undefined)
+await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claims', $2, true)`, [S, JSON.stringify({ sub: S, role: 'authenticated' })])
+let txErr = null
+try { await db.query(`UPDATE field_visits SET outcome = 'forged' WHERE id = '${V1}'`) } catch (e) { txErr = e.message }
+await db.exec('ROLLBACK')
+await db.exec('RESET ROLE')
+ok("after a rep call in the same transaction, the owner still cannot edit a rep's visit", /only be changed by the rep/.test(txErr || ''), String(txErr))
 r = await as(S, `INSERT INTO field_visits (seller_id, client_visit_id, member_id, check_in_at) VALUES ('${S}', 'forge', '${MQ}', NOW())`)
 ok('the owner cannot record a visit as a rep', /rep app only/.test(r.error || ''), JSON.stringify(r))
 r = await as(S, `UPDATE field_visits SET outcome = 'changed' WHERE id = '${V1}'`)
