@@ -130,7 +130,7 @@ ok('...soap: revenue ₹100 (ex GST), cost ₹140 for 2 units, loss ₹40', t.re
 const INV5 = await bill([{ description: 'Delivery', quantity: 1, unit_price: 50, tax_rate: 0 }])
 L = await lines(INV5)
 ok('a service line is "not stock", cost 0', L[0]?.cost_status === 'not_stock' && n(L[0].cost) === 0, JSON.stringify(L))
-r = await as(S, `SELECT count(*) c FROM erp_profit_lines('${S}', CURRENT_DATE, CURRENT_DATE)`)
+r = await as(S, `SELECT count(*) c FROM erp_profit_lines('${S}', (NOW() AT TIME ZONE 'Asia/Kolkata')::date, (NOW() AT TIME ZONE 'Asia/Kolkata')::date)`)
 ok('the period report includes every line of every bill once', n(r.rows[0].c) === 2 + 1 + 2 + 2 + 1, JSON.stringify(r))
 r = await as(S, `SELECT direction, quantity::numeric q, unit_cost::numeric c FROM erp_profit_movements('${S}', '${INV3}') ORDER BY created_at`)
 ok('drill-through shows the issue and the return movements with their cost', r.rows?.length === 2 && r.rows[0].direction === 'out' && n(r.rows[0].c) === 60 && r.rows[1].direction === 'in', JSON.stringify(r))

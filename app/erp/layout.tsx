@@ -47,6 +47,8 @@ const navigationItems: NavigationItem[] = [
       { id: 'oi-beat', title: 'Visit Plan', icon: ic(Footprints), path: '/erp/oi/beat' },
       { id: 'oi-field-force', title: 'Field Force', icon: ic(UsersThree), path: '/erp/oi/field-force' },
       { id: 'field-routes', title: 'Rep Routes & Visits', icon: ic(MapTrifold), path: '/erp/field/routes' },
+      { id: 'field-cash', title: 'Rep Cash Handover', icon: ic(HandCoins), path: '/erp/field/cash' },
+      { id: 'field-report', title: 'Rep Report', icon: ic(ChartBar), path: '/erp/field/report' },
       { id: 'field-team', title: 'Field Team', icon: ic(IdentificationBadge), path: '/erp/field/team' },
       { id: 'oi-credit', title: 'Credit & Collections', icon: ic(HandCoins), path: '/erp/oi/credit' },
       { id: 'oi-stock', title: 'Stock Intelligence', icon: ic(Package), path: '/erp/oi/stock' }

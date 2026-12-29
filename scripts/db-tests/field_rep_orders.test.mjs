@@ -159,7 +159,7 @@ ok("Q's day shows the collection and today's totals (cash ₹500, nothing booked
   qday2.stops[0].collections?.length === 1 && n(qday2.totals?.collected?.cash) === 500 && n(qday2.totals.booked) === 0, JSON.stringify(qday2.totals))
 r = await one(`SELECT erp_team_day('${S}', '${today}') AS r`)
 ok('the team day shows ₹500 collected at the stop', n(r?.routes?.[0]?.stops?.[0]?.collected) === 500, JSON.stringify(r?.routes))
-r = await one(`SELECT erp_team_day('${S}', (CURRENT_DATE - 1)::date) AS r`)
+r = await one(`SELECT erp_team_day('${S}', erp_today_ist() - 1) AS r`)
 ok("...and P's day shows ₹500 booked at Shop One and one order held", n(r?.routes?.[0]?.stops?.[0]?.booked) === 500 && n(r.routes[0].stops[2].held_orders) === 1, JSON.stringify(r?.routes?.[0]?.stops))
 r = await order(P, stop(day, 0), [{ product_id: RICE, quantity: 1 }], 'o-9')
 ok("P's finished, past route takes no more orders", /your route is finished|is for/.test(r?.error || ''), JSON.stringify(r))

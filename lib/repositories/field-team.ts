@@ -13,7 +13,7 @@ async function rpc<T = any>(fn: string, args: Record<string, unknown>): Promise<
   const { data, error } = await db().rpc(fn, args);
   if (error) {
     const e = commandError(error) as Error & { code?: string };
-    e.message = e.message.replace(/^(MEMBER_[A-Z_]+|ROUTE_[A-Z_]+|STOP_[A-Z_]+|REP_[A-Z_]+):\s*/, '');
+    e.message = e.message.replace(/^(MEMBER_[A-Z_]+|ROUTE_[A-Z_]+|STOP_[A-Z_]+|REP_[A-Z_]+|HANDOVER_[A-Z_]+):\s*/, '');
     e.code = error.code;
     throw e;
   }
@@ -360,4 +360,104 @@ export async function repCollect(sellerId: string, input: { stopId: string; amou
 export function creditRefusal(message: string): string | null {
   const m = /CREDIT_(LIMIT|HOLD|OVERDUE):\s*([\s\S]*)$/.exec(message || '');
   return m ? m[2].trim() : null;
+}
+
+/* ---------------------------------------------------------------- cash handover and reports (step 3) */
+
+export interface CustodyReceipt { receipt_id: string; receipt_number: string; amount: number; method: string; customer: string | null; date: string }
+
+export interface Custody {
+  cash: number;
+  cheque: number;
+  cheque_count: number;
+  upi_today: number;
+  shortage_open: number;
+  receipts: CustodyReceipt[];
+}
+
+export interface HandoverEvent { action: 'recorded' | 'paid' | 'salary_deduction' | 'write_off'; amount: number; note: string | null; evidence: string | null; at: string }
+
+export interface Handover {
+  id: string;
+  member_id: string;
+  member_name: string;
+  created_at: string;
+  cash_expected: number;
+  cash_counted: number;
+  cheques_amount: number;
+  cheques_count: number;
+  difference: number;
+  shortage_open: number;
+  status: 'settled' | 'short';
+  note: string | null;
+  settled_at: string | null;
+  events: HandoverEvent[];
+}
+
+function toCustody(r: any): Custody {
+  return {
+    cash: num(r?.cash), cheque: num(r?.cheque), cheque_count: num(r?.cheque_count), upi_today: num(r?.upi_today), shortage_open: num(r?.shortage_open),
+    receipts: (r?.receipts || []).map((x: any) => ({ ...x, amount: num(x.amount) })),
+  };
+}
+
+function toHandover(h: any): Handover {
+  return {
+    ...h, cash_expected: num(h.cash_expected), cash_counted: num(h.cash_counted), cheques_amount: num(h.cheques_amount), cheques_count: num(h.cheques_count),
+    difference: num(h.difference), shortage_open: num(h.shortage_open), events: (h.events || []).map((e: any) => ({ ...e, amount: num(e.amount) })),
+  };
+}
+
+export async function repCash(sellerId: string): Promise<Custody & { handovers: Handover[] }> {
+  const r = await rpc<any>('erp_rep_cash', { p_seller_id: sellerId });
+  return { ...toCustody(r), handovers: (r.handovers || []).map(toHandover) };
+}
+
+export async function teamCash(sellerId: string): Promise<{ members: (Custody & { member_id: string; name: string; status: MemberStatus })[]; handovers: Handover[] }> {
+  const r = await rpc<any>('erp_team_cash', { p_seller_id: sellerId });
+  return {
+    members: (r.members || []).map((m: any) => ({ ...toCustody(m), member_id: m.member_id, name: m.name, status: m.status })),
+    handovers: (r.handovers || []).map(toHandover),
+  };
+}
+
+export async function recordHandover(sellerId: string, input: { memberId: string; cashCounted: number; chequesReceived: boolean; note?: string | null; requestId: string }) {
+  const r = await rpc<any>('erp_record_handover', {
+    p_seller_id: sellerId, p_member_id: input.memberId, p_cash_counted: input.cashCounted, p_cheques_received: input.chequesReceived,
+    p_note: input.note ?? null, p_request_id: input.requestId,
+  });
+  return { ...r, cash_expected: num(r.cash_expected), difference: num(r.difference), shortage_open: num(r.shortage_open) } as {
+    handover_id: string; status: 'settled' | 'short'; cash_expected: number; difference: number; shortage_open: number;
+  };
+}
+
+export async function resolveShortage(sellerId: string, input: {
+  handoverId: string; action: 'paid' | 'salary_deduction' | 'write_off'; amount?: number | null; note: string; evidence?: string | null; requestId: string;
+}) {
+  return rpc<{ shortage_open: number; status: string }>('erp_resolve_handover_shortage', {
+    p_seller_id: sellerId, p_handover_id: input.handoverId, p_action: input.action, p_amount: input.amount ?? null,
+    p_note: input.note, p_evidence: input.evidence ?? null, p_request_id: input.requestId,
+  });
+}
+
+export interface RepReportRow {
+  member_id: string; name: string; status: MemberStatus;
+  assigned_stops: number; visits: number; visited_shops: number; ordering_shops: number; conversion: number | null;
+  orders: number; held_orders: number; booked: number; delivered: number; returns: number;
+  collected: Record<string, number>; collected_total: number; handed_cash: number; handed_cheques: number;
+  cash_in_hand: number; shortage_open: number;
+}
+
+export async function fieldReport(sellerId: string, from: string, to: string): Promise<{ members: RepReportRow[]; unassigned: { visits: number; visited_shops: number } }> {
+  const r = await rpc<any>('erp_field_report', { p_seller_id: sellerId, p_from: from, p_to: to });
+  const numeric = ['assigned_stops', 'visits', 'visited_shops', 'ordering_shops', 'orders', 'held_orders', 'booked', 'delivered', 'returns',
+    'collected_total', 'handed_cash', 'handed_cheques', 'cash_in_hand', 'shortage_open'];
+  return {
+    members: (r.members || []).map((m: any) => ({
+      ...m, ...Object.fromEntries(numeric.map((k) => [k, num(m[k])])),
+      conversion: m.conversion === null || m.conversion === undefined ? null : Number(m.conversion),
+      collected: Object.fromEntries(Object.entries(m.collected || {}).map(([k, v]) => [k, num(v)])),
+    })),
+    unassigned: { visits: num(r.unassigned?.visits), visited_shops: num(r.unassigned?.visited_shops) },
+  };
 }

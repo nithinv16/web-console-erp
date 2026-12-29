@@ -131,10 +131,10 @@ ok('on hold: any credit bill is refused', /CREDIT_HOLD: Shop A is on credit hold
 r = await bill(10, CA, `, p_amount_paid => 10`)
 ok('on hold: paid in full is allowed', !r.error, r.error)
 r = await terms(null, 30, false, 5)
-await pg(`UPDATE invoices SET due_date = CURRENT_DATE - 6 WHERE id = '${B700}'`)
+await pg(`UPDATE invoices SET due_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 6 WHERE id = '${B700}'`)
 r = await bill(10)
 ok('a bill 6 days past due blocks credit when 5 are allowed', /CREDIT_OVERDUE: Shop A has Rs 600.00 overdue, the oldest 6 days past due \(allowed 5\)/.test(r.error || ''), JSON.stringify(r))
-await pg(`UPDATE invoices SET due_date = CURRENT_DATE - 5 WHERE id = '${B700}'`)
+await pg(`UPDATE invoices SET due_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 5 WHERE id = '${B700}'`)
 r = await bill(10)
 ok('exactly 5 days past due is still allowed', !r.error, r.error)
 r = await as(S, `SELECT erp_create_sales_order(p_seller_id => '${S}', p_lines => '${j([{ product_id: P, quantity: 1, unit_price: 10 }])}', p_customer_id => '${CA}', p_status => 'draft', p_request_id => 'so-2') AS r`)
@@ -142,7 +142,7 @@ const SO2 = r.rows?.[0]?.r?.sales_order_id
 await terms(null, 30, true)
 r = await as(S, `UPDATE sales_orders SET status = 'confirmed' WHERE id = '${SO2}'`)
 ok('confirming a draft sales order on hold is refused', /CREDIT_HOLD/.test(r.error || ''), JSON.stringify(r))
-r = await bill(10, CA, `, p_invoice_number => 'POS1/' || erp_financial_year_label(CURRENT_DATE) || '/00001', p_device_id => 'POS1', p_created_offline_at => NOW() - INTERVAL '1 hour'`)
+r = await bill(10, CA, `, p_invoice_number => 'POS1/' || erp_financial_year_label((NOW() AT TIME ZONE 'Asia/Kolkata')::date) || '/00001', p_device_id => 'POS1', p_created_offline_at => NOW() - INTERVAL '1 hour'`)
 ok('an offline POS bill is recorded even on hold (the sale happened)', !r.error, r.error)
 await terms(null, null, false, null)
 
@@ -157,9 +157,9 @@ ok("another seller cannot change this seller's terms", !!r.error, JSON.stringify
 // ---------------------------------------------------------------------------
 // F08: one receipt across two bills (₹400 and ₹500, ₹650 received)
 // ---------------------------------------------------------------------------
-r = await bill(400, CB, `, p_due_date => CURRENT_DATE - 2`)
+r = await bill(400, CB, `, p_due_date => (NOW() AT TIME ZONE 'Asia/Kolkata')::date - 2`)
 const B400 = r.rows?.[0]?.r?.invoice_id
-r = await bill(500, CB, `, p_due_date => CURRENT_DATE + 5`)
+r = await bill(500, CB, `, p_due_date => (NOW() AT TIME ZONE 'Asia/Kolkata')::date + 5`)
 const B500 = r.rows?.[0]?.r?.invoice_id
 r = await as(S, `SELECT erp_record_receipt('${S}', '${CB}', 650, 'upi', p_reference => 'UPI123', p_request_id => 'rc-b') AS r`)
 const RB = r.rows?.[0]?.r
@@ -197,7 +197,7 @@ r = await as(S, `SELECT erp_record_receipt('${S}', '${CB}', 100, 'cash', p_alloc
 ok("another customer's bill cannot take this receipt", /not one of this customer/.test(r.error || ''), JSON.stringify(r))
 r = await as(S2, `SELECT erp_record_receipt('${S2}', '${CB}', 100, 'cash') AS r`)
 ok("another seller cannot record against this seller's customer", !!r.error, JSON.stringify(r))
-r = await as(S, `INSERT INTO customer_receipts (seller_id, receipt_number, customer_id, amount, payment_date) VALUES ('${S}', 'X', '${CB}', 1, CURRENT_DATE)`)
+r = await as(S, `INSERT INTO customer_receipts (seller_id, receipt_number, customer_id, amount, payment_date) VALUES ('${S}', 'X', '${CB}', 1, (NOW() AT TIME ZONE 'Asia/Kolkata')::date)`)
 ok('direct receipt writes are refused', /permission denied/.test(r.error || ''), JSON.stringify(r))
 r = await pg(`SELECT count(*) c FROM customer_credit_events WHERE customer_id = '${CA}'`)
 ok('every change of terms and exception is in the history', n(r.rows[0].c) >= 6, JSON.stringify(r))

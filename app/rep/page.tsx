@@ -18,13 +18,14 @@ import {
 import { CloudOff, Phone, Place } from '@mui/icons-material';
 import { createClient } from '@/lib/supabase';
 import {
-  RepDay, RepStop, Team, finishDay, myTeams, recordVisit, repDay, skipStop, startDay, toRepDay,
+  Custody, RepDay, RepStop, Team, finishDay, myTeams, recordVisit, repCash, repDay, skipStop, startDay, toRepDay,
 } from '@/lib/repositories/field-team';
 import { QueuedVisit, dismissQueued, enqueueVisit, flushVisits, isNetworkError, listQueued, pendingCount } from '@/lib/services/field/visit-queue';
 import { readJson, writeJson, localId } from '@/lib/services/pos-counter/local-store';
 import TeamDayPanel from '@/components/field/TeamDayPanel';
 import RepOrderDialog from '@/components/field/RepOrderDialog';
 import RepCollectDialog from '@/components/field/RepCollectDialog';
+import CashHandoverPanel from '@/components/field/CashHandoverPanel';
 
 const money = (v: number | null | undefined) => `₹${Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 const hhmm = (t: string | null) => (t ? t.slice(0, 5) : '');
@@ -70,6 +71,7 @@ export default function RepAppPage() {
   const [finishing, setFinishing] = useState(false);
   const [ordering, setOrdering] = useState<RepStop | null>(null);
   const [collecting, setCollecting] = useState<RepStop | null>(null);
+  const [myCash, setMyCash] = useState<Custody | null>(null);
   const flushing = useRef(false);
 
   // Who is signed in, and on which team.
@@ -112,6 +114,7 @@ export default function RepAppPage() {
     try {
       const d = await repDay(sellerId);
       setDay(d);
+      repCash(sellerId).then(setMyCash).catch(() => undefined);
       writeJson(dayKey(sellerId, memberId), d);
       setError(null);
     } catch (e: any) {
@@ -248,7 +251,11 @@ export default function RepAppPage() {
         ))}
 
         {tab === 'team' && sellerId ? (
-          <TeamDayPanel sellerId={sellerId} compact />
+          <>
+            <TeamDayPanel sellerId={sellerId} compact />
+            <Typography variant="h6" sx={{ mt: 3, mb: 1 }}>Cash from the team</Typography>
+            <CashHandoverPanel sellerId={sellerId} compact />
+          </>
         ) : !day?.route ? (
           <Card><CardContent><Typography>No route for today. Ask your supervisor.</Typography></CardContent></Card>
         ) : (
@@ -264,6 +271,12 @@ export default function RepAppPage() {
                   {Object.entries(day.totals.collected).map(([m, v]) => ` (${m === 'upi' ? 'UPI' : m} ${money(v)})`).join('')}
                 </Typography>
                 {day.route.notes && <Typography variant="body2" sx={{ mt: 1 }}>{day.route.notes}</Typography>}
+                {myCash && (myCash.cash > 0 || myCash.cheque > 0 || myCash.shortage_open > 0) && (
+                  <Alert severity={myCash.shortage_open > 0 ? 'warning' : 'info'} sx={{ mt: 1 }}>
+                    You hold {money(myCash.cash)} cash{myCash.cheque_count ? ` and ${myCash.cheque_count} cheque(s) for ${money(myCash.cheque)}` : ''} to hand over.
+                    {myCash.shortage_open > 0 ? ` ${money(myCash.shortage_open)} short from an earlier handover is still open.` : ''}
+                  </Alert>
+                )}
                 <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
                   {day.route.status === 'planned' && <Button variant="contained" onClick={() => act(() => startDay(sellerId, day.route!.id), 'Day started')}>Start day</Button>}
                   {next && day.route.status !== 'finished' && <Button variant="contained" color="success" onClick={() => openStop(next)}>Next shop: {next.customer.name}</Button>}
