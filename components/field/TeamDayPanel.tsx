@@ -195,6 +195,13 @@ export default function TeamDayPanel({ sellerId, compact }: Props) {
                         {s.status === 'skipped' && s.skip_reason && <Typography variant="caption" display="block">{s.skip_reason}</Typography>}
                       </TableCell>
                       <TableCell>
+                        {(s.booked > 0 || s.collected > 0 || s.held_orders > 0) && (
+                          <Typography variant="body2" color="success.main">
+                            {s.booked > 0 ? `Booked ${money(s.booked)}` : ''}{s.booked > 0 && s.collected > 0 ? ' · ' : ''}
+                            {s.collected > 0 ? `Collected ${money(s.collected)}` : ''}
+                            {s.held_orders > 0 ? ` · ${s.held_orders} order${s.held_orders === 1 ? '' : 's'} held for review` : ''}
+                          </Typography>
+                        )}
                         {s.visit && (
                           <Typography variant="body2">
                             {time(s.visit.check_in_at)}{s.visit.outcome ? ` · ${s.visit.outcome}` : ''}

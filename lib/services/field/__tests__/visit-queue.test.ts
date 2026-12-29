@@ -1,6 +1,6 @@
 import { KeyValueStore } from '@/lib/services/pos-counter/local-store';
 import { dismissQueued, enqueueVisit, flushVisits, listQueued, pendingCount } from '../visit-queue';
-import { toRepDay } from '@/lib/repositories/field-team';
+import { creditRefusal, rateFor, toRepDay } from '@/lib/repositories/field-team';
 
 jest.mock('@/lib/supabase', () => ({ createClient: jest.fn() }));
 
@@ -83,5 +83,20 @@ describe('toRepDay', () => {
     expect(d.route?.collection_target).toBe(1000);
     expect(d.stops[0].credit).toMatchObject({ amount_due: 500, available: null });
     expect(d.stops[0].visits).toEqual([]);
+  });
+});
+
+describe('rep order helpers', () => {
+  it('shows the rate the server will charge (slabs)', () => {
+    const p = { price: 45, slabs: [{ min_quantity: 20, price: 42 }, { min_quantity: 50, price: 40 }] };
+    expect(rateFor(p, 1)).toBe(45);
+    expect(rateFor(p, 19)).toBe(45);
+    expect(rateFor(p, 20)).toBe(42);
+    expect(rateFor(p, 60)).toBe(40);
+    expect(rateFor({ price: 50, slabs: [] }, 10)).toBe(50);
+  });
+  it('recognises a credit refusal', () => {
+    expect(creditRefusal('CREDIT_LIMIT: Shop Three would owe Rs 300.00 against a credit limit of Rs 100.00')).toMatch(/^Shop Three would owe/);
+    expect(creditRefusal('Every quantity must be above zero')).toBeNull();
   });
 });

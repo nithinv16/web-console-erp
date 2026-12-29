@@ -18,11 +18,13 @@ import {
 import { CloudOff, Phone, Place } from '@mui/icons-material';
 import { createClient } from '@/lib/supabase';
 import {
-  RepDay, RepStop, Team, finishDay, myTeams, recordVisit, repDay, skipStop, startDay,
+  RepDay, RepStop, Team, finishDay, myTeams, recordVisit, repDay, skipStop, startDay, toRepDay,
 } from '@/lib/repositories/field-team';
 import { QueuedVisit, dismissQueued, enqueueVisit, flushVisits, isNetworkError, listQueued, pendingCount } from '@/lib/services/field/visit-queue';
 import { readJson, writeJson, localId } from '@/lib/services/pos-counter/local-store';
 import TeamDayPanel from '@/components/field/TeamDayPanel';
+import RepOrderDialog from '@/components/field/RepOrderDialog';
+import RepCollectDialog from '@/components/field/RepCollectDialog';
 
 const money = (v: number | null | undefined) => `₹${Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 const hhmm = (t: string | null) => (t ? t.slice(0, 5) : '');
@@ -66,6 +68,8 @@ export default function RepAppPage() {
   const [checkIn, setCheckIn] = useState<{ id: string; at: string } | null>(null);
   const [skip, setSkip] = useState<{ stop: RepStop; reason: string } | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const [ordering, setOrdering] = useState<RepStop | null>(null);
+  const [collecting, setCollecting] = useState<RepStop | null>(null);
   const flushing = useRef(false);
 
   // Who is signed in, and on which team.
@@ -112,7 +116,8 @@ export default function RepAppPage() {
       setError(null);
     } catch (e: any) {
       const cached = readJson<RepDay | null>(dayKey(sellerId, memberId), null);
-      if (cached && isNetworkError(e)) { setDay(cached); setNotice('Offline: showing the route saved on this phone.'); }
+      // Normalised again: a copy saved by an older version may lack newer fields.
+      if (cached && isNetworkError(e)) { setDay(toRepDay(cached)); setNotice('Offline: showing the route saved on this phone.'); }
       else setError(e?.message || 'Could not load your route');
     } finally {
       setLoading(false);
@@ -146,7 +151,9 @@ export default function RepAppPage() {
 
   const openStop = async (s: RepStop) => {
     setActive(s);
-    setForm({ outcome: 'order', reason: NO_ORDER_REASONS[0], notes: '', manual: '' });
+    // What happened is usually what was already done at the shop.
+    const outcome = s.orders.length > 0 ? 'order' : s.collections.length > 0 ? 'payment' : 'order';
+    setForm({ outcome, reason: NO_ORDER_REASONS[0], notes: '', manual: '' });
     setCheckIn({ id: localId(`v-${memberId.slice(0, 8)}`), at: new Date().toISOString() });
     if (mode === 'off') { setGeo(null); return; }
     setGeo('pending');
@@ -252,6 +259,10 @@ export default function RepAppPage() {
                 <Typography variant="body2" color="text.secondary">
                   {visitedCount} of {stops.length} shops visited{day.route.collection_target ? ` · collect ${money(day.route.collection_target)}` : ''}
                 </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Booked {money(day.totals.booked)} · collected {money(Object.values(day.totals.collected).reduce((a, b) => a + b, 0))}
+                  {Object.entries(day.totals.collected).map(([m, v]) => ` (${m === 'upi' ? 'UPI' : m} ${money(v)})`).join('')}
+                </Typography>
                 {day.route.notes && <Typography variant="body2" sx={{ mt: 1 }}>{day.route.notes}</Typography>}
                 <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
                   {day.route.status === 'planned' && <Button variant="contained" onClick={() => act(() => startDay(sellerId, day.route!.id), 'Day started')}>Start day</Button>}
@@ -274,6 +285,13 @@ export default function RepAppPage() {
                           <Typography variant="body2" color="text.secondary" noWrap>
                             {s.customer.address ?? ''}{s.window_start || s.window_end ? ` · ${hhmm(s.window_start)}–${hhmm(s.window_end)}` : ''}
                           </Typography>
+                          {(s.orders.length > 0 || s.collections.length > 0) && (
+                            <Typography variant="body2" color="success.main">
+                              {s.orders.map((o) => `${o.so_number} ${money(o.total)}${o.held ? ' (held)' : ''}`).join(', ')}
+                              {s.orders.length > 0 && s.collections.length > 0 ? ' · ' : ''}
+                              {s.collections.map((c) => `collected ${money(c.amount)}`).join(', ')}
+                            </Typography>
+                          )}
                           {s.credit && (
                             <Typography variant="body2">
                               Due {money(s.credit.amount_due)}{s.credit.overdue > 0 ? ` (overdue ${money(s.credit.overdue)})` : ''}
@@ -287,6 +305,12 @@ export default function RepAppPage() {
                       </Stack>
                     </CardContent>
                   </CardActionArea>
+                  {s.status !== 'skipped' && day.route!.status !== 'finished' && (
+                    <Stack direction="row" spacing={1} sx={{ px: 2, pb: 1 }} flexWrap="wrap" useFlexGap>
+                      <Button size="small" variant="outlined" disabled={!online} onClick={() => setOrdering(s)}>Take order</Button>
+                      <Button size="small" variant="outlined" disabled={!online || !(s.credit && s.credit.amount_due > 0)} onClick={() => setCollecting(s)}>Collect</Button>
+                    </Stack>
+                  )}
                   {!done && s.status === 'pending' && day.route!.status !== 'finished' && (
                     <Stack direction="row" spacing={1} sx={{ px: 2, pb: 1 }}>
                       {s.customer.phone && <Button size="small" startIcon={<Phone />} href={`tel:${s.customer.phone}`}>Call</Button>}
@@ -343,6 +367,11 @@ export default function RepAppPage() {
           <Button variant="contained" onClick={saveVisit} disabled={geo === 'pending'}>Save visit</Button>
         </DialogActions>
       </Dialog>
+
+      <RepOrderDialog open={!!ordering} sellerId={sellerId} stop={ordering} online={online}
+        onClose={() => setOrdering(null)} onPlaced={(m) => { setOrdering(null); setNotice(m); void loadDay(); }} />
+      <RepCollectDialog open={!!collecting} sellerId={sellerId} stop={collecting} online={online}
+        onClose={() => setCollecting(null)} onCollected={(m) => { setCollecting(null); setNotice(m); void loadDay(); }} />
 
       <Dialog open={!!skip} onClose={() => setSkip(null)} fullWidth maxWidth="xs">
         <DialogTitle>Skip {skip?.stop.customer.name}</DialogTitle>

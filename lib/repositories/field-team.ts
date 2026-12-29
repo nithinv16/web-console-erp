@@ -13,7 +13,7 @@ async function rpc<T = any>(fn: string, args: Record<string, unknown>): Promise<
   const { data, error } = await db().rpc(fn, args);
   if (error) {
     const e = commandError(error) as Error & { code?: string };
-    e.message = e.message.replace(/^(MEMBER_[A-Z_]+|ROUTE_[A-Z_]+|STOP_[A-Z_]+):\s*/, '');
+    e.message = e.message.replace(/^(MEMBER_[A-Z_]+|ROUTE_[A-Z_]+|STOP_[A-Z_]+|REP_[A-Z_]+):\s*/, '');
     e.code = error.code;
     throw e;
   }
@@ -66,6 +66,8 @@ export interface RepStop {
   customer: { id: string; name: string; owner: string | null; phone: string | null; address: string | null; latitude: number | null; longitude: number | null };
   credit: StopCredit | null;
   visits: { visit_id: string; client_visit_id: string; check_in_at: string; check_out_at: string | null; outcome: string | null }[];
+  orders: { id: string; so_number: string; total: number; status: string; held: boolean }[];
+  collections: { id: string; receipt_number: string; amount: number; method: string | null }[];
 }
 
 export interface RepDay {
@@ -74,6 +76,7 @@ export interface RepDay {
   location_mode: LocationMode;
   route: { id: string; name: string | null; status: 'planned' | 'started' | 'finished'; collection_target: number; started_at: string | null; finished_at: string | null; notes: string | null } | null;
   stops: RepStop[];
+  totals: { booked: number; collected: Record<string, number> };
 }
 
 export interface TeamStop {
@@ -87,6 +90,9 @@ export interface TeamStop {
   skip_reason: string | null;
   moved_to: string | null;
   visit: { check_in_at: string; check_out_at: string | null; outcome: string | null; location_source: string | null; manual_location_reason: string | null } | null;
+  booked: number;
+  held_orders: number;
+  collected: number;
 }
 
 export interface TeamRoute {
@@ -136,7 +142,13 @@ export function toRepDay(r: any): RepDay {
           }
         : null,
       visits: s.visits || [],
+      orders: (s.orders || []).map((o: any) => ({ ...o, total: num(o.total) })),
+      collections: (s.collections || []).map((c: any) => ({ ...c, amount: num(c.amount) })),
     })),
+    totals: {
+      booked: num(r.totals?.booked),
+      collected: Object.fromEntries(Object.entries(r.totals?.collected || {}).map(([k, v]) => [k, num(v)])),
+    },
   };
 }
 
@@ -187,7 +199,11 @@ export async function teamDay(sellerId: string, date: string): Promise<TeamDay> 
   const r = await rpc<any>('erp_team_day', { p_seller_id: sellerId, p_date: date });
   return {
     date: r.date, location_mode: r.location_mode,
-    routes: (r.routes || []).map((x: any) => ({ ...x, collection_target: num(x.collection_target) })),
+    routes: (r.routes || []).map((x: any) => ({
+      ...x,
+      collection_target: num(x.collection_target),
+      stops: (x.stops || []).map((s: any) => ({ ...s, booked: num(s.booked), held_orders: num(s.held_orders), collected: num(s.collected) })),
+    })),
     conflicts: r.conflicts || [],
   };
 }
@@ -266,4 +282,82 @@ export interface VisitResult {
 
 export async function recordVisit(sellerId: string, visit: VisitPayload): Promise<VisitResult> {
   return rpc<VisitResult>('erp_rep_record_visit', { p_seller_id: sellerId, p_visit: visit });
+}
+
+/* ---------------------------------------------------------------- rep orders and collections (step 2) */
+
+export interface CatalogueProduct {
+  id: string;
+  name: string;
+  unit: string | null;
+  mrp: number | null;
+  tax_rate: number;
+  tax_inclusive: boolean | null;
+  stock: number | null;
+  /** The shop's rate for one unit. */
+  price: number;
+  /** Lower rates from a quantity up (same price list). */
+  slabs: { min_quantity: number; price: number }[];
+}
+
+export interface ShopOffer { id: string; name: string; kind: string; buy_quantity: number | null; free_quantity: number | null; min_amount: number | null; discount_percent: number | null; valid_to: string | null }
+
+export interface Catalogue {
+  products: CatalogueProduct[];
+  offers: ShopOffer[];
+  credit: { amount_due: number; available: number | null; blocked_reason: string | null } | null;
+}
+
+export async function repCatalogue(sellerId: string, stopId: string, search: string): Promise<Catalogue> {
+  const r = await rpc<any>('erp_rep_catalogue', { p_seller_id: sellerId, p_stop_id: stopId, p_search: search || null, p_limit: 40 });
+  return {
+    products: (r.products || []).map((p: any) => ({
+      ...p, price: num(p.price), mrp: numOrNull(p.mrp), stock: numOrNull(p.stock), tax_rate: num(p.tax_rate),
+      slabs: (p.slabs || []).map((s: any) => ({ min_quantity: num(s.min_quantity), price: num(s.price) })),
+    })),
+    offers: r.offers || [],
+    credit: r.credit ? { amount_due: num(r.credit.amount_due), available: numOrNull(r.credit.available), blocked_reason: r.credit.blocked_reason ?? null } : null,
+  };
+}
+
+/** What the server will charge for this quantity: the highest slab reached, else the base rate. */
+export function rateFor(p: Pick<CatalogueProduct, 'price' | 'slabs'>, quantity: number): number {
+  let rate = p.price;
+  let reached = -1;
+  for (const s of p.slabs) {
+    if (s.min_quantity > quantity + 1e-9) continue;
+    if (s.min_quantity > reached || (s.min_quantity === reached && s.price < rate)) {
+      rate = s.price;
+      reached = s.min_quantity;
+    }
+  }
+  return rate;
+}
+
+export interface OrderResult { sales_order_id: string; so_number: string; status: string; total_amount: number; held: boolean; idempotent_replay?: boolean }
+
+export async function placeRepOrder(sellerId: string, input: {
+  stopId: string; lines: { product_id: string; quantity: number }[]; notes?: string | null; holdForReview?: boolean; reviewNote?: string | null; requestId: string;
+}): Promise<OrderResult> {
+  const r = await rpc<any>('erp_rep_place_order', {
+    p_seller_id: sellerId, p_stop_id: input.stopId, p_lines: input.lines, p_notes: input.notes ?? null,
+    p_hold_for_review: input.holdForReview ?? false, p_review_note: input.reviewNote ?? null, p_request_id: input.requestId,
+  });
+  return { ...r, total_amount: num(r.total_amount) };
+}
+
+export interface CollectResult { receipt_id: string; receipt_number: string; amount: number; collected_by?: string; allocations: { invoice_number: string; amount: number; balance_after: number }[]; idempotent_replay?: boolean }
+
+export async function repCollect(sellerId: string, input: { stopId: string; amount: number; method: 'cash' | 'upi' | 'cheque'; reference?: string | null; notes?: string | null; requestId: string }): Promise<CollectResult> {
+  const r = await rpc<any>('erp_rep_collect', {
+    p_seller_id: sellerId, p_stop_id: input.stopId, p_amount: input.amount, p_method: input.method,
+    p_reference: input.reference ?? null, p_notes: input.notes ?? null, p_request_id: input.requestId,
+  });
+  return { ...r, amount: num(r.amount), allocations: (r.allocations || []).map((a: any) => ({ ...a, amount: num(a.amount), balance_after: num(a.balance_after) })) };
+}
+
+/** A credit refusal from the order command ("CREDIT_LIMIT: ..."), with the reason text. */
+export function creditRefusal(message: string): string | null {
+  const m = /CREDIT_(LIMIT|HOLD|OVERDUE):\s*([\s\S]*)$/.exec(message || '');
+  return m ? m[2].trim() : null;
 }
