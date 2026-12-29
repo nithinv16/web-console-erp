@@ -167,8 +167,8 @@ BEGIN
 END;
 $$;
 
--- A rep's visit is evidence of who was where: only the rep functions (which set
--- erp.field_actor for their own duration, SET on the function) may write member, stop or location fields, or
+-- A rep's visit is evidence of who was where: only the rep functions (which switch
+-- erp.field_actor on only while their core runs) may write member, stop or location fields, or
 -- change or delete a visit a rep recorded. The owner's own visits are unchanged.
 CREATE OR REPLACE FUNCTION erp_guard_rep_visit()
 RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp
@@ -610,10 +610,8 @@ $$;
 -- the second send a replay. A visit that cannot stand as sent (reassigned or removed stop,
 -- cancelled route, after the day was finished, no location when it is required) becomes a
 -- conflict for a supervisor; the current assignment is never changed by it.
-CREATE OR REPLACE FUNCTION erp_rep_record_visit(p_seller_id UUID, p_visit JSONB)
+CREATE OR REPLACE FUNCTION erp_rep_record_visit_core(p_seller_id UUID, p_visit JSONB)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
--- Lets erp_guard_rep_visit through while this function runs, and only then.
-SET erp.field_actor = 'on'
 AS $$
 DECLARE
     m seller_members; v_client TEXT := btrim(COALESCE(p_visit->>'client_visit_id', '')); v_existing field_visits; v_conf rep_visit_conflicts;
@@ -777,9 +775,8 @@ $$;
 
 -- Accept a conflicting visit as a visit to the shop by the rep who made it (the stop and
 -- the current assignment are not changed), or reject it. A note is required.
-CREATE OR REPLACE FUNCTION erp_resolve_visit_conflict(p_seller_id UUID, p_conflict_id UUID, p_decision TEXT, p_note TEXT)
+CREATE OR REPLACE FUNCTION erp_resolve_visit_conflict_core(p_seller_id UUID, p_conflict_id UUID, p_decision TEXT, p_note TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
-SET erp.field_actor = 'on'
 AS $$
 DECLARE k rep_visit_conflicts; v_id UUID; p JSONB; v_lat NUMERIC; v_lng NUMERIC; v_me UUID;
 BEGIN
@@ -817,6 +814,34 @@ BEGIN
 END;
 $$;
 
+-- The public entry points. erp_guard_rep_visit lets writes through only while
+-- erp.field_actor is 'on': it is switched on around the core call and off again before
+-- returning. If the core call fails, the statement (or the caller's savepoint) is rolled
+-- back and the setting with it, so the permission never outlives the call.
+CREATE OR REPLACE FUNCTION erp_rep_record_visit(p_seller_id UUID, p_visit JSONB)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE v JSONB;
+BEGIN
+    PERFORM set_config('erp.field_actor', 'on', TRUE);
+    v := erp_rep_record_visit_core(p_seller_id, p_visit);
+    PERFORM set_config('erp.field_actor', '', TRUE);
+    RETURN v;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION erp_resolve_visit_conflict(p_seller_id UUID, p_conflict_id UUID, p_decision TEXT, p_note TEXT)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE v JSONB;
+BEGIN
+    PERFORM set_config('erp.field_actor', 'on', TRUE);
+    v := erp_resolve_visit_conflict_core(p_seller_id, p_conflict_id, p_decision, p_note);
+    PERFORM set_config('erp.field_actor', '', TRUE);
+    RETURN v;
+END;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- Privileges
 -- -----------------------------------------------------------------------------
@@ -824,7 +849,8 @@ DO $$
 DECLARE v_fn TEXT;
 BEGIN
     FOREACH v_fn IN ARRAY ARRAY[
-        'erp_assert_rep(uuid)', 'erp_assert_supervisor(uuid)', 'erp_location_mode(uuid)'] LOOP
+        'erp_assert_rep(uuid)', 'erp_assert_supervisor(uuid)', 'erp_location_mode(uuid)',
+        'erp_rep_record_visit_core(uuid, jsonb)', 'erp_resolve_visit_conflict_core(uuid, uuid, text, text)'] LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', v_fn);
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', v_fn);
     END LOOP;

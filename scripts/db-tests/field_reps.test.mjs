@@ -258,6 +258,21 @@ try { await db.query(`UPDATE field_visits SET outcome = 'forged' WHERE id = '${V
 await db.exec('ROLLBACK')
 await db.exec('RESET ROLE')
 ok("after a rep call in the same transaction, the owner still cannot edit a rep's visit", /only be changed by the rep/.test(txErr || ''), String(txErr))
+// ...nor after a rep call that failed and was caught.
+await db.exec('BEGIN')
+await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'authenticated', true), set_config('request.jwt.claims', $2, true)`, [P, JSON.stringify({ sub: P, role: 'authenticated' })])
+await db.exec('SET LOCAL ROLE authenticated')
+await db.exec('SAVEPOINT a')
+await db.query(`SELECT erp_rep_record_visit('${S}', '${j({ client_visit_id: 'P-bad', stop_id: stop(day, C5).stop_id, check_in_at: '2999-01-01T00:00:00Z' })}')`).catch(() => undefined)
+await db.exec('ROLLBACK TO SAVEPOINT a')
+await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claims', $2, true)`, [S, JSON.stringify({ sub: S, role: 'authenticated' })])
+txErr = null
+try { await db.query(`UPDATE field_visits SET outcome = 'forged' WHERE id = '${V1}'`) } catch (e) { txErr = e.message }
+await db.exec('ROLLBACK')
+await db.exec('RESET ROLE')
+ok("...nor after a failed rep call that was caught", /only be changed by the rep/.test(txErr || ''), String(txErr))
+r = await as(P, `SELECT erp_rep_record_visit_core('${S}', '{}')`)
+ok('the core functions cannot be called directly', /permission denied/.test(r.error || ''), JSON.stringify(r))
 r = await as(S, `INSERT INTO field_visits (seller_id, client_visit_id, member_id, check_in_at) VALUES ('${S}', 'forge', '${MQ}', NOW())`)
 ok('the owner cannot record a visit as a rep', /rep app only/.test(r.error || ''), JSON.stringify(r))
 r = await as(S, `UPDATE field_visits SET outcome = 'changed' WHERE id = '${V1}'`)
