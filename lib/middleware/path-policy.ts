@@ -89,6 +89,8 @@ const PUBLIC_PAGES_EXACT: ReadonlySet<string> = new Set([
   '/',
   '/login',
   '/signup',
+  // Staff (rep) sign-in for the field app.
+  '/rep/login',
   '/about',
   // Only the bare /pricing path. /pricing/schemes and /pricing/price-lists/* are ERP screens.
   '/pricing',
@@ -215,6 +217,8 @@ export function classifyPath(rawPathname: string, rawMethod: string): PathPolicy
  * open redirect as long as it also only accepts values starting with a single "/".
  */
 export function buildLoginRedirectPath(pathname: string, search: string): string {
+  // The rep app has its own (staff) sign-in.
+  if (pathname === '/rep' || pathname.startsWith('/rep/')) return '/rep/login'
   const target = `${pathname}${search || ''}`
   const safe = target.startsWith('/') && !target.startsWith('//') ? target : '/dashboard'
   return `/login?next=${encodeURIComponent(safe)}`

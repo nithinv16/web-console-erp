@@ -7,7 +7,7 @@ CREATE ROLE authenticator NOINHERIT LOGIN;
 GRANT anon, authenticated, service_role TO authenticator;
 
 CREATE SCHEMA auth;
-CREATE TABLE auth.users (id uuid PRIMARY KEY, phone text, email text);
+CREATE TABLE auth.users (id uuid PRIMARY KEY, phone text, email text, phone_confirmed_at timestamptz);
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
   SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$

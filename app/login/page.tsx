@@ -26,6 +26,7 @@ import {
   PhoneCheckUnavailableError,
 } from '@/lib/services/seller-signup';
 import { sendPhoneOtp, verifyPhoneOtp } from '@/lib/services/phone-otp';
+import { staffPhoneStatus } from '@/lib/repositories/field-team';
 import { resolvePostLoginPath } from '@/lib/middleware/path-policy';
 
 /**
@@ -92,6 +93,11 @@ export default function LoginPage() {
    */
   const requestOtp = async () => {
     const status = await checkPhoneStatus(phone);
+    // A rep or supervisor on a seller's team signs in to the rep app instead.
+    if (status !== 'seller' && status !== 'seller_incomplete' && (await staffPhoneStatus(phone).catch(() => 'none')) === 'staff') {
+      router.push(`/rep/login?phone=${encodeURIComponent(phone.replace(/\D/g, '').slice(-10))}`);
+      throw new Error('This number is on a sales team. Opening staff sign-in…');
+    }
     if (status === 'available') throw new Error(NOT_REGISTERED);
     if (status === 'retailer') {
       throw new Error(

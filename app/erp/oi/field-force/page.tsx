@@ -46,7 +46,8 @@ export default function FieldForcePage() {
         </Grid>
 
         <Alert severity="info" sx={{ mb: 2 }}>
-          Visits are not tagged with a staff member yet: the field app signs in with your seller account, so these numbers are for the whole team.
+          These numbers are for the whole team. Reps who sign in to the rep app on their own phone record visits under their name
+          (see Rep Routes &amp; Visits); visits logged with your own login count as Unassigned.
         </Alert>
 
         {data.visits.length === 0 ? (

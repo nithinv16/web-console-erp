@@ -23,7 +23,10 @@ export const SSO_PATH = '/auth/sso'
 const TENANT_CACHE_NAMES = ['pages', 'rsc-payloads']
 
 /** Pages a signed-out user may stay on; anywhere else, a sign-out redirects to /login. */
-const PUBLIC_PATH_PREFIXES = ['/login', '/signup', '/auth/', '/forgot-password', '/reset-password']
+const PUBLIC_PATH_PREFIXES = ['/login', '/signup', '/auth/', '/forgot-password', '/reset-password', '/rep/login']
+
+/** The rep app signs in staff (not sellers) and manages its own session. */
+const isRepAppPath = () => typeof window !== 'undefined' && (window.location.pathname === '/rep' || window.location.pathname.startsWith('/rep/'))
 
 export interface SignOutOptions {
   /** Skip the "unsynced bills will be lost" confirmation (caller already asked). */
@@ -302,6 +305,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const acceptProfile = async (profile: any, fromCache: boolean) => {
       // Only allow sellers, wholesalers, and manufacturers
       if (!['seller', 'wholesaler', 'manufacturer'].includes((profile as any).role)) {
+        // A rep (who may also be a DukaaOn retailer) in the rep app: not a console user,
+        // but the session belongs to the rep app and must not be ended here.
+        if (isRepAppPath()) return false
         toast.error('Access denied. This console is only for sellers, wholesalers, and manufacturers.')
         // Signing out needs the network; offline, just refuse to treat the user as signed in.
         if (!fromCache) {
@@ -550,7 +556,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (event === 'SIGNED_OUT' && !signingOutRef.current && typeof window !== 'undefined') {
             const path = window.location.pathname
             const isPublic = path === '/' || PUBLIC_PATH_PREFIXES.some((p) => path.startsWith(p))
-            if (!isPublic) router.replace('/login')
+            if (!isPublic) router.replace(isRepAppPath() ? '/rep/login' : '/login')
           }
         }
       }

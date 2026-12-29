@@ -1,6 +1,8 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
+import { createClient } from '@/lib/supabase'
+import { myTeams } from '@/lib/repositories/field-team'
 import {
   Box, Drawer, AppBar, Toolbar, List, Typography, IconButton, ListItem,
   ListItemButton, ListItemIcon, ListItemText, Collapse, Badge, Avatar, Menu,
@@ -44,6 +46,8 @@ const navigationItems: NavigationItem[] = [
       { id: 'oi-routes', title: 'Area Coverage', icon: ic(MapTrifold), path: '/erp/oi/routes' },
       { id: 'oi-beat', title: 'Visit Plan', icon: ic(Footprints), path: '/erp/oi/beat' },
       { id: 'oi-field-force', title: 'Field Force', icon: ic(UsersThree), path: '/erp/oi/field-force' },
+      { id: 'field-routes', title: 'Rep Routes & Visits', icon: ic(MapTrifold), path: '/erp/field/routes' },
+      { id: 'field-team', title: 'Field Team', icon: ic(IdentificationBadge), path: '/erp/field/team' },
       { id: 'oi-credit', title: 'Credit & Collections', icon: ic(HandCoins), path: '/erp/oi/credit' },
       { id: 'oi-stock', title: 'Stock Intelligence', icon: ic(Package), path: '/erp/oi/stock' }
     ]
@@ -134,8 +138,18 @@ export default function ERPLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const { mode, toggleColorMode } = useColorMode()
   const { unreadCount } = useNotifications()
-  const { signOut } = useAuth()
-
+  const { signOut, user, loading: authLoading } = useAuth()
+  // A rep or supervisor (not a seller) signed in to the rep app has no ERP: send them there.
+  useEffect(() => {
+    if (authLoading || user) return
+    let cancelled = false
+    createClient().auth.getSession().then(async ({ data }) => {
+      if (!data.session || cancelled) return
+      const teams = await myTeams().catch(() => [])
+      if (!cancelled && teams.length > 0) router.replace('/rep')
+    })
+    return () => { cancelled = true }
+  }, [authLoading, user, router])
   const handleDrawerToggle = () => setMobileOpen(!mobileOpen)
 
   const handleExpandClick = (itemId: string) => {
