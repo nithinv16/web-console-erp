@@ -304,7 +304,9 @@ export async function awardRfq(sellerId: string, rfq: any, quote: any): Promise<
 export const EXPENSE_CATEGORIES = [
   'Rent', 'Electricity & water', 'Transport & fuel', 'Salaries & wages', 'Packaging',
   'Repairs & maintenance', 'Telephone & internet', 'Office supplies', 'Marketing',
-  'Bank charges', 'Professional fees', 'Taxes & licences', 'Other',
+  'Bank charges', 'Professional fees', 'Taxes & licences',
+  // Paid to the government out of what payroll deducted: clears Payroll deductions payable in the ledger.
+  'PF, ESI & TDS paid', 'Other',
 ];
 
 export async function listExpenses(sellerId: string) {

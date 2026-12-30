@@ -102,6 +102,7 @@ const navigationItems: NavigationItem[] = [
       { id: 'bank-reconciliation', title: 'Bank Reconciliation', icon: ic(Bank), path: '/erp/accounting/bank' },
       { id: 'expenses', title: 'Expenses', icon: ic(Wallet), path: '/erp/accounting/expenses' },
       { id: 'profit', title: 'Profit by Bill & Product', icon: ic(ChartLineUp), path: '/erp/accounting/profit' },
+      { id: 'ledger', title: 'Ledger & Period Close', icon: ic(ListChecks), path: '/erp/accounting/ledger' },
       { id: 'reports', title: 'Financial Reports', icon: ic(ChartBar), path: '/erp/accounting/reports' },
       { id: 'gst-reconciliation', title: 'GST Reconciliation', icon: ic(ListChecks), path: '/erp/accounting/gst-reconciliation' }
     ]

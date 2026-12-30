@@ -302,6 +302,10 @@ const nextConfig = {
       { source: '/reports', destination: '/erp/accounting/reports', permanent: false },
       { source: '/reports/:path*', destination: '/erp/accounting/reports', permanent: false },
       { source: '/finance/bank-reconciliation', destination: '/erp/accounting/bank', permanent: false },
+      // The old chart of accounts / journal / period closing pages used tables that do not exist.
+      { source: '/finance/chart-of-accounts', destination: '/erp/accounting/ledger', permanent: false },
+      { source: '/finance/journal-entries', destination: '/erp/accounting/ledger', permanent: false },
+      { source: '/finance/period-closing', destination: '/erp/accounting/ledger', permanent: false },
       { source: '/settings/tax', destination: '/erp/settings', permanent: false },
       { source: '/settings/encryption', destination: '/settings', permanent: false },
       // Old pricing URLs: schemes and price lists live under /erp/sales.

@@ -197,8 +197,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         const { data: updated, error: updateError } = await update.select().maybeSingle();
 
         if (updateError) {
-            console.error('[erp/invoices/[id] PUT] update failed:', updateError);
-            return NextResponse.json({ error: 'Failed to update invoice' }, { status: 500 });
+            // A business rule (e.g. GL_CLOSED: the bill's month is closed) keeps its message.
+            return rpcErrorResponse(updateError, 'Failed to update invoice', 'erp/invoices/[id] PUT');
         }
         if (!updated) {
             return NextResponse.json(
