@@ -2,7 +2,9 @@
  * Invoice a sales order
  *
  * POST /api/erp/sales-orders/[id]/invoice
- *   body (optional): { invoice_date?: 'YYYY-MM-DD', due_date?: 'YYYY-MM-DD', warehouse_id?: uuid }
+ *   body (optional): { invoice_date?: 'YYYY-MM-DD', due_date?: 'YYYY-MM-DD', warehouse_id?: uuid,
+ *                      offers?: { lines: [{ item_id, scheme_id, discount_percentage }], rewards: [{ product_id, quantity, scheme_id, description }] } }
+ *   (offers: the customer's trade offers worked out on the dialog; the database checks them)
  *   header: Idempotency-Key (required; one per user intent, reused for automatic retries)
  *
  * Calls erp_convert_sales_order_to_invoice with the authenticated seller id. The command
@@ -87,6 +89,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             return badRequest('warehouse_id must be a UUID');
         }
 
+        const offers = body.offers;
+        if (offers !== undefined && offers !== null) {
+            const o = offers as Record<string, unknown>;
+            if (typeof offers !== 'object' || Array.isArray(offers) || !Array.isArray(o.lines ?? []) || !Array.isArray(o.rewards ?? [])
+                || ((o.lines as unknown[] | undefined)?.length ?? 0) > 500 || ((o.rewards as unknown[] | undefined)?.length ?? 0) > 200) {
+                return badRequest('offers must be { lines: [...], rewards: [...] }');
+            }
+        }
         const { data, error } = await supabase.rpc('erp_convert_sales_order_to_invoice', {
             p_seller_id: userId,
             p_sales_order_id: id,
@@ -95,6 +105,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             p_warehouse_id: (warehouseId as string | null | undefined) ?? null,
             p_created_by: userId,
             p_request_id: idempotency.key,
+            p_offers: offers ?? null,
         });
 
         if (error) {

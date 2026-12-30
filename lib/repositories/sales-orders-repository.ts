@@ -457,10 +457,16 @@ export function canInvoiceSalesOrder(order: { status?: string | null; invoice_id
   );
 }
 
+/** The customer's trade offers for the bill (lib/services/schemes/evaluate.ts), as the database takes them. */
+export interface ConvertSalesOrderOffers {
+  lines: { item_id: string; scheme_id: string; discount_percentage: number | null }[];
+  rewards: { product_id: string; quantity: number; scheme_id: string; description: string }[];
+}
 export interface ConvertSalesOrderInput {
   invoice_date?: string | null;
   due_date?: string | null;
   warehouse_id?: string | null;
+  offers?: ConvertSalesOrderOffers | null;
 }
 
 export interface ConvertSalesOrderResult {
