@@ -450,7 +450,8 @@ ok('...the history: closed, reopened, closed', r.rows[0].a === 'closed,reopened,
 // A seller with history starts the books from last month
 // ---------------------------------------------------------------------------
 const d2 = (await pg(`SELECT (date_trunc('month', erp_today_ist()::timestamp) - interval '3 months' + interval '4 days')::date::text a,
-  (date_trunc('month', erp_today_ist()::timestamp) - interval '2 months' + interval '4 days')::date::text b`)).rows[0]
+  (date_trunc('month', erp_today_ist()::timestamp) - interval '2 months' + interval '4 days')::date::text b,
+  (date_trunc('month', erp_today_ist()::timestamp) - interval '1 month' - interval '1 day')::date::text lme`)).rows[0]
 const CS2 = '20000000-0000-0000-0000-0000000000c2'
 await pg(`INSERT INTO customers (id, seller_id, business_name, phone_number) VALUES ('${CS2}', '${S2}', 'Shop Z', '9000000099')`)
 for (const [dt, k] of [[d2.a, 'h-1'], [d2.b, 'h-2'], [LAST10, 'h-3']]) {
@@ -471,8 +472,20 @@ ok('closing last month first needs the earlier months closed, or the books start
 r = await one(`SELECT erp_gl_start_books('${S2}', '${LAST}', 'Moving to DukaaOn books') AS r`, S2)
 ok('...starting the books needs the mapping reviewed', /GL_MAPPING/.test(r?.error || ''), JSON.stringify(r))
 await one(`SELECT erp_gl_review_mapping('${S2}', 'Babu') AS r`, S2)
+// Stock entered before movements were kept: 20 on hand at ₹4, no movement behind it.
+const PS2 = '10000000-0000-0000-0000-0000000000c2'
+await pg(`INSERT INTO products (id, seller_id, name, price, tax_rate, unit) VALUES ('${PS2}', '${S2}', 'Soap', 8, 0, 'pcs');
+  INSERT INTO inventory_stock (seller_id, product_id, warehouse_id, quantity, reserved_quantity, average_cost)
+  VALUES ('${S2}', '${PS2}', erp_ensure_default_warehouse('${S2}'), 20, 0, 4)`)
 r = await one(`SELECT erp_gl_start_books('${S2}', '${LAST}', 'Moving to DukaaOn books') AS r`, S2)
 ok('the books start from last month: the 2 months before are closed in one step', n(r?.months_closed) === 2, JSON.stringify(r))
+ok('...the ₹80 of stock with no movement behind it comes in as opening stock', n(r?.opening_stock) === 80, JSON.stringify(r))
+r = await pg(`SELECT journal_date::text d, (SELECT jsonb_object_agg(a.role, l.debit - l.credit) FROM gl_lines l JOIN gl_accounts a ON a.id = l.account_id WHERE l.journal_id = j.id) x
+  FROM gl_journals j WHERE seller_id = '${S2}' AND source_type = 'opening'`)
+ok('...Dr inventory ₹80, Cr opening balances ₹80, the day before the books start', r.rows.length === 1 && r.rows[0].d === d2.lme
+  && n(r.rows[0].x.inventory) === 80 && n(r.rows[0].x.opening_balance) === -80, JSON.stringify(r.rows))
+r = await one(`SELECT erp_gl_reconcile('${S2}', '${LAST}', '${LAST_END}') AS r`, S2)
+ok('...so the inventory agrees with the stock', !r.exceptions.some((x) => x.kind === 'inventory_value'), JSON.stringify(r.exceptions.map((x) => x.kind)))
 r = await pg(`SELECT count(*) c, bool_and(snapshot->>'books_start' = 'true') s FROM gl_periods WHERE seller_id = '${S2}' AND status = 'closed'`)
 ok('...each kept with its trial balance', n(r.rows[0].c) === 2 && r.rows[0].s === true, JSON.stringify(r.rows))
 r = await one(`SELECT erp_create_invoice(p_seller_id => '${S2}', p_customer_id => '${CS2}', p_invoice_date => '${d2.a}',

@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS gl_journals (
     journal_date         DATE NOT NULL,
     period               DATE NOT NULL,
     source_type          TEXT NOT NULL CHECK (source_type IN ('invoice', 'payment', 'expense', 'expense_payment', 'stock', 'claim_settlement', 'pos_cash',
-                                                              'handover', 'handover_event', 'bank_match', 'payroll', 'reversal', 'manual', 'correction')),
+                                                              'handover', 'handover_event', 'bank_match', 'payroll', 'opening', 'reversal', 'manual', 'correction')),
     source_id            UUID NOT NULL,
     version              INT NOT NULL DEFAULT 1,
     status               TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'reversed')),
@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS gl_journals (
 );
 -- One live posting per source document.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gl_journals_live ON gl_journals (seller_id, source_type, source_id)
-    WHERE status = 'posted' AND source_type NOT IN ('reversal', 'manual', 'correction');
+    WHERE status = 'posted' AND source_type NOT IN ('reversal', 'manual', 'correction', 'opening');
 CREATE INDEX IF NOT EXISTS idx_gl_journals_period ON gl_journals (seller_id, period, journal_date);
 
 CREATE TABLE IF NOT EXISTS gl_lines (
@@ -834,7 +834,7 @@ BEGIN
                    (COALESCE(g.source_hash = x.h, FALSE) OR COALESCE(c.source_hash = x.h, FALSE)) AS same
               FROM erp_gl_sources(p_seller_id) x
               LEFT JOIN gl_journals g ON g.seller_id = p_seller_id AND g.source_type = x.source_type AND g.source_id = x.source_id
-                                     AND g.status = 'posted' AND g.source_type NOT IN ('reversal', 'manual', 'correction')
+                                     AND g.status = 'posted' AND g.source_type NOT IN ('reversal', 'manual', 'correction', 'opening')
               LEFT JOIN gl_source_checks c ON c.seller_id = p_seller_id AND c.source_type = x.source_type AND c.source_id = x.source_id) q;
     IF v_same > 0 THEN v_counts := jsonb_build_object('unchanged', v_same); END IF;
     v_left := GREATEST(jsonb_array_length(v_todo) - v_batch, 0);
@@ -877,7 +877,7 @@ BEGIN
     -- Postings whose source is gone (deleted, or the link broken).
     FOR j IN WITH src AS MATERIALIZED (SELECT x.source_type, x.source_id FROM erp_gl_sources(p_seller_id) x)
              SELECT g.* FROM gl_journals g
-              WHERE g.seller_id = p_seller_id AND g.status = 'posted' AND g.source_type NOT IN ('reversal', 'manual', 'correction')
+              WHERE g.seller_id = p_seller_id AND g.status = 'posted' AND g.source_type NOT IN ('reversal', 'manual', 'correction', 'opening')
                 AND NOT EXISTS (SELECT 1 FROM src WHERE src.source_type = g.source_type AND src.source_id = g.source_id) LOOP
         r := erp_gl_post_source(p_seller_id, j.source_type, j.source_id);
         v_counts := v_counts || jsonb_build_object('orphans', COALESCE((v_counts->>'orphans')::INT, 0) + 1);
@@ -1218,13 +1218,15 @@ $$;
 
 -- Start the books from a month: every earlier month is closed in one step, as it stands
 -- (its trial balance and anything still listed are kept in the record), so a seller with a
--- long history does not have to reconcile each old month. Only before any month is closed;
+-- long history does not have to reconcile each old month. Stock on hand that the recorded
+-- movements do not account for comes in as opening stock. Only before any month is closed;
 -- the mapping must have been reviewed. Earlier documents are then frozen like any closed month.
 CREATE OR REPLACE FUNCTION erp_gl_start_books(p_seller_id UUID, p_month DATE, p_reason TEXT)
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 SET timezone = 'Asia/Kolkata'
 AS $$
 DECLARE m DATE := date_trunc('month', (p_month)::TIMESTAMP)::DATE; v_first DATE; d DATE; v_sync JSONB; v_snap JSONB; v_n INT := 0; v_note TEXT;
+        v_gl NUMERIC; v_stock NUMERIC; v_open NUMERIC := 0;
 BEGIN
     PERFORM erp_assert_seller_owner(p_seller_id);
     IF p_month IS NULL THEN RAISE EXCEPTION 'Choose the month the books start' USING ERRCODE = '22023'; END IF;
@@ -1243,6 +1245,21 @@ BEGIN
         RAISE EXCEPTION 'GL_SYNCING: the books are still being brought up to date (% documents left); try again', v_sync->>'more' USING ERRCODE = '23514';
     END IF;
     v_note := 'Books started from ' || to_char(m, 'Mon YYYY') || ': ' || left(btrim(p_reason), 450);
+    -- Opening stock: stock on hand that the recorded movements do not account for (stock
+    -- entered before movements were kept), at today's average cost, the day before the
+    -- books start. Without it the inventory account would never agree with the stock.
+    SELECT COALESCE(SUM(l.debit - l.credit), 0) INTO v_gl FROM gl_lines l JOIN gl_journals j ON j.id = l.journal_id
+     WHERE l.seller_id = p_seller_id AND l.account_id = erp_gl_account(p_seller_id, 'inventory') AND j.source_type NOT IN ('manual', 'correction')
+       AND NOT (j.source_type = 'reversal' AND EXISTS (SELECT 1 FROM gl_journals o WHERE o.id = j.reverses_journal_id AND o.source_type IN ('manual', 'correction')));
+    SELECT ROUND(COALESCE(SUM(s.quantity * COALESCE(s.average_cost, 0)), 0), 2) INTO v_stock FROM inventory_stock s WHERE s.seller_id = p_seller_id;
+    v_open := v_stock - v_gl;
+    IF abs(v_open) >= 1 THEN
+        PERFORM erp_gl_write(p_seller_id, (m - 1), 'opening', p_seller_id, 1,
+            jsonb_build_array(jsonb_build_object('role', 'inventory', 'amount', v_open), jsonb_build_object('role', 'opening_balance', 'amount', -v_open)),
+            'Opening stock', 'Opening stock: stock on hand not accounted for by recorded movements, at average cost');
+    ELSE
+        v_open := 0;
+    END IF;
     SELECT LEAST((SELECT min(period) FROM gl_journals WHERE seller_id = p_seller_id),
                  (SELECT min(period) FROM gl_exceptions WHERE seller_id = p_seller_id)) INTO v_first;
     IF v_first IS NOT NULL AND v_first < m THEN
@@ -1261,7 +1278,7 @@ BEGIN
         END LOOP;
     END IF;
     UPDATE gl_settings SET books_start = m WHERE seller_id = p_seller_id;
-    RETURN jsonb_build_object('books_start', m, 'months_closed', v_n);
+    RETURN jsonb_build_object('books_start', m, 'months_closed', v_n, 'opening_stock', v_open);
 END;
 $$;
 

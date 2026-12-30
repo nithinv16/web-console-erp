@@ -193,8 +193,8 @@ export default function LedgerPage() {
       {rec && history.length === 0 && !rec.books_start && (
         <Alert severity="info" sx={{ mb: 2 }}
           action={<Button color="inherit" size="small" disabled={busy || !rec.mapping_reviewed_at} onClick={() => setStarting({ month: monthStart(ist()), reason: '' })}>Start the books</Button>}>
-          Months close in order. If you have older records you do not want to reconcile month by month, start the books from a month:
-          every earlier month is closed together, as it stands.{!rec.mapping_reviewed_at ? ' Review the account mapping first.' : ''}
+          Start the books from a month: stock already on hand comes in as opening stock, and every earlier month is closed together, as it stands
+          (so older records need not be reconciled month by month). Months then close in order.{!rec.mapping_reviewed_at ? ' Review the account mapping first.' : ''}
         </Alert>
       )}
       {error && <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>{error}</Alert>}
@@ -438,6 +438,7 @@ export default function LedgerPage() {
         <DialogContent>
           <Typography variant="body2" sx={{ mb: 2 }}>
             Every month before the one you choose is closed now, with its trial balance and anything still listed kept on record.
+            Stock on hand that your recorded stock movements do not account for comes in as opening stock, at its average cost.
             Bills, payments and expenses dated in those months can no longer be added, changed or deleted. This is done once.
           </Typography>
           <Stack spacing={2}>
@@ -453,7 +454,8 @@ export default function LedgerPage() {
             onClick={async () => {
               if (starting && await act(async () => {
                 const r = await startBooks(sellerId, starting.month, starting.reason)
-                toast.success(r.months_closed ? `Books start from ${monthLabel(starting.month)}: ${r.months_closed} earlier month(s) closed` : `Books start from ${monthLabel(starting.month)}`)
+                const extra = [r.months_closed ? `${r.months_closed} earlier month(s) closed` : '', r.opening_stock ? `opening stock ${money(r.opening_stock)}` : ''].filter(Boolean).join(', ')
+                toast.success(`Books start from ${monthLabel(starting.month)}${extra ? `: ${extra}` : ''}`)
               })) setStarting(null)
             }}>Start the books</Button>
         </DialogActions>

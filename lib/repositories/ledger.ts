@@ -102,7 +102,7 @@ export const POSTING_MATRIX: { source: string; debit: string; credit: string }[]
   { source: 'Stock sold (bill or app order)', debit: 'Cost of goods sold at the cost recorded on the movement', credit: 'Inventory' },
   { source: 'Stock returned by a customer or a cancelled bill', debit: 'Inventory at the cost it left at', credit: 'Cost of goods sold' },
   { source: 'Stock count up / down', debit: 'Inventory / Stock write-offs', credit: 'Stock gains / Inventory (at the average cost on hand)' },
-  { source: 'Opening stock', debit: 'Inventory', credit: 'Opening balances' },
+  { source: 'Opening stock (stock in without a reference, and stock on hand when the books start)', debit: 'Inventory', credit: 'Opening balances' },
   { source: 'Supplier claim settled in money', debit: 'Cash / Bank (or Trade payables for credit on account)', credit: 'Supplier claims and credits' },
   { source: 'Counter refund / pay-in / payout', debit: 'Receivables / Cash / Owner\u2019s drawings', credit: 'Cash / Owner\u2019s capital / Cash' },
   { source: 'Rep cash short / over', debit: 'Rep cash shortages receivable / Cash', credit: 'Cash / Cash over' },
@@ -141,7 +141,7 @@ export async function reconcile(sellerId: string, from: string, to: string,
 
 /** Close every month before `month` in one step (only before any month has been closed). */
 export async function startBooks(sellerId: string, month: string, reason: string) {
-  return rpc<{ books_start: string; months_closed: number }>('erp_gl_start_books', { p_seller_id: sellerId, p_month: month, p_reason: reason });
+  return rpc<{ books_start: string; months_closed: number; opening_stock: number }>('erp_gl_start_books', { p_seller_id: sellerId, p_month: month, p_reason: reason });
 }
 
 export interface LedgerLine {

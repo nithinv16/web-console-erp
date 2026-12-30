@@ -52,8 +52,8 @@ describe('ledger repository', () => {
   });
   it('starts the books from a month', async () => {
     rpcMock.mockReset();
-    rpcMock.mockResolvedValueOnce({ data: { books_start: '2026-11-01', months_closed: 2 }, error: null });
-    await expect(startBooks('s', '2026-11-01', 'Moving to DukaaOn')).resolves.toEqual({ books_start: '2026-11-01', months_closed: 2 });
+    rpcMock.mockResolvedValueOnce({ data: { books_start: '2026-11-01', months_closed: 2, opening_stock: 80 }, error: null });
+    await expect(startBooks('s', '2026-11-01', 'Moving to DukaaOn')).resolves.toEqual({ books_start: '2026-11-01', months_closed: 2, opening_stock: 80 });
     expect(rpcMock).toHaveBeenCalledWith('erp_gl_start_books', { p_seller_id: 's', p_month: '2026-11-01', p_reason: 'Moving to DukaaOn' });
   });
 });
