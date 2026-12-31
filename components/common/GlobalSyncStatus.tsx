@@ -11,17 +11,20 @@
  */
 
 import { useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { Box } from '@mui/material';
 import SyncStatusIndicator from './SyncStatusIndicator';
 import { initBackgroundSync } from '@/lib/services/background-sync';
 
 export default function GlobalSyncStatus() {
+  const pathname = usePathname();
   useEffect(() => {
     // Foreground drain triggers (tab refocus/visibility) and the SW wake-to-drain bridge,
     // on top of the online-event and 5-min-interval triggers SyncStatusIndicator has.
     return initBackgroundSync();
   }, []);
-
+  // The rep app shows its own "to send" count; the console's badge means nothing there.
+  if (pathname === '/rep' || pathname?.startsWith('/rep/')) return null;
   return (
     <Box
       sx={{

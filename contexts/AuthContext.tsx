@@ -299,6 +299,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [session])
 
+  // Is the signed-in user an active member of a seller's team (a rep or supervisor)?
+  // A failed check counts as no: the console then refuses the account as before.
+  const isSellerStaff = async (): Promise<boolean> => {
+    try {
+      const { data, error } = await supabase.rpc('erp_my_teams', {})
+      return !error && Array.isArray(data) && data.length > 0
+    } catch {
+      return false
+    }
+  }
+
   // Quick profile fetch - only gets essential data for auth check
   const fetchUserProfileQuick = async (userId: string) => {
     // Applies the role gate to either a freshly fetched or a locally cached profile.
@@ -308,6 +319,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // A rep (who may also be a DukaaOn retailer) in the rep app: not a console user,
         // but the session belongs to the rep app and must not be ended here.
         if (isRepAppPath()) return false
+        // A seller's staff member who opened a console page (or has one open in another
+        // tab of the same browser, which shares the sign-in): take them to the rep app.
+        // Signing out here would also sign them out of the rep app.
+        if (!fromCache && await isSellerStaff()) {
+          if (typeof window !== 'undefined') window.location.replace('/rep')
+          return false
+        }
         toast.error('Access denied. This console is only for sellers, wholesalers, and manufacturers.')
         // Signing out needs the network; offline, just refuse to treat the user as signed in.
         if (!fromCache) {
@@ -606,6 +624,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       // Only allow sellers, wholesalers, and manufacturers
       if (!['seller', 'wholesaler', 'manufacturer'].includes(profile.role)) {
+        if (isRepAppPath()) return
+        if (await isSellerStaff()) {
+          window.location.replace('/rep')
+          return
+        }
         toast.error('Access denied. This console is only for sellers, wholesalers, and manufacturers.')
         await signOut({ keepLocalData: true, skipConfirm: true, silent: true })
         return

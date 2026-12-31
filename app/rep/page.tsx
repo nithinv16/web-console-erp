@@ -12,10 +12,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Alert, AppBar, Box, Button, Card, CardActionArea, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
-  MenuItem, Stack, Tab, Tabs, TextField, Toolbar, Typography, useMediaQuery, useTheme,
+  Alert, AppBar, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress,
+  ListItemIcon, Menu, MenuItem, Stack, Tab, Tabs, TextField, Toolbar, Typography, useMediaQuery, useTheme,
 } from '@mui/material';
-import { CloudOff, Phone, Place } from '@mui/icons-material';
+import { CloudOff, DoNotDisturbOn, MoreVert, Phone, Place } from '@mui/icons-material';
+import { ThemeProvider, createTheme, type Theme } from '@mui/material/styles';
 import { createClient } from '@/lib/supabase';
 import {
   Custody, RepDay, RepStop, Team, finishDay, myTeams, recordVisit, repCash, repDay, skipStop, startDay, toRepDay,
@@ -42,15 +43,40 @@ type Geo = { latitude: number; longitude: number; accuracy_m: number } | null;
 function readLocation(): Promise<Geo> {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve(null);
+    // Some phones never answer at all (no position and no error) when location is off or
+    // the permission prompt is left open: give up after 15 s so the visit can still be saved.
+    const giveUp = setTimeout(() => resolve(null), 15000);
     navigator.geolocation.getCurrentPosition(
-      (p) => resolve({ latitude: Math.round(p.coords.latitude * 1e6) / 1e6, longitude: Math.round(p.coords.longitude * 1e6) / 1e6, accuracy_m: Math.round(p.coords.accuracy) }),
-      () => resolve(null),
+      (p) => { clearTimeout(giveUp); resolve({ latitude: Math.round(p.coords.latitude * 1e6) / 1e6, longitude: Math.round(p.coords.longitude * 1e6) / 1e6, accuracy_m: Math.round(p.coords.accuracy) }); },
+      () => { clearTimeout(giveUp); resolve(null); },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
     );
   });
 }
 
+// The rep app on a phone: thumb-sized buttons, and none of the console's offset shadow and
+// hover lift. A nested theme, so dialogs and menus (rendered outside the page) follow it.
+const repTheme = (outer: Theme) => createTheme(outer, {
+  components: {
+    MuiButton: {
+      styleOverrides: {
+        root: { minHeight: 48, borderRadius: 12 },
+        contained: { boxShadow: 'none', '&:hover': { boxShadow: 'none', transform: 'none' }, '&:active': { boxShadow: 'none', transform: 'none' } },
+      },
+    },
+    MuiMenuItem: { styleOverrides: { root: { minHeight: 48 } } },
+  },
+});
+
 export default function RepAppPage() {
+  return (
+    <ThemeProvider theme={repTheme}>
+      <RepApp />
+    </ThemeProvider>
+  );
+}
+
+function RepApp() {
   const router = useRouter();
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
@@ -68,6 +94,7 @@ export default function RepAppPage() {
   const [geo, setGeo] = useState<Geo | 'pending' | 'denied'>(null);
   const [checkIn, setCheckIn] = useState<{ id: string; at: string } | null>(null);
   const [skip, setSkip] = useState<{ stop: RepStop; reason: string } | null>(null);
+  const [more, setMore] = useState<{ el: HTMLElement; stop: RepStop } | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [ordering, setOrdering] = useState<RepStop | null>(null);
   const [collecting, setCollecting] = useState<RepStop | null>(null);
@@ -215,8 +242,8 @@ export default function RepAppPage() {
   const visitedCount = stops.filter((s) => s.status === 'visited' || queuedStops.has(s.stop_id)).length;
 
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: 'grey.100', pb: 4 }}>
-      <AppBar position="sticky" color="primary" elevation={1}>
+    <Box sx={{ minHeight: '100vh', bgcolor: 'grey.100', pb: 'calc(32px + env(safe-area-inset-bottom))' }}>
+      <AppBar position="sticky" color="primary" elevation={0} sx={{ borderRadius: 0, pt: 'env(safe-area-inset-top)' }}>
         <Toolbar sx={{ gap: 1 }}>
           <Box sx={{ flexGrow: 1, minWidth: 0 }}>
             <Typography variant="subtitle1" fontWeight={700} noWrap>{team?.business_name ?? 'DukaaOn'}</Typography>
@@ -266,6 +293,8 @@ export default function RepAppPage() {
                 <Typography variant="body2" color="text.secondary">
                   {visitedCount} of {stops.length} shops visited{day.route.collection_target ? ` · collect ${money(day.route.collection_target)}` : ''}
                 </Typography>
+                <LinearProgress variant="determinate" value={stops.length ? (visitedCount / stops.length) * 100 : 0}
+                  aria-label={`${visitedCount} of ${stops.length} shops visited`} sx={{ my: 1, height: 6, borderRadius: 3 }} />
                 <Typography variant="body2" color="text.secondary">
                   Booked {money(day.totals.booked)} · collected {money(Object.values(day.totals.collected).reduce((a, b) => a + b, 0))}
                   {Object.entries(day.totals.collected).map(([m, v]) => ` (${m === 'upi' ? 'UPI' : m} ${money(v)})`).join('')}
@@ -277,65 +306,110 @@ export default function RepAppPage() {
                     {myCash.shortage_open > 0 ? ` ${money(myCash.shortage_open)} short from an earlier handover is still open.` : ''}
                   </Alert>
                 )}
-                <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-                  {day.route.status === 'planned' && <Button variant="contained" onClick={() => act(() => startDay(sellerId, day.route!.id), 'Day started')}>Start day</Button>}
-                  {next && day.route.status !== 'finished' && <Button variant="contained" color="success" onClick={() => openStop(next)}>Next shop: {next.customer.name}</Button>}
-                  {day.route.status !== 'finished' && <Button onClick={() => setFinishing(true)}>Finish day</Button>}
-                  {day.route.status === 'finished' && <Chip color="success" label={`Day finished ${time(day.route.finished_at)}`} />}
+                {/* One main action at a time: start the day, then the next shop. */}
+                <Stack spacing={1} sx={{ mt: 1.5 }}>
+                  {day.route.status === 'planned' && (
+                    <Button fullWidth size="large" variant="contained" onClick={() => act(() => startDay(sellerId, day.route!.id), 'Day started')}>Start day</Button>
+                  )}
+                  {day.route.status === 'started' && next && (
+                    <Button fullWidth size="large" variant="contained" color="success" onClick={() => openStop(next)}
+                      sx={{ justifyContent: 'center', textAlign: 'center' }}>
+                      <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Check in: {next.customer.name}</Box>
+                    </Button>
+                  )}
+                  {day.route.status === 'started' && !next && stops.length > 0 && (
+                    <Typography variant="body2" color="success.main" fontWeight={600}>Every shop on the route is done.</Typography>
+                  )}
+                  {day.route.status !== 'finished' && (day.route.status === 'started' || visitedCount > 0) && (
+                    <Button fullWidth variant={day.route.status === 'started' && !next ? 'contained' : 'text'} onClick={() => setFinishing(true)}>Finish day</Button>
+                  )}
+                  {day.route.status === 'finished' && <Chip color="success" label={`Day finished ${time(day.route.finished_at)}`} sx={{ alignSelf: 'flex-start' }} />}
                 </Stack>
               </CardContent>
             </Card>
             {stops.map((s) => {
               const done = s.status === 'visited' || queuedStops.has(s.stop_id);
+              const open = day.route!.status !== 'finished' && s.status !== 'skipped';
+              const isNext = next?.stop_id === s.stop_id && day.route!.status === 'started';
+              const due = s.credit?.amount_due ?? 0;
               return (
-                <Card key={s.stop_id} sx={{ mb: 1, opacity: s.status === 'skipped' ? 0.6 : 1 }}>
-                  <CardActionArea disabled={day.route!.status === 'finished'} onClick={() => openStop(s)}>
-                    <CardContent sx={{ py: 1.5 }}>
-                      <Stack direction="row" spacing={1} alignItems="center">
-                        <Typography variant="body2" color="text.secondary" sx={{ width: 20 }}>{s.sequence}</Typography>
-                        <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                          <Typography fontWeight={700} noWrap>{s.customer.name}</Typography>
-                          <Typography variant="body2" color="text.secondary" noWrap>
-                            {s.customer.address ?? ''}{s.window_start || s.window_end ? ` · ${hhmm(s.window_start)}–${hhmm(s.window_end)}` : ''}
+                <Card key={s.stop_id} sx={{ mb: 1.5, opacity: s.status === 'skipped' ? 0.6 : 1, ...(isNext ? { borderColor: 'success.main', borderWidth: 2 } : {}) }}>
+                  <CardContent sx={{ pb: '12px !important' }}>
+                    <Stack direction="row" spacing={1.5} alignItems="flex-start">
+                      <Box aria-hidden sx={{ width: 28, height: 28, borderRadius: '50%', flexShrink: 0, mt: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        bgcolor: done ? 'success.main' : 'grey.200', color: done ? 'common.white' : 'text.primary', fontSize: 13, fontWeight: 700 }}>
+                        {s.sequence}
+                      </Box>
+                      <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                        <Typography fontWeight={700} sx={{ lineHeight: 1.3 }}>{s.customer.name}</Typography>
+                        {(s.customer.address || s.window_start || s.window_end) && (
+                          <Typography variant="body2" color="text.secondary"
+                            sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                            {s.customer.address ?? ''}{s.window_start || s.window_end ? `${s.customer.address ? ' · ' : ''}${hhmm(s.window_start)}–${hhmm(s.window_end)}` : ''}
                           </Typography>
-                          {(s.orders.length > 0 || s.collections.length > 0) && (
-                            <Typography variant="body2" color="success.main">
-                              {s.orders.map((o) => `${o.so_number} ${money(o.total)}${o.held ? ' (held)' : ''}`).join(', ')}
-                              {s.orders.length > 0 && s.collections.length > 0 ? ' · ' : ''}
-                              {s.collections.map((c) => `collected ${money(c.amount)}`).join(', ')}
-                            </Typography>
-                          )}
-                          {s.credit && (
-                            <Typography variant="body2">
-                              Due {money(s.credit.amount_due)}{s.credit.overdue > 0 ? ` (overdue ${money(s.credit.overdue)})` : ''}
-                              {s.credit.available != null ? ` · credit left ${money(s.credit.available)}` : ''}
-                              {s.credit.blocked_reason ? ' · credit blocked' : ''}
-                            </Typography>
-                          )}
-                        </Box>
-                        <Chip size="small" color={done ? 'success' : s.status === 'skipped' ? 'warning' : 'default'}
-                          label={done ? 'Visited' : s.status === 'skipped' ? 'Skipped' : 'To visit'} />
-                      </Stack>
-                    </CardContent>
-                  </CardActionArea>
-                  {s.status !== 'skipped' && day.route!.status !== 'finished' && (
-                    <Stack direction="row" spacing={1} sx={{ px: 2, pb: 1 }} flexWrap="wrap" useFlexGap>
-                      <Button size="small" variant="outlined" disabled={!online} onClick={() => setOrdering(s)}>Take order</Button>
-                      <Button size="small" variant="outlined" disabled={!online || !(s.credit && s.credit.amount_due > 0)} onClick={() => setCollecting(s)}>Collect</Button>
+                        )}
+                      </Box>
+                      <Chip size="small" color={done ? 'success' : s.status === 'skipped' ? 'warning' : 'default'}
+                        label={done ? 'Visited' : s.status === 'skipped' ? 'Skipped' : isNext ? 'Next' : 'To visit'} />
                     </Stack>
-                  )}
-                  {!done && s.status === 'pending' && day.route!.status !== 'finished' && (
-                    <Stack direction="row" spacing={1} sx={{ px: 2, pb: 1 }}>
-                      {s.customer.phone && <Button size="small" startIcon={<Phone />} href={`tel:${s.customer.phone}`}>Call</Button>}
-                      {s.customer.latitude != null && s.customer.longitude != null && (
-                        <Button size="small" startIcon={<Place />} href={`https://maps.google.com/?q=${s.customer.latitude},${s.customer.longitude}`} target="_blank" rel="noopener">Map</Button>
+                    <Box sx={{ pl: '40px', mt: 0.75 }}>
+                      {s.credit && (
+                        <Typography variant="body2">
+                          {due > 0 ? <>Due <b>{money(due)}</b></> : 'Nothing due'}
+                          {s.credit.overdue > 0 && <Box component="span" sx={{ color: 'error.main', fontWeight: 700 }}> · {money(s.credit.overdue)} overdue</Box>}
+                          {s.credit.available != null ? ` · credit left ${money(s.credit.available)}` : ''}
+                          {s.credit.blocked_reason && <Box component="span" sx={{ color: 'error.main', fontWeight: 700 }}> · credit blocked</Box>}
+                        </Typography>
                       )}
-                      <Button size="small" onClick={() => setSkip({ stop: s, reason: '' })}>Skip</Button>
-                    </Stack>
-                  )}
+                      {(s.orders.length > 0 || s.collections.length > 0) && (
+                        <Typography variant="body2" color="success.main" fontWeight={600}>
+                          {s.orders.map((o) => `${o.so_number} ${money(o.total)}${o.held ? ' (held)' : ''}`).join(', ')}
+                          {s.orders.length > 0 && s.collections.length > 0 ? ' · ' : ''}
+                          {s.collections.map((c) => `collected ${money(c.amount)}`).join(', ')}
+                        </Typography>
+                      )}
+                      {s.status === 'skipped' && s.skip_reason && <Typography variant="body2" color="text.secondary">Skipped: {s.skip_reason}</Typography>}
+                    </Box>
+                    {open && (
+                      <Stack spacing={1} sx={{ mt: 1.5 }}>
+                        {!done && (
+                          <Button fullWidth variant={isNext ? 'contained' : 'outlined'} color={isNext ? 'success' : 'primary'} onClick={() => openStop(s)}>
+                            Check in
+                          </Button>
+                        )}
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Button variant="outlined" sx={{ flex: 1, px: 1, whiteSpace: 'nowrap' }} disabled={!online} onClick={() => setOrdering(s)}>Order</Button>
+                          {/* Nothing owed: nothing to collect (the line above says so). */}
+                          {due > 0 && (
+                            <Button variant="outlined" sx={{ flex: 1, px: 1, whiteSpace: 'nowrap' }} disabled={!online} onClick={() => setCollecting(s)}>Collect</Button>
+                          )}
+                          {done && <Button variant="text" sx={{ px: 1.5, whiteSpace: 'nowrap' }} onClick={() => openStop(s)}>Add visit</Button>}
+                          {s.customer.phone && (
+                            <IconButton component="a" href={`tel:${s.customer.phone}`} aria-label={`Call ${s.customer.name}`} sx={{ width: 48, height: 48 }}><Phone /></IconButton>
+                          )}
+                          {((s.customer.latitude != null && s.customer.longitude != null) || (!done && s.status === 'pending')) && (
+                            <IconButton aria-label={`More for ${s.customer.name}`} onClick={(ev) => setMore({ el: ev.currentTarget, stop: s })} sx={{ width: 48, height: 48 }}><MoreVert /></IconButton>
+                          )}
+                        </Stack>
+                      </Stack>
+                    )}
+                  </CardContent>
                 </Card>
               );
             })}
+            <Menu anchorEl={more?.el ?? null} open={!!more} onClose={() => setMore(null)}>
+              {more && more.stop.customer.latitude != null && more.stop.customer.longitude != null && (
+                <MenuItem component="a" href={`https://maps.google.com/?q=${more.stop.customer.latitude},${more.stop.customer.longitude}`} target="_blank" rel="noopener"
+                  onClick={() => setMore(null)} sx={{ minHeight: 48 }}>
+                  <ListItemIcon><Place fontSize="small" /></ListItemIcon>Open in Maps
+                </MenuItem>
+              )}
+              {more && more.stop.status === 'pending' && !queuedStops.has(more.stop.stop_id) && (
+                <MenuItem onClick={() => { const s = more.stop; setMore(null); setSkip({ stop: s, reason: '' }); }} sx={{ minHeight: 48, color: 'warning.dark' }}>
+                  <ListItemIcon><DoNotDisturbOn fontSize="small" color="warning" /></ListItemIcon>Skip this shop
+                </MenuItem>
+              )}
+            </Menu>
           </>
         )}
       </Box>
