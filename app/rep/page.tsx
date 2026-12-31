@@ -363,7 +363,7 @@ function RepApp() {
                       )}
                       {(s.orders.length > 0 || s.collections.length > 0) && (
                         <Typography variant="body2" color="success.main" fontWeight={600}>
-                          {s.orders.map((o) => `${o.so_number} ${money(o.total)}${o.held ? ' (held)' : ''}`).join(', ')}
+                          {s.orders.map((o) => `${o.so_number} ${money(o.total)}${o.status === 'cancelled' ? ' (cancelled)' : o.held ? ' (held)' : ''}`).join(', ')}
                           {s.orders.length > 0 && s.collections.length > 0 ? ' · ' : ''}
                           {s.collections.map((c) => `collected ${money(c.amount)}`).join(', ')}
                         </Typography>
