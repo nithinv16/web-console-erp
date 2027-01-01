@@ -334,6 +334,11 @@ function DashboardPageContent() {
     const appThisMonth = sumSince(unbilledDelivered, monthStart);
     const thisMonth = billedThisMonth + appThisMonth;
     const lastMonth = billedSince(prevMonthStart, monthStart) + sumSince(unbilledDelivered, prevMonthStart, monthStart);
+    // The change compares like with like: this month so far against the same days of last
+    // month (on the 1st, a whole month would always read about -100%).
+    const sameDaysLastMonthEnd = new Date(Math.min(
+      new Date(now.getFullYear(), now.getMonth() - 1, now.getDate() + 1).getTime(), monthStart.getTime()));
+    const lastMonthToDate = billedSince(prevMonthStart, sameDaysLastMonthEnd) + sumSince(unbilledDelivered, prevMonthStart, sameDaysLastMonthEnd);
     const pendingValue = orderRows
       .filter((o) => !['delivered', 'cancelled', 'rejected'].includes(String(o.status)))
       .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
@@ -378,7 +383,7 @@ function DashboardPageContent() {
         appThisMonth,
         pendingValue,
         // null when there is nothing to compare against, so no percentage is invented.
-        changePct: lastMonth > 0 ? Math.round(((thisMonth - lastMonth) / lastMonth) * 100) : null,
+        changePct: lastMonthToDate > 0 ? Math.round(((thisMonth - lastMonthToDate) / lastMonthToDate) * 100) : null,
       },
       totalProducts: productRows.length,
       lowStockProducts: productRows.filter(isLow).length,
@@ -829,7 +834,7 @@ function DashboardPageContent() {
                       color={(stats as any).revenue.changePct >= 0 ? 'success.main' : 'error.main'}
                     >
                       {(stats as any).revenue.changePct >= 0 ? '+' : ''}
-                      {(stats as any).revenue.changePct}% vs last month
+                      {(stats as any).revenue.changePct}% vs the same days last month
                     </Typography>
                   ) : (
                     <Typography variant="body2" color="text.secondary">

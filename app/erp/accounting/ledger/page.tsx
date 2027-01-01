@@ -47,8 +47,10 @@ export default function LedgerPage() {
   const router = useRouter()
   const { user } = useAuth()
   const sellerId = user?.id || ''
-  const [from, setFrom] = useState(lastMonth())
-  const [to, setTo] = useState(monthEnd(lastMonth()))
+  // Set in the browser: the page is pre-rendered at build time, when "last month" was another month.
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  useEffect(() => { setFrom(lastMonth()); setTo(monthEnd(lastMonth())) }, [])
   const [rec, setRec] = useState<Reconciliation | null>(null)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [corrections, setCorrections] = useState<any[]>([])
@@ -118,7 +120,7 @@ export default function LedgerPage() {
     return TYPE_ORDER.map((t) => ({ type: t, rows: rows.filter((r) => r.type === t) })).filter((g) => g.rows.length)
   }, [rec])
   const open = (rec?.exceptions || []).filter((x) => x.status === 'open')
-  const singleMonth = monthStart(from) === from && monthEnd(from) === to
+  const singleMonth = !!from && !!to && monthStart(from) === from && monthEnd(from) === to
   const thisPeriod = rec?.periods.find((p) => p.period === from)
   const ended = to < ist()
   const exportCsv = async () => {
@@ -164,8 +166,8 @@ export default function LedgerPage() {
         </Stack>
       )}>
       <Card sx={{ mb: 2 }}>
-        <CardContent>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }}>
+        <CardContent sx={{ '& .MuiButton-root': { whiteSpace: 'nowrap', flexShrink: 0 } }}>
+          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }} flexWrap="wrap" useFlexGap>
             <TextField type="month" size="small" label="Month" value={from.slice(0, 7)} InputLabelProps={{ shrink: true }}
               onChange={(e) => { if (e.target.value) { const m = `${e.target.value}-01`; setFrom(m); setTo(monthEnd(m)) } }} />
             <TextField type="date" size="small" label="From" value={from} onChange={(e) => setFrom(e.target.value)} InputLabelProps={{ shrink: true }} />
@@ -191,7 +193,7 @@ export default function LedgerPage() {
         <Alert severity="info" sx={{ mb: 2 }}>Bringing your documents into the books for the first time: {syncLeft.toLocaleString('en-IN')} left…</Alert>
       )}
       {rec && history.length === 0 && !rec.books_start && (
-        <Alert severity="info" sx={{ mb: 2 }}
+        <Alert severity="info" sx={{ mb: 2, '& .MuiAlert-action': { alignItems: 'center', '& .MuiButton-root': { whiteSpace: 'nowrap' } } }}
           action={<Button color="inherit" size="small" disabled={busy || !rec.mapping_reviewed_at} onClick={() => setStarting({ month: monthStart(ist()), reason: '' })}>Start the books</Button>}>
           Start the books from a month: stock already on hand comes in as opening stock, and every earlier month is closed together, as it stands
           (so older records need not be reconciled month by month). Months then close in order.{!rec.mapping_reviewed_at ? ' Review the account mapping first.' : ''}
