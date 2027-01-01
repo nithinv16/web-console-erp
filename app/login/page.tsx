@@ -64,6 +64,8 @@ export default function LoginPage() {
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [loading, setLoading] = useState(false);
+  // Signed in, waiting for the next page: its first load can take several seconds.
+  const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [cooldown, setCooldown] = useState(0);
@@ -147,11 +149,17 @@ export default function LoginPage() {
     
     setLoading(true);
     setError('');
+    let navigating = false;
+    const go = (path: string) => {
+      navigating = true;
+      setRedirecting(true);
+      router.push(path);
+    };
 
     try {
       const user = await verifyPhoneOtp(supabase, phone, otp);
-
-
+      // Start loading the console while the account is checked.
+      router.prefetch(postLoginPath());
       // Check if user profile exists and is a seller.
       // maybeSingle(), not single(): "no profile yet" is a normal state now that
       // sellers can register here, and it should route to /signup rather than
@@ -171,7 +179,7 @@ export default function LoginPage() {
       // so /signup resumes straight at the business-details step.
       if (!profile) {
         toast('Let\u2019s finish setting up your seller account.');
-        router.push(signupPathWithNext());
+        go(signupPathWithNext());
         return;
       }
 
@@ -194,12 +202,11 @@ export default function LoginPage() {
 
       if (!sellerDetails) {
         toast('Please complete your business details to continue.');
-        router.push(signupPathWithNext());
+        go(signupPathWithNext());
         return;
       }
 
-      toast.success('Login successful!');
-      router.push(postLoginPath());
+      go(postLoginPath());
     } catch (err: any) {
       console.error('Error verifying OTP:', err);
       let errorMsg = err.message || 'Failed to verify OTP';
@@ -213,7 +220,8 @@ export default function LoginPage() {
       setError(errorMsg);
       toast.error('OTP verification failed');
     } finally {
-      setLoading(false);
+      // Still loading while the next page opens; this page goes away when it does.
+      if (!navigating) setLoading(false);
     }
   };
 
@@ -265,7 +273,13 @@ export default function LoginPage() {
           </Typography>
         </Box>
 
-        {step === 'phone' ? (
+        {redirecting ? (
+          <Box role="status" aria-live="polite" sx={{ textAlign: 'center', py: 4 }}>
+            <CircularProgress size={40} />
+            <Typography variant="h6" sx={{ mt: 2 }}>Signing you in…</Typography>
+            <Typography variant="body2" color="text.secondary">Opening your console. This can take a few seconds.</Typography>
+          </Box>
+        ) : step === 'phone' ? (
           <form onSubmit={handleSendOTP}>
             <Box sx={{ mb: 3 }}>
               <TextField

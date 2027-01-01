@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Alert, Box, Button, Card, CardContent, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, CircularProgress, Stack, TextField, Typography } from '@mui/material';
 import { createClient } from '@/lib/supabase';
 import { sendPhoneOtp, verifyPhoneOtp } from '@/lib/services/phone-otp';
 import { claimStaffInvites, staffPhoneStatus } from '@/lib/repositories/field-team';
@@ -22,7 +22,8 @@ export default function RepLoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
-
+  // Signed in, waiting for the route page: its first load can take several seconds.
+  const [redirecting, setRedirecting] = useState(false);
   useEffect(() => {
     const p = new URLSearchParams(window.location.search).get('phone');
     if (p) setPhone(p.replace(/\D/g, '').slice(-10));
@@ -57,18 +58,22 @@ export default function RepLoginPage() {
     if (!/^\d{4,9}$/.test(otp.trim())) return setError('Enter the code from the SMS');
     setBusy(true);
     setError(null);
+    let navigating = false;
     try {
       await verifyPhoneOtp(supabase, digits, otp);
+      router.prefetch('/rep');
       const teams = await claimStaffInvites();
       if (teams.length === 0) {
         await supabase.auth.signOut().catch(() => undefined);
         throw new Error('Your access was turned off. Ask the owner.');
       }
+      navigating = true;
+      setRedirecting(true);
       router.replace('/rep');
     } catch (e: any) {
       setError(e?.message || 'Could not sign in');
     } finally {
-      setBusy(false);
+      if (!navigating) setBusy(false);
     }
   };
 
@@ -81,7 +86,13 @@ export default function RepLoginPage() {
             For reps and supervisors of a DukaaOn seller. Use the mobile number your employer added.
           </Typography>
           {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-          {step === 'phone' ? (
+          {redirecting ? (
+            <Box role="status" aria-live="polite" sx={{ textAlign: 'center', py: 3 }}>
+              <CircularProgress size={40} />
+              <Typography variant="h6" sx={{ mt: 2 }}>Signing you in…</Typography>
+              <Typography variant="body2" color="text.secondary">Opening today&apos;s route. This can take a few seconds.</Typography>
+            </Box>
+          ) : step === 'phone' ? (
             <Stack spacing={2}>
               <TextField label="Mobile number" value={phone} onChange={(e) => setPhone(e.target.value)} inputProps={{ inputMode: 'numeric' }}
                 onKeyDown={(e) => e.key === 'Enter' && send()} />
